@@ -36,6 +36,7 @@ import PerformancePlayer from "./PerformancePlayer.jsx";
 import usePrefersReducedMotion from "../hooks/usePrefersReducedMotion.js";
 import { interpretEmotionSpectrum } from "../lib/emotionSpectrum.js";
 import { createLiveCallHearing, createLiveKitVoiceSession } from "../../../backend/services/livekitVoiceSession.js";
+import { createPhoneBrainAdapter } from "../voice/live-call/phoneBrainAdapter.js";
 
 const TTS_DEBUG_PROVIDER_LOCK = String(import.meta.env.VITE_TTS_DEBUG_PROVIDER_LOCK ?? "true").trim().toLowerCase() !== "false";
 const TTS_DISABLE_KOKORO = String(import.meta.env.VITE_TTS_DISABLE_KOKORO ?? "false").trim().toLowerCase() === "true";
@@ -5093,38 +5094,14 @@ export default function ChatWindow({
       },
     });
     phoneSessionRef.current = createLiveKitVoiceSession({
-      turn: async ({ transcript, messages: turnMessages }) => {
-        const spoken = String(transcript || "").trim();
-        if (spoken) {
+      turn: createPhoneBrainAdapter({
+        authFetch,
+        getPersonalityId: () => personalityIdRef.current,
+        onUserTurn: ({ personalityId, userText }) => {
           setLiveCallDraft("");
-          onRecordLiveExchange?.({
-            personalityId: personalityIdRef.current,
-            userText: spoken,
-          });
-        }
-        const response = await authFetch("/voice-turn", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            personalityId: personalityIdRef.current,
-            transcript,
-            messages: turnMessages,
-          }),
-        });
-        const payload = await response.json().catch(() => ({}));
-        if (!response.ok) {
-          throw new Error(payload?.error || "Voice turn failed.");
-        }
-        if (payload.audioUrl) {
-          const audioResponse = await authFetch(payload.audioUrl);
-          if (!audioResponse.ok) {
-            throw new Error("Voice audio could not be retrieved.");
-          }
-          const audioBlob = await audioResponse.blob();
-          payload.audioUrl = URL.createObjectURL(audioBlob);
-        }
-        return payload;
-      },
+          onRecordLiveExchange?.({ personalityId, userText });
+        },
+      }),
       onPhase: (phase) => {
         if (phoneActiveRef.current) {
           setPhonePhase(phase);
