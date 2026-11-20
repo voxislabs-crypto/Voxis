@@ -35,8 +35,10 @@ import AvatarCore from "./AvatarCore.jsx";
 import PerformancePlayer from "./PerformancePlayer.jsx";
 import usePrefersReducedMotion from "../hooks/usePrefersReducedMotion.js";
 import { interpretEmotionSpectrum } from "../lib/emotionSpectrum.js";
-import { createLiveCallHearing, createLiveKitVoiceSession } from "../../../backend/services/livekitVoiceSession.js";
+import { createLiveCallHearing, createLiveKitVoiceSession } from "../voice/live-call/VoiceSessionCoordinator.js";
 import { createPhoneBrainAdapter } from "../voice/live-call/phoneBrainAdapter.js";
+import { createLiveCallCaptureAdapter } from "../voice/live-call/CaptureAdapter.js";
+import { createLiveCallPlaybackAdapter } from "../voice/live-call/PlaybackAdapter.js";
 
 const TTS_DEBUG_PROVIDER_LOCK = String(import.meta.env.VITE_TTS_DEBUG_PROVIDER_LOCK ?? "true").trim().toLowerCase() !== "false";
 const TTS_DISABLE_KOKORO = String(import.meta.env.VITE_TTS_DISABLE_KOKORO ?? "false").trim().toLowerCase() === "true";
@@ -2384,16 +2386,12 @@ export default function ChatWindow({
   const recognitionEpochRef = useRef(0);
   const recordingRequestedRef = useRef(false);
   const phoneSessionRef = useRef(null);
-  const phoneRecognitionRef = useRef(null);
-  const phoneRestartTimerRef = useRef(null);
   const phoneActiveRef = useRef(false);
-  const phonePlaybackRef = useRef(false);
-  const phoneMicHeldRef = useRef(false);
   const phoneHearingRef = useRef(null);
-  const phonePlayTokenRef = useRef(null);
   const phoneReplyTextRef = useRef("");
-  const phoneCapturePausedRef = useRef(false);
   const phonePersonalityIdRef = useRef(personality?.id ?? null);
+  const phoneCaptureRef = useRef(null);
+  const phonePlaybackAdapterRef = useRef(null);
   const composerRef = useRef(null);
   const personalityIdRef = useRef(personality?.id ?? null);
   personalityIdRef.current = personality?.id ?? null;
@@ -4421,9 +4419,8 @@ export default function ChatWindow({
       return;
     }
 
-    if (phonePlaybackRef.current) {
-      phonePlaybackRef.current = false;
-      phoneSessionRef.current?.notifyPlaybackEnded();
+    if (phonePlaybackAdapterRef.current) {
+      phonePlaybackAdapterRef.current.endOfPlayback();
     }
 
     // play after SFX using the precomputed after list
@@ -4830,21 +4827,14 @@ export default function ChatWindow({
     return () => {
       recordingRequestedRef.current = false;
       phoneActiveRef.current = false;
-      phonePlayTokenRef.current = null;
-      if (phoneRestartTimerRef.current) {
-        window.clearTimeout(phoneRestartTimerRef.current);
-        phoneRestartTimerRef.current = null;
+      phonePlaybackAdapterRef.current?.dispose();
+      phonePlaybackAdapterRef.current = null;
+      if (phoneCaptureRef.current) {
+        phoneCaptureRef.current.dispose();
+        phoneCaptureRef.current = null;
       }
       phoneSessionRef.current?.stop();
       phoneSessionRef.current = null;
-      if (phoneRecognitionRef.current) {
-        try {
-          phoneRecognitionRef.current.stop();
-        } catch {
-          /* ignore */
-        }
-        phoneRecognitionRef.current = null;
-      }
       stopRecognitionSession(true);
       stopMicEnergyTracking();
 
@@ -4893,29 +4883,15 @@ export default function ChatWindow({
 
   function stopPhoneSession() {
     phoneActiveRef.current = false;
-    phonePlaybackRef.current = false;
-    phoneMicHeldRef.current = false;
-    phonePlayTokenRef.current = null;
+    phonePlaybackAdapterRef.current?.stop();
     phoneReplyTextRef.current = "";
-    phoneCapturePausedRef.current = false;
     phoneHearingRef.current?.reset();
     phoneHearingRef.current = null;
-    if (phoneRestartTimerRef.current) {
-      window.clearTimeout(phoneRestartTimerRef.current);
-      phoneRestartTimerRef.current = null;
-    }
     const session = phoneSessionRef.current;
     phoneSessionRef.current = null;
     session?.stop();
-    const recognition = phoneRecognitionRef.current;
-    phoneRecognitionRef.current = null;
-    if (recognition) {
-      try {
-        recognition.stop();
-      } catch {
-        /* ignore */
-      }
-    }
+    phoneCaptureRef.current?.stop();
+    phoneCaptureRef.current = null;
     const audioElement = audioRef.current;
     if (audioElement instanceof HTMLAudioElement) {
       audioElement.pause();
@@ -4937,141 +4913,20 @@ export default function ChatWindow({
   }, [personality?.id]);
 
   function releasePhoneMic() {
-    phoneMicHeldRef.current = false;
-    phoneCapturePausedRef.current = false;
-    if (!phoneActiveRef.current) {
-      return;
-    }
-    startPhoneRecognition();
+    phoneCaptureRef.current?.release();
   }
 
   function pausePhoneCapture() {
-    phoneCapturePausedRef.current = true;
-    phoneMicHeldRef.current = true;
     setLiveCallDraft("");
-    phoneHearingRef.current?.reset();
-    if (phoneRestartTimerRef.current) {
-      window.clearTimeout(phoneRestartTimerRef.current);
-      phoneRestartTimerRef.current = null;
-    }
-    const recognition = phoneRecognitionRef.current;
-    if (!recognition) {
-      return;
-    }
-    phoneRecognitionRef.current = null;
-    try {
-      recognition.abort();
-    } catch {
-      try {
-        recognition.stop();
-      } catch {
-        /* ignore */
-      }
-    }
+    phoneCaptureRef.current?.hold();
   }
 
   function startPhoneRecognition() {
-    if (!phoneActiveRef.current || phoneRecognitionRef.current || phoneMicHeldRef.current) {
-      return;
-    }
-
-    const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
-    if (!SpeechRecognition) {
-      stopPhoneSession();
-      onStatus?.({ type: "error", message: "Speech recognition is not supported in this browser." });
-      return;
-    }
-
-    const recognition = new SpeechRecognition();
-    recognition.continuous = true;
-    recognition.interimResults = true;
-    recognition.lang = "en-US";
-
-    recognition.onresult = (event) => {
-      if (phoneMicHeldRef.current || phoneCapturePausedRef.current || phonePlaybackRef.current || !phoneActiveRef.current) {
-        return;
-      }
-      // isFinal from the browser means the current phrase stabilized, not that
-      // the user finished. Keep collecting until the silence timer ends the turn.
-      phoneHearingRef.current?.pushResults(event.results);
-    };
-
-    recognition.onerror = (event) => {
-      const code = String(event?.error || "").toLowerCase();
-      if (code === "not-allowed" || code === "service-not-allowed" || code === "audio-capture") {
-        stopPhoneSession();
-        onStatus?.({
-          type: "error",
-          message: code === "audio-capture"
-            ? "No usable microphone was found. Check your input device and try again."
-            : "Microphone access is blocked. Allow mic permission in your browser and try again.",
-        });
-      }
-    };
-
-    recognition.onend = () => {
-      if (!phoneCapturePausedRef.current && !phonePlaybackRef.current) {
-        phoneHearingRef.current?.finishSegment();
-      }
-      if (phoneRecognitionRef.current === recognition) {
-        phoneRecognitionRef.current = null;
-      }
-      if (!phoneActiveRef.current || phoneMicHeldRef.current || phoneCapturePausedRef.current || phonePlaybackRef.current) {
-        return;
-      }
-      phoneRestartTimerRef.current = window.setTimeout(() => {
-        startPhoneRecognition();
-      }, 50);
-    };
-
-    phoneRecognitionRef.current = recognition;
-    try {
-      recognition.start();
-      phoneHearingRef.current?.resumeListening();
-    } catch {
-      phoneRecognitionRef.current = null;
-      stopPhoneSession();
-      onStatus?.({ type: "error", message: "Unable to start microphone capture in this browser." });
-    }
+    phoneCaptureRef.current?.start();
   }
 
   function playPhoneAudio(url) {
-    const playToken = {};
-    phonePlayTokenRef.current = playToken;
-    phonePlaybackRef.current = true;
-    setAudioUrl(url);
-    const startPlayback = () => {
-      if (phonePlayTokenRef.current !== playToken || !phonePlaybackRef.current) {
-        return;
-      }
-      const audioElement = audioRef.current;
-      if (!(audioElement instanceof HTMLAudioElement)) {
-        return;
-      }
-      audioElement.src = url;
-      audioElement.muted = false;
-      audioElement.volume = 1;
-      audioElement.playbackRate = speechPlaybackRateRef.current;
-      void audioElement.play().catch((playError) => {
-        if (phonePlayTokenRef.current !== playToken) {
-          return;
-        }
-        phonePlaybackRef.current = false;
-        phoneSessionRef.current?.releaseInput();
-        releasePhoneMic();
-        onStatus?.({
-          type: "info",
-          message: `Audio ready — press play on the audio control below. ${playError?.message ? `(${playError.message})` : ""}`.trim(),
-        });
-      });
-    };
-    requestAnimationFrame(() => {
-      if (audioRef.current instanceof HTMLAudioElement) {
-        startPlayback();
-        return;
-      }
-      requestAnimationFrame(startPlayback);
-    });
+    phonePlaybackAdapterRef.current?.start(url);
   }
 
   function startPhoneSession() {
@@ -5084,10 +4939,39 @@ export default function ChatWindow({
     phoneActiveRef.current = true;
     setIsLiveCallActive(true);
     setLiveCallDraft("");
+    phoneCaptureRef.current = createLiveCallCaptureAdapter({
+      onTranscript: (results) => phoneHearingRef.current?.pushResults(results),
+      onError: () => {
+        stopPhoneSession();
+      },
+      onStatus,
+      active: () => phoneActiveRef.current,
+      playing: () => phonePlaybackAdapterRef.current?.isPlaying() ?? false,
+      hearing: () => phoneHearingRef.current,
+      setTimer: (fn, ms) => window.setTimeout(fn, ms),
+      clearTimer: (id) => window.clearTimeout(id),
+    });
+    phonePlaybackAdapterRef.current = createLiveCallPlaybackAdapter({
+      audioElement: () => audioRef.current,
+      setAudioUrl: (nextUrl) => setAudioUrl(nextUrl),
+      getPlaybackRate: () => speechPlaybackRateRef.current,
+      onPlaybackEnded: () => {
+        phoneSessionRef.current?.notifyPlaybackEnded();
+      },
+      onPlaybackError: (playError) => {
+        phoneSessionRef.current?.releaseInput();
+        releasePhoneMic();
+        onStatus?.({
+          type: "info",
+          message: `Audio ready — press play on the audio control below. ${playError?.message ? `(${playError.message})` : ""}`.trim(),
+        });
+      },
+      scheduleFrame: (fn) => requestAnimationFrame(fn),
+    });
     phoneHearingRef.current?.reset();
     phoneHearingRef.current = createLiveCallHearing({
       onTranscript: ({ text, final }) => {
-        if (phoneMicHeldRef.current || phoneCapturePausedRef.current || !phoneActiveRef.current) {
+        if (phoneCaptureRef.current?.isHeld() || phoneCaptureRef.current?.isPaused() || !phoneActiveRef.current) {
           return;
         }
         phoneSessionRef.current?.noteTranscript({ text, final });
@@ -5119,7 +5003,7 @@ export default function ChatWindow({
         }
       },
       onDraft: ({ text }) => {
-        if (!phoneActiveRef.current || phoneCapturePausedRef.current) {
+        if (!phoneActiveRef.current || phoneCaptureRef.current?.isPaused()) {
           return;
         }
         setLiveCallDraft(String(text || ""));
@@ -5144,13 +5028,8 @@ export default function ChatWindow({
         }
       },
       onInterrupt: () => {
-        phonePlaybackRef.current = false;
-        phonePlayTokenRef.current = null;
+        phonePlaybackAdapterRef.current?.interrupt();
         phoneReplyTextRef.current = "";
-        const audioElement = audioRef.current;
-        if (audioElement instanceof HTMLAudioElement) {
-          audioElement.pause();
-        }
         setIsAudioPlaying(false);
         phoneSessionRef.current?.releaseInput();
         releasePhoneMic();
@@ -5159,7 +5038,7 @@ export default function ChatWindow({
         onStatus?.({ type: "error", message: error?.message || "Voice turn failed." });
       },
     });
-    startPhoneRecognition();
+    phoneCaptureRef.current?.start();
     onStatus?.({
       type: "info",
       message: "Live call started. Say hey voxis, then talk. Speech before the wake word is ignored, and the mic pauses while a reply plays.",
