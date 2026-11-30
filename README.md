@@ -76,6 +76,22 @@ Returns a `release` block with `branch` and `gitSha` when the backend was starte
 
 ---
 
+## Current status (2026-11-29)
+
+Branch `fix/live-call-owned-audio-graph`. Voxis is still the personality engine below: memory, mood, and voice. The local checkout also includes the work after the October sidecar and LiveKit phone path.
+
+- **Live call.** The phone path owns its audio graph. Capture and playback sit behind the brain coordinator, and spoken turns show up in the chat window. A live call can write personality memories.
+- **The turn.** Reply length comes from the turn, and a brief reply can finish under a soft target instead of a hard 120-token cut. Expressive and ordinary voice guardrails no longer demand full speech style or emotional color on every reply. Formal voices and persona-erasure protections stay. Narration mode is optional and is stored only when the request sets it.
+- **The person on the other side.** Each turn can carry user affect, a theory of mind, and a per-user context model into the prompt. Mood and that context step with text chat, the guide, live calls, and blocked kids turns.
+- **The guide.** Create and edit turns get a plain shaping voice.
+- **Settings and voice.** Each Settings section is its own pane, and Voice Lab scrolls to the controls. An explicit Piper choice stays on Piper, including between lines, and does not speak through Cartesia. Voice clones and packs are scoped to the local owner.
+- **Access.** Text turns bind to the signed-in identity. Browser voice turns and audio use the same authorization. Gatekeeper authorizes persona, memory, and voice resources.
+- **Counsel of Echoes.** Voxis stays a localhost context sidecar. It is not a deliberating seat. CRC and MCC are documented under `docs/dual-regulator/`. Shadow mode is in the tree. Live apply is off. Phase 9 is not started.
+
+The sections under Recent Updates are older notes. Where they disagree with this status, this status is the later one.
+
+---
+
 ## Recent Updates (2026-04-23) — Background Cognition Loop
 
 Voxis personalities now think in the background between conversations.
@@ -398,6 +414,7 @@ docs/
   DUAL_MODE_PRODUCT_SPEC.md       Mode behavior, age gating, feature flag details
   TTS_EVOLUTION_CHECKLIST.md      Speaking-stack roadmap and provider evolution
   VOXIS_FUTURISTIC_UI_KIT_V1.md   UI kit tokens, components, and rollout examples
+  dual-regulator/                 CRC and MCC. Shadow mode is in the tree. Live apply is off. Phase 9 is not started.
 ```
 
 **Key flow:** `chatRoutes → chatController → llmService (SSE stream) → moodEngine → speechDirector → ttsService`
