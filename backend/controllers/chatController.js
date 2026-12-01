@@ -42,6 +42,7 @@ import {
 } from "../services/modeResponseService.js";
 import {
   getRelevantUserMemory,
+  upsertUserMemory,
   upsertUserMemoryWithEmbedding,
 } from "../models/userMemoryModel.js";
 import {
@@ -55,6 +56,10 @@ import {
   isRateLimitError,
   sanitizeRateLimitedMessage,
 } from "../services/rateLimitRecoveryService.js";
+import {
+  buildVisionUserContent,
+  validateVisionFrames,
+} from "../services/visionInputService.js";
 
 // Reconditioning cadence: antagonist/dark contexts drift faster, so we anchor more often.
 const RECONDITION_CADENCE = {
@@ -147,6 +152,7 @@ async function generateReplyWithRecovery({
   stream,
   messages,
   message,
+  visionFrames,
   history,
   personality,
   memoryFacts,
@@ -213,6 +219,10 @@ async function generateReplyWithRecovery({
       history,
       sanitizedUserMessage,
     });
+    if (visionFrames.length > 0) {
+      const retryUserMessage = retryMessages.at(-1);
+      retryUserMessage.content = buildVisionUserContent(retryUserMessage.content, visionFrames);
+    }
     rateLimit.retryMessageCount = retryMessages.length;
 
     try {
@@ -264,6 +274,24 @@ export async function chatHandler(req, res, next) {
     const message = String(req.body.message || "").trim();
     const userId = req.body.userId;
     const requestedMode = String(req.body.mode || "").trim().toLowerCase();
+    const { frames: visionFrames, error: visionError } = validateVisionFrames(req.body.visionFrames);
+    const saveVisionCorrection = req.body.saveVisionCorrection === true;
+
+    if (visionError) {
+      return res.status(400).json({ error: visionError });
+    }
+
+    if (req.body.saveVisionCorrection !== undefined && typeof req.body.saveVisionCorrection !== "boolean") {
+      return res.status(400).json({ error: "saveVisionCorrection must be a boolean." });
+    }
+
+    if (saveVisionCorrection && visionFrames.length === 0) {
+      return res.status(400).json({ error: "A vision frame is required to save a visual correction." });
+    }
+
+    if (saveVisionCorrection && message.length > 500) {
+      return res.status(400).json({ error: "Visual corrections must be 500 characters or fewer." });
+    }
 
     if (!Number.isInteger(personalityId)) {
       return res.status(400).json({ error: "A valid personalityId is required." });
@@ -274,6 +302,10 @@ export async function chatHandler(req, res, next) {
     }
 
     const { policy } = resolvePolicyContext({ userId, requestedMode });
+    if (saveVisionCorrection && !policy.userId) {
+      return res.status(400).json({ error: "Select a valid user profile before saving a visual correction." });
+    }
+
     const streamedDebugData = {
       policy,
       flags: {
@@ -418,6 +450,18 @@ export async function chatHandler(req, res, next) {
       ...history,
     ];
 
+    if (visionFrames.length > 0) {
+      messages.push({
+        role: "system",
+        content: [
+          "== LIVE VISION CONTEXT ==",
+          "The user attached recent webcam frames selected after local motion detection.",
+          "Describe only visible evidence, distinguish observation from inference, and state uncertainty.",
+          "Do not identify a person or infer sensitive personal traits.",
+        ].join("\n"),
+      });
+    }
+
     // Policy context is injected as a high-priority system instruction so
     // age/mode constraints are enforced even when user prompts conflict.
     messages.push({ role: "system", content: buildModePolicyPrompt(policy) });
@@ -462,7 +506,10 @@ export async function chatHandler(req, res, next) {
       debug: streamedDebugData,
     });
 
-    messages.push({ role: "user", content: message });
+    messages.push({
+      role: "user",
+      content: buildVisionUserContent(message, visionFrames),
+    });
 
     stream.write("debug", {
       phase: "generation",
@@ -473,6 +520,7 @@ export async function chatHandler(req, res, next) {
       stream,
       messages,
       message,
+      visionFrames,
       history,
       personality,
       memoryFacts,
@@ -579,6 +627,14 @@ export async function chatHandler(req, res, next) {
       userId: userScopedId,
       mode: policy.activeMode,
     });
+    if (saveVisionCorrection) {
+      upsertUserMemory(
+        policy.userId,
+        `User-confirmed visual correction: ${message}`,
+        "visual_correction",
+        6,
+      );
+    }
     createChatMessage({
       personalityId,
       role: "assistant",
@@ -639,6 +695,8 @@ export async function chatHandler(req, res, next) {
         reconditioned: shouldRecondition,
         moodFragmentInjected: Boolean(moodFragment),
         historyMessages: history.length,
+        visionFramesAttached: visionFrames.length > 0,
+        memoryExtractionSkippedForVision: visionFrames.length > 0,
         rateLimitRecovered: Boolean(rateLimit?.retrySucceeded),
         rateLimitFallbackDelivered: Boolean(rateLimit?.fallbackDelivered),
       },
@@ -651,6 +709,7 @@ export async function chatHandler(req, res, next) {
       moodLabel,
       policy,
       debug: debugData,
+      visionCorrectionSaved: saveVisionCorrection,
     };
 
     if (stream.enabled) {
@@ -660,41 +719,55 @@ export async function chatHandler(req, res, next) {
         // Backfill is best-effort and should never impact chat flow.
       });
 
-      try {
-        const newFacts = await extractMemoryFacts({
-          personality,
-          recentMessages: [
-            { role: "user", content: message },
-            { role: "assistant", content: reply },
-          ],
-          existingFacts: memoryFacts,
-        });
+      if (visionFrames.length === 0) {
+        try {
+          const newFacts = await extractMemoryFacts({
+            personality,
+            recentMessages: [
+              { role: "user", content: message },
+              { role: "assistant", content: reply },
+            ],
+            existingFacts: memoryFacts,
+          });
 
-        for (const fact of newFacts) {
-          await upsertMemoryFactWithEmbedding(
-            personalityId,
-            fact.content,
-            fact.memoryType,
-            fact.importance,
-          );
+          for (const fact of newFacts) {
+            await upsertMemoryFactWithEmbedding(
+              personalityId,
+              fact.content,
+              fact.memoryType,
+              fact.importance,
+            );
+          }
+
+          if (newFacts.length > 0) {
+            pruneMemory(personalityId, MEMORY_MAX);
+          }
+
+          stream.write("debug", {
+            phase: "memory-write",
+            debug: {
+              ...debugData,
+              memoryExtracted: newFacts.map((fact) => ({
+                content: fact.content,
+                importance: fact.importance,
+                memoryType: fact.memoryType,
+              })),
+            },
+          });
+        } catch {
+          stream.write("debug", {
+            phase: "memory-write",
+            debug: {
+              ...debugData,
+              memoryExtracted: [],
+              flags: {
+                ...debugData.flags,
+                memoryExtractionFailed: true,
+              },
+            },
+          });
         }
-
-        if (newFacts.length > 0) {
-          pruneMemory(personalityId, MEMORY_MAX);
-        }
-
-        stream.write("debug", {
-          phase: "memory-write",
-          debug: {
-            ...debugData,
-            memoryExtracted: newFacts.map((fact) => ({
-              content: fact.content,
-              importance: fact.importance,
-              memoryType: fact.memoryType,
-            })),
-          },
-        });
-      } catch {
+      } else {
         stream.write("debug", {
           phase: "memory-write",
           debug: {
@@ -702,13 +775,13 @@ export async function chatHandler(req, res, next) {
             memoryExtracted: [],
             flags: {
               ...debugData.flags,
-              memoryExtractionFailed: true,
+              memoryExtractionSkippedForVision: true,
             },
           },
         });
       }
 
-      if (policy.userId) {
+      if (policy.userId && visionFrames.length === 0) {
         try {
           const inferredUserMemories = extractUserMemoriesFromMessage(message);
           for (const memory of inferredUserMemories) {
@@ -752,35 +825,37 @@ export async function chatHandler(req, res, next) {
       });
     });
 
-    setImmediate(async () => {
-      try {
-        const newFacts = await extractMemoryFacts({
-          personality,
-          recentMessages: [
-            { role: "user", content: message },
-            { role: "assistant", content: reply },
-          ],
-          existingFacts: memoryFacts,
-        });
+    if (visionFrames.length === 0) {
+      setImmediate(async () => {
+        try {
+          const newFacts = await extractMemoryFacts({
+            personality,
+            recentMessages: [
+              { role: "user", content: message },
+              { role: "assistant", content: reply },
+            ],
+            existingFacts: memoryFacts,
+          });
 
-        for (const fact of newFacts) {
-          await upsertMemoryFactWithEmbedding(
-            personalityId,
-            fact.content,
-            fact.memoryType,
-            fact.importance,
-          );
+          for (const fact of newFacts) {
+            await upsertMemoryFactWithEmbedding(
+              personalityId,
+              fact.content,
+              fact.memoryType,
+              fact.importance,
+            );
+          }
+
+          if (newFacts.length > 0) {
+            pruneMemory(personalityId, MEMORY_MAX);
+          }
+        } catch {
+          // Memory extraction failure is non-fatal.
         }
+      });
+    }
 
-        if (newFacts.length > 0) {
-          pruneMemory(personalityId, MEMORY_MAX);
-        }
-      } catch {
-        // Memory extraction failure is non-fatal.
-      }
-    });
-
-    if (policy.userId) {
+    if (policy.userId && visionFrames.length === 0) {
       setImmediate(async () => {
         try {
           const inferredUserMemories = extractUserMemoriesFromMessage(message);

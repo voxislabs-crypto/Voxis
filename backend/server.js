@@ -17,6 +17,7 @@ app.use(
     credentials: true,
   }),
 );
+app.use("/chat", express.json({ limit: "2mb" }));
 app.use(express.json());
 
 // Clerk JWT verification runs on every request (no-op when no token present).
@@ -39,7 +40,7 @@ app.use((err, _req, res, _next) => {
     return;
   }
 
-  res.status(err.statusCode || 500).json({
+  res.status(err.statusCode || err.status || 500).json({
     error: err.message || "Internal server error",
   });
 });

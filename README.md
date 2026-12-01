@@ -132,6 +132,8 @@ What this demonstrates in minutes:
 - Pull research into the character form from Wikipedia, blogs, and YouTube URLs. Sources are ranked, shown as editable cards, and prunable before saving.
 - System prompts are generated dynamically at runtime — not stored as static strings — so every conversation turn reflects the full current state of the character, its memory, and its live mood.
 - Persist chat history in SQLite and inject the last 10 messages into every LLM request for session continuity.
+- Use the floating chat Vision HUD for browser-local motion gating. While armed, the camera remains active locally; up to three recent JPEG frames are held in memory for 45 seconds and may accompany multiple chat messages until they expire or are cleared. Motion alone never triggers a persona response. The HUD is draggable, resizable, minimizable, and hideable without stopping the camera. The configured LLM must support image input.
+- Raw webcam frames are not written to SQLite. Vision turns skip automatic memory extraction; an explicit “Save this correction” choice stores only the user's text in that user's memory. This grounds future prompts but does not fine-tune model weights.
 - Configure LLM providers at runtime from the UI with a provider-first flow (provider -> API key -> models -> active model), with optional auto-detect as a helper.
 - Select a user profile and chat mode (`kids` or `scientist`) at runtime; age-band policy enforces safe mode fallback automatically when requested mode is not allowed.
 - Chat policy now fails closed: if `userId` is missing or invalid, requests default to strict kids policy.
@@ -637,6 +639,8 @@ For dark creative contexts, the synthesis layer is explicitly instructed not to 
 ```
 
 Memory extraction (step 14) is deferred so the HTTP response returns without waiting for the secondary LLM call. If extraction fails it is silently dropped; it never blocks the user-facing turn.
+
+When recent motion-triggered webcam frames are attached, the chat request sends those images alongside the user's text. The browser does the inexpensive frame-difference check; the configured chat provider performs visual interpretation. Queued frames may be included in more than one chat request until each frame expires 45 seconds after capture or the user clears/stops Vision. No response is generated solely because motion occurred, and raw frames are excluded from persisted chat history and automatic memory extraction.
 
 The `debug` payload returned from chat includes:
 

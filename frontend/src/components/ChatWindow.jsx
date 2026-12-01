@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useAuthFetch } from "../hooks/useAuthFetch.js";
 import NeuralCore from "./NeuralCore.jsx";
 import AvatarCore from "./AvatarCore.jsx";
+import VisionCapture from "./VisionCapture.jsx";
 import usePrefersReducedMotion from "../hooks/usePrefersReducedMotion.js";
 
 const chatStyles = `
@@ -265,6 +266,16 @@ const chatStyles = `
     padding: 16px 20px 0;
   }
 
+  .vision-memory-option {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    grid-column: 1 / -1;
+    color: var(--muted);
+    font-size: 0.82rem;
+    line-height: 1.45;
+  }
+
   .voice-grid {
     display: grid;
     gap: 12px;
@@ -414,6 +425,8 @@ export default function ChatWindow({
   const [isGeneratingAudio, setIsGeneratingAudio] = useState(false);
   const [audioUrl, setAudioUrl] = useState("");
   const [debugMode, setDebugMode] = useState(true);
+  const [visionFrames, setVisionFrames] = useState([]);
+  const [saveVisionCorrection, setSaveVisionCorrection] = useState(false);
   const lastGeneratedRef = useRef("");
   const lastNarrationRef = useRef("");
   const messageListRef = useRef(null);
@@ -692,8 +705,17 @@ export default function ChatWindow({
       return;
     }
 
+    const currentVisionFrames = visionFrames
+      .filter((frame) => Date.now() - frame.capturedAt < 45_000)
+      .map((frame) => frame.dataUrl);
     setDraft("");
-    await onSend(message);
+    const sent = await onSend(message, {
+      visionFrames: currentVisionFrames,
+      saveVisionCorrection: saveVisionCorrection && currentVisionFrames.length > 0,
+    });
+    if (sent !== false) {
+      setSaveVisionCorrection(false);
+    }
   }
 
   if (!personality) {
@@ -764,6 +786,13 @@ export default function ChatWindow({
             </div>
             <p>{personality.description}</p>
           </div>
+
+          <VisionCapture
+            frames={visionFrames}
+            onFramesChange={setVisionFrames}
+            personaId={personality.id}
+            personaName={personality.name}
+          />
 
           <div className="voice-panel">
             <p className="voice-quick-copy">
@@ -865,6 +894,16 @@ export default function ChatWindow({
               value={draft}
               onChange={(event) => setDraft(event.target.value)}
             />
+            {visionFrames.length > 0 ? (
+              <label className="vision-memory-option">
+                <input
+                  type="checkbox"
+                  checked={saveVisionCorrection}
+                  onChange={(event) => setSaveVisionCorrection(event.target.checked)}
+                />
+                Save this correction to my user memory, available to my personas. This does not retrain model weights.
+              </label>
+            ) : null}
             <button type="submit" disabled={isSending || !draft.trim()}>
               {isSending ? "Sending..." : "Send"}
             </button>

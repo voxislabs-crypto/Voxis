@@ -910,13 +910,13 @@ export default function App() {
     setStatus({ type: "", message: "" });
   }
 
-  async function handleSendMessage(message) {
+  async function handleSendMessage(message, vision = {}) {
     if (!selectedPersonality) {
       setStatus({
         type: "error",
         message: "Create or select a personality before sending a message.",
       });
-      return;
+      return false;
     }
 
     const personalityId = selectedPersonality.id;
@@ -952,6 +952,8 @@ export default function App() {
           userId: selectedUserId,
           mode: selectedMode,
           message,
+          visionFrames: vision.visionFrames || [],
+          saveVisionCorrection: Boolean(vision.saveVisionCorrection),
           streamDebug: true,
         }),
       });
@@ -1075,6 +1077,13 @@ export default function App() {
         throw new Error("Chat stream ended before a final payload was received.");
       }
 
+      if (data.visionCorrectionSaved) {
+        setStatus({
+          type: "success",
+          message: "Saved the visual correction to your user memory.",
+        });
+      }
+
       if (!contentType.includes("text/event-stream")) {
         setChatLogs((current) => ({
           ...current,
@@ -1103,6 +1112,7 @@ export default function App() {
           [personalityId]: null,
         }));
       }
+      return true;
     } catch (error) {
       setChatLogs((current) => ({
         ...current,
@@ -1116,6 +1126,7 @@ export default function App() {
         ...current,
         [personalityId]: null,
       }));
+      return false;
     } finally {
       setIsSending(false);
     }
