@@ -8,12 +8,14 @@ export function createSourceInspectorRouter(deps) {
     discoverHandler,
     readHandler,
     searchHandler,
+    packageHandler,
   } = createSourceInspectorHandlers(deps);
   const router = Router();
   router.use(requireSourceInspectorAuth);
   router.post("/discover", discoverHandler);
   router.post("/read", readHandler);
   router.post("/search", searchHandler);
+  router.post("/package", packageHandler);
   return router;
 }
 

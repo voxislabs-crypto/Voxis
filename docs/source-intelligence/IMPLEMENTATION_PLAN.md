@@ -1,8 +1,10 @@
 # Implementation plan
 
+Phases A and B are implemented in the current worktree. The focused packager and inspector tests pass. Phases C and D remain deferred; do not start them as part of the packager session.
+
 Verified facts are in `CURRENT_STATE.md`. This file is the proposed build order. Do not start Phase C or D in the packager session.
 
-## Phase A — service and tests
+## Phase A — service and tests (complete)
 
 Files:
 
@@ -29,7 +31,7 @@ Tests:
 
 Acceptance: `npm test -- tests/contextPackagerService.test.js` from `backend/` passes. No route added yet.
 
-## Phase B — route on the existing gate
+## Phase B — route on the existing gate (complete)
 
 Files:
 

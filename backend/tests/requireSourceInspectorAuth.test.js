@@ -249,6 +249,7 @@ describe("source inspector routes", () => {
     process.env.HOST = "127.0.0.1";
     process.env[SOURCE_INSPECTOR_SECRET_ENV] = SECRET;
     let called = false;
+    let packageCalled = false;
     const app = express();
     app.use(express.json());
     app.use("/api/source-inspector", createSourceInspectorRouter({
@@ -256,20 +257,34 @@ describe("source inspector routes", () => {
         called = true;
         return { files: [], truncated: false, limit: 1 };
       },
+      packager: () => {
+        packageCalled = true;
+        return { status: "complete", files: [] };
+      },
     }));
     const server = await listen(app);
     try {
       const port = server.address().port;
       const missing = await request(port, { path: "/api/source-inspector/discover", body: {} });
+      const unauthorizedPackage = await request(port, {
+        path: "/api/source-inspector/package",
+        body: {
+          question: "How is this route protected?",
+          mode: "architecture",
+          files: [{ path: "src/ok.js", startLine: 1, endLine: 1 }],
+        },
+      });
       const fromQuery = await request(port, {
         path: `/api/source-inspector/discover?${SOURCE_INSPECTOR_HEADER}=${encodeURIComponent(SECRET)}`,
         body: { secret: SECRET, root: "C:\\Windows" },
       });
 
       expect(missing.status).toBe(401);
+      expect(unauthorizedPackage.status).toBe(401);
       expect(fromQuery.status).toBe(401);
       expect(fromQuery.text).not.toContain(SECRET);
       expect(called).toBe(false);
+      expect(packageCalled).toBe(false);
     } finally {
       await new Promise((resolve) => server.close(resolve));
     }
@@ -301,6 +316,84 @@ describe("source inspector routes", () => {
       expect(received).toEqual({ dir: "src", limit: 1 });
       expect(response.text).not.toContain(SECRET);
       expect(response.text).not.toContain("C:\\\\Windows");
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+    }
+  });
+
+  it("passes only allowed package fields after inspector authorization", async () => {
+    process.env.HOST = "127.0.0.1";
+    process.env[SOURCE_INSPECTOR_SECRET_ENV] = SECRET;
+    let received = null;
+    const app = express();
+    app.use(express.json());
+    app.use("/api/source-inspector", createSourceInspectorRouter({
+      packager: (requestBody) => {
+        received = requestBody;
+        return { status: "complete", files: [{ path: "src/ok.js", content: "safe excerpt" }] };
+      },
+    }));
+    const server = await listen(app);
+    try {
+      const response = await request(server.address().port, {
+        path: "/api/source-inspector/package",
+        headers: { [SOURCE_INSPECTOR_HEADER]: SECRET },
+        body: {
+          question: "How is this route protected?",
+          mode: "architecture",
+          requestId: "request-123",
+          files: [{ path: "src/ok.js", startLine: 1, endLine: 2, content: "caller excerpt" }],
+          limits: { maxFiles: 1, root: "C:\\outside" },
+          root: "C:\\outside",
+          secret: SECRET,
+        },
+      });
+
+      expect(response.status).toBe(200);
+      expect(received).toEqual({
+        question: "How is this route protected?",
+        mode: "architecture",
+        requestId: "request-123",
+        files: [{ path: "src/ok.js", startLine: 1, endLine: 2 }],
+        limits: { maxFiles: 1 },
+      });
+      expect(response.text).not.toContain(SECRET);
+      expect(response.text).not.toContain("caller excerpt");
+      expect(response.text).not.toContain("C:\\\\outside");
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+    }
+  });
+
+  it("returns 422 for a rejected package without adding an excerpt", async () => {
+    process.env.HOST = "127.0.0.1";
+    process.env[SOURCE_INSPECTOR_SECRET_ENV] = SECRET;
+    const rejected = {
+      status: "rejected",
+      files: [],
+      omissions: [{ requestedPath: "missing.js", reason: "missing" }],
+    };
+    const app = express();
+    app.use(express.json());
+    app.use("/api/source-inspector", createSourceInspectorRouter({
+      packager: () => rejected,
+    }));
+    const server = await listen(app);
+    try {
+      const response = await request(server.address().port, {
+        path: "/api/source-inspector/package",
+        headers: { [SOURCE_INSPECTOR_HEADER]: SECRET },
+        body: {
+          question: "Why was the requested file omitted?",
+          mode: "planning",
+          files: [{ path: "missing.js", startLine: 1, endLine: 1 }],
+        },
+      });
+
+      expect(response.status).toBe(422);
+      expect(response.body).toEqual(rejected);
+      expect(response.body.files).toEqual([]);
+      expect(response.text).not.toContain("invented excerpt");
     } finally {
       await new Promise((resolve) => server.close(resolve));
     }

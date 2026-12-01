@@ -1,6 +1,6 @@
 # Context Packager design
 
-Status: proposed. Not implemented. Verified inspector facts are marked. Everything else is a design choice for the next session.
+Status: implemented through Phase B in the current worktree. The read-only service, tests, and authenticated `POST /api/source-inspector/package` route are present. Verified inspector facts are marked.
 
 ## Role
 

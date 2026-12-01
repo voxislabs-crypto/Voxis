@@ -1,6 +1,15 @@
 # Handoff
 
-Stopping point: design only. No Context Packager code, route, or Council adapter was added. No service was restarted. Nothing was committed.
+## Implementation update
+
+Phases A and B are now implemented in the current worktree:
+
+- The read-only `contextPackagerService.js` and focused service tests are present.
+- `POST /api/source-inspector/package` is mounted on the existing source-inspector router behind `requireSourceInspectorAuth`.
+- Route tests cover auth rejection, picked request fields, and the 422 response for rejected packages.
+- The focused packager and inspector test run passed: 3 files, 39 tests.
+
+No Council adapter or patch workflow was added. No service was restarted. Nothing was committed.
 
 ## Decisions locked
 
@@ -30,10 +39,6 @@ Stopping point: design only. No Context Packager code, route, or Council adapter
 - Hard-link escapes. Unverified.
 - Whether the global `express.json({ limit: "30mb" })` parser should be narrowed before the packager route is mounted. Recommended, not done.
 
-## First implementation task
+## Next boundary
 
-Add `backend/services/contextPackagerService.js` and `backend/tests/contextPackagerService.test.js`.
-
-Export `packageContext(request, { read })`. Default `read` to `readSource`. Tests must pass a fake `read` and must not touch the developer tree.
-
-Implement the input rules, omission rules, output shape, and audit line in `CONTEXT_PACKAGER_DESIGN.md` and `CONTEXT_PACKAGER_SCHEMA.json`. Do not add the route in that first change. Add `POST /package` only after the service tests pass, on the existing inspector router, with a test that a missing secret returns 401 and the fake reader is not called.
+Phases A and B are complete. Keep the packager read-only. Council advisory and human-approved patch workflow remain deferred as described in `IMPLEMENTATION_PLAN.md`; do not add them without a separate request.
