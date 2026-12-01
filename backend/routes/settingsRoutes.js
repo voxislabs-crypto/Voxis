@@ -7,6 +7,7 @@ import {
   getOllamaStatusHandler,
   removeSavedLlmCredentialHandler,
   getLlmSettingsHandler,
+  getVisionCapabilityStatusHandler,
   listLlmProvidersHandler,
   selectLlmModelHandler,
   getTtsSettingsHandler,
@@ -43,6 +44,7 @@ import { requireAuth, requireAdmin } from "../middleware/requireAuth.js";
 const router = Router();
 
 router.get("/settings/llm", requireAuth, getLlmSettingsHandler);
+router.get("/settings/llm/vision-capabilities", requireAuth, getVisionCapabilityStatusHandler);
 router.get("/settings/llm/providers", requireAuth, listLlmProvidersHandler);
 router.post("/settings/llm/connect", requireAuth, requireAdmin, connectLlmSettingsHandler);
 router.post("/settings/llm/detect", requireAuth, requireAdmin, detectLlmProviderHandler);

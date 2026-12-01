@@ -20,6 +20,20 @@ function formatModelLabel(capability) {
   return `${capability.provider || "unknown provider"}/${capability.modelId || "unknown model"}`;
 }
 
+export function getVisionCapabilityStatus(config = {}) {
+  const provider = normalizeProvider(config.provider, config.baseUrl);
+  const model = normalizeModel(config.model);
+
+  return {
+    provider,
+    baseUrl: String(config.baseUrl || "").trim(),
+    model: String(config.model || "").trim(),
+    visionSupport: getVisionSupport(config),
+    verificationSource: "Voxis compatibility registry",
+    lastVerifiedAt: null,
+  };
+}
+
 export function assertVisionCompatibility(config = {}, messages = []) {
   if (!hasVisionInput(messages)) {
     return { ok: true, support: "not_required" };

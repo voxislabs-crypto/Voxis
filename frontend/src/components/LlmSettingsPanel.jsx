@@ -374,6 +374,7 @@ export default function LlmSettingsPanel({ onStatus }) {
   const [availableModels, setAvailableModels] = useState([]);
   const [model, setModel] = useState("");
   const [connected, setConnected] = useState(null);
+  const [visionCapability, setVisionCapability] = useState(null);
   const [isLoading, setIsLoading] = useState(true);
   const [isConnecting, setIsConnecting] = useState(false);
   const [isDetecting, setIsDetecting] = useState(false);
@@ -792,6 +793,11 @@ export default function LlmSettingsPanel({ onStatus }) {
         applyDecayDuringTicks: stateRuntimeData?.applyDecayDuringTicks !== false,
         applyRecoveryDuringTicks: stateRuntimeData?.applyRecoveryDuringTicks !== false,
       });
+
+      const visionCapabilityResponse = await authFetch("/settings/llm/vision-capabilities");
+      if (visionCapabilityResponse.ok) {
+        setVisionCapability(await visionCapabilityResponse.json());
+      }
     } catch (error) {
       onStatus?.({ type: "error", message: error.message || "Failed to load LLM settings." });
       setProviders(fallbackProviders());
@@ -1263,6 +1269,12 @@ export default function LlmSettingsPanel({ onStatus }) {
 
       setConnected(data);
       setSavedProviders(data.savedProviders || []);
+      const visionCapabilityResponse = await authFetch(
+        `/settings/llm/vision-capabilities?provider=${encodeURIComponent(provider)}&baseUrl=${encodeURIComponent(baseUrl)}&model=${encodeURIComponent(nextModel)}`,
+      );
+      if (visionCapabilityResponse.ok) {
+        setVisionCapability(await visionCapabilityResponse.json());
+      }
       onStatus?.({ type: "success", message: `Active model switched to ${nextModel}.` });
     } catch (error) {
       onStatus?.({ type: "error", message: error.message || "Failed to apply model." });
@@ -1703,6 +1715,28 @@ export default function LlmSettingsPanel({ onStatus }) {
             ))}
           </div>
         ) : null}
+
+      <section className="settings-section">
+        <div className="settings-section-header">
+          <span className="settings-section-tag">Vision</span>
+          <h3>Vision Capabilities</h3>
+          <p className="settings-section-copy">
+            Registry-based vision support for the currently selected chat model. This is a capability classification, not a live provider verification.
+          </p>
+        </div>
+        <div className="llm-connected">
+          Selected model: {visionCapability?.model || model || connected?.model || "not selected"}
+        </div>
+        <div className="llm-connected info">
+          Detected vision support: {String(visionCapability?.visionSupport || "unknown").replace(/^./, (char) => char.toUpperCase())}
+        </div>
+        <div className="llm-connected info">
+          Verification source: {visionCapability?.verificationSource || "Voxis compatibility registry"}
+        </div>
+        <div className="llm-connected info">
+          Last verification time: {visionCapability?.lastVerifiedAt || "Not verified"}
+        </div>
+      </section>
       </section>
       ) : null}
 

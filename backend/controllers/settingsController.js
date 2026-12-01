@@ -49,6 +49,7 @@ import {
   listInstalledOllamaModels,
   listSupportedProviders,
 } from "../services/providerDiscoveryService.js";
+import { getVisionCapabilityStatus } from "../services/visionCompatibilityService.js";
 
 function maskApiKey(apiKey) {
   const key = String(apiKey || "");
@@ -111,6 +112,16 @@ function toPublicConfig(config) {
 export function getLlmSettingsHandler(_req, res) {
   const config = getLlmRuntimeConfig();
   return res.json(toPublicConfig(config));
+}
+
+export function getVisionCapabilityStatusHandler(req, res) {
+  const config = getLlmRuntimeConfig();
+  const selected = {
+    provider: String(req.query?.provider || config?.provider || "").trim(),
+    baseUrl: String(req.query?.baseUrl || config?.baseUrl || "").trim(),
+    model: String(req.query?.model || config?.model || "").trim(),
+  };
+  return res.json(getVisionCapabilityStatus(selected.provider || selected.baseUrl || selected.model ? selected : config));
 }
 
 export function listLlmProvidersHandler(_req, res) {
