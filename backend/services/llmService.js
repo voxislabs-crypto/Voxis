@@ -19,6 +19,7 @@ const CONTEXT_BUDGET_ENV_KEYS = {
 import { getLlmRuntimeConfig, setLlmRuntimeConfig, getSavedLlmCredentials, getProfaneFilterConfig } from "../models/settingsModel.js";
 import { getPersonalityMemoryByType } from "../models/memoryModel.js";
 import { fetchProviderModels } from "./providerDiscoveryService.js";
+import { assertVisionCompatibility } from "./visionCompatibilityService.js";
 import { buildEPFAudioConstraintNote, normalizeSingingProfile, resolveEmotionNode } from "./singingEngine.js";
 import { deriveDefaultResponseFocusProfile } from "./hybridPersonalityService.js";
 import { buildStateFlawPromptSection } from "./stateFlawService.js";
@@ -157,6 +158,10 @@ function shouldInlineInstructionMessages({ provider = "", baseUrl = "", model = 
 }
 
 function buildInlinedInstructionContent(instructions, content = "") {
+  if (Array.isArray(content)) {
+    return buildInlinedInstructionParts(instructions, content);
+  }
+
   const normalizedInstructions = String(instructions || "").trim();
   const normalizedContent = String(content || "").trim();
 
@@ -179,7 +184,32 @@ function buildInlinedInstructionContent(instructions, content = "") {
   ].join("\n\n");
 }
 
-function normalizeMessagesForProvider(messages, config) {
+function contentHasImagePart(content) {
+  return Array.isArray(content) && content.some(
+    (part) => part && typeof part === "object" && part.type === "image_url",
+  );
+}
+
+function buildInlinedInstructionParts(instructions, content) {
+  const normalizedInstructions = String(instructions || "").trim();
+
+  if (!normalizedInstructions) {
+    return Array.isArray(content) ? content : [];
+  }
+
+  return [
+    {
+      type: "text",
+      text: [
+        "Follow these conversation instructions exactly before answering:",
+        normalizedInstructions,
+      ].join("\n\n"),
+    },
+    ...(Array.isArray(content) ? content : []),
+  ];
+}
+
+export function normalizeMessagesForProvider(messages, config) {
   const list = Array.isArray(messages) ? messages : [];
   if (!shouldInlineInstructionMessages(config)) {
     return list;
@@ -210,6 +240,33 @@ function normalizeMessagesForProvider(messages, config) {
   }
 
   const combinedInstructions = instructionMessages.join("\n\n");
+
+  // Multimodal turns must keep their image parts intact. Attach the inlined
+  // instructions to the current (last) image-bearing user message instead of
+  // an older text-only user turn.
+  let visionTargetIndex = -1;
+  for (let index = conversationalMessages.length - 1; index >= 0; index -= 1) {
+    const message = conversationalMessages[index];
+    const role = String(message?.role || "").trim().toLowerCase();
+    if (role === "user" && contentHasImagePart(message?.content)) {
+      visionTargetIndex = index;
+      break;
+    }
+  }
+
+  if (visionTargetIndex >= 0) {
+    return conversationalMessages.map((message, index) => {
+      if (index !== visionTargetIndex) {
+        return message;
+      }
+
+      return {
+        ...message,
+        content: buildInlinedInstructionParts(combinedInstructions, message.content),
+      };
+    });
+  }
+
   let injected = false;
   const normalizedMessages = conversationalMessages.map((message) => {
     const role = String(message.role || "").trim().toLowerCase();
@@ -353,7 +410,7 @@ function isRetryableModelAvailabilityError({ providerStatus = 0, providerPayload
 }
 
 function shouldRetryWithFallback(error) {
-  if (error?.isBillingBlocked) {
+  if (error?.isBillingBlocked || error?.isVisionUnsupported) {
     return false;
   }
   return Boolean(error?.isRateLimit || error?.isModelUnavailable);
@@ -678,6 +735,7 @@ export function isToolsUnsupportedError(error) {
 
 async function requestChatCompletionOnce({ messages, temperature = 0.85, maxTokens = null, config, tools = null }) {
   const { baseUrl, model, apiKey, provider } = config;
+  assertVisionCompatibility(config, messages);
   const requestMessages = normalizeMessagesForProvider(messages, config);
 
   if (providerRequiresApiKey({ provider }) && !apiKey) {
@@ -843,6 +901,7 @@ async function requestChatCompletion({ messages, temperature = 0.85, maxTokens =
 
 async function requestChatCompletionStreamOnce({ messages, temperature = 0.85, maxTokens = null, onToken, config, signal = null }) {
   const { baseUrl, model, apiKey, provider } = config;
+  assertVisionCompatibility(config, messages);
   const requestMessages = normalizeMessagesForProvider(messages, config);
 
   if (providerRequiresApiKey({ provider }) && !apiKey) {
