@@ -1,11 +1,14 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import VisionHud from "./VisionHud.jsx";
 import { evaluateVisionFrame, selectVisionFrames } from "../lib/visionFrameQuality.js";
+import { useAuthFetch } from "../hooks/useAuthFetch.js";
+import { identifySelfInFrame, REQUIRED_SELF_SAMPLES } from "../lib/visualIdentity.js";
 
 const MOTION_SAMPLE_MS = 250;
 const MOTION_THRESHOLD = 0.035;
 const MOTION_HOLD_MS = 2500;
 const FRAME_INTERVAL_MS = 1000;
+const AUTO_MEMORY_INTERVAL_MS = 30_000;
 const FRAME_TTL_MS = 45_000;
 const MAX_PENDING_FRAMES = 3;
 const DETECTION_WIDTH = 64;
@@ -19,11 +22,21 @@ const FRAME_QUALITY_UNAVAILABLE = {
   fingerprint: [],
 };
 
-export default function VisionCapture({ frames, onFramesChange, personaId, personaName }) {
+export default function VisionCapture({
+  frames,
+  onFramesChange,
+  personaId,
+  personaName,
+  identityProfileRevision = 0,
+  autoMemoryEnabled = false,
+  contextMessage = "",
+}) {
+  const authFetch = useAuthFetch();
   const [cameraState, setCameraState] = useState("off");
   const [error, setError] = useState("");
   const [events, setEvents] = useState([]);
   const [isStarting, setIsStarting] = useState(false);
+  const [identitySamples, setIdentitySamples] = useState([]);
   const videoRef = useRef(null);
   const motionCanvasRef = useRef(null);
   const frameCanvasRef = useRef(null);
@@ -40,6 +53,10 @@ export default function VisionCapture({ frames, onFramesChange, personaId, perso
   const startingRef = useRef(false);
   const activePersonaRef = useRef(personaId);
   const motionDetectedAtRef = useRef(null);
+  const captureInProgressRef = useRef(false);
+  const autoMemoryInFlightRef = useRef(false);
+  const lastAutoMemoryAtRef = useRef(0);
+  const contextMessageRef = useRef(contextMessage);
 
   useEffect(() => {
     framesRef.current = frames;
@@ -48,6 +65,45 @@ export default function VisionCapture({ frames, onFramesChange, personaId, perso
   useEffect(() => {
     onFramesChangeRef.current = onFramesChange;
   }, [onFramesChange]);
+
+  useEffect(() => {
+    contextMessageRef.current = contextMessage;
+  }, [contextMessage]);
+
+  useEffect(() => {
+    let cancelled = false;
+    setIdentitySamples([]);
+    if (!personaId) return undefined;
+
+    authFetch(`/api/visual-memory/identity?personalityId=${encodeURIComponent(personaId)}`)
+      .then(async (response) => {
+        let payload;
+        try {
+          payload = await response.json();
+        } catch (requestError) {
+          throw new Error(`Visual identity server returned invalid JSON (${response.status}).`, {
+            cause: requestError,
+          });
+        }
+        if (!response.ok) {
+          throw new Error(payload.error || `Visual identity request failed (${response.status}).`);
+        }
+        if (!Array.isArray(payload.samples)) {
+          throw new Error("Visual identity server returned an invalid profile.");
+        }
+        if (!cancelled) setIdentitySamples(payload.samples);
+      })
+      .catch((requestError) => {
+        if (!cancelled) {
+          setIdentitySamples([]);
+          recordEvent(`Local identity profile unavailable: ${requestError.message}`);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [authFetch, identityProfileRevision, personaId]);
 
   useLayoutEffect(() => {
     if (activePersonaRef.current === personaId) {
@@ -72,6 +128,51 @@ export default function VisionCapture({ frames, onFramesChange, personaId, perso
     ].slice(-12));
   }
 
+  async function submitAutomaticVisualEvent(dataUrl, localIdentity) {
+    if (!autoMemoryEnabled || autoMemoryInFlightRef.current) return;
+    autoMemoryInFlightRef.current = true;
+    try {
+      const response = await authFetch("/api/visual-memory/events", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          personalityId: personaId,
+          backgroundConsent: true,
+          frame: dataUrl,
+          localIdentity,
+          context: String(contextMessageRef.current || "").slice(0, 500),
+        }),
+      });
+      let payload;
+      try {
+        payload = await response.json();
+      } catch (requestError) {
+        throw new Error(`Visual memory server returned invalid JSON (${response.status}).`, {
+          cause: requestError,
+        });
+      }
+      if (!response.ok) {
+        throw new Error(payload.error || `Automatic visual-memory request failed (${response.status}).`);
+      }
+      if (mountedRef.current) {
+        if (payload.saved) {
+          recordEvent("High-confidence visual event saved as text; source frame discarded");
+          window.dispatchEvent(new CustomEvent("voxis-visual-memory-saved", {
+            detail: { personalityId: personaId },
+          }));
+        } else {
+          recordEvent("No high-confidence visual event; source frame discarded");
+        }
+      }
+    } catch (requestError) {
+      if (mountedRef.current) {
+        recordEvent(`Automatic visual memory failed: ${requestError.message}`);
+      }
+    } finally {
+      autoMemoryInFlightRef.current = false;
+    }
+  }
+
   function stopCamera({ errorMessage = "", eventLabel = "" } = {}) {
     const wasActive = previousCameraStateRef.current !== "off";
     if (streamRef.current) {
@@ -89,6 +190,7 @@ export default function VisionCapture({ frames, onFramesChange, personaId, perso
     consecutiveMotionRef.current = 0;
     motionUntilRef.current = 0;
     lastFrameAtRef.current = 0;
+    lastAutoMemoryAtRef.current = 0;
     motionDetectedAtRef.current = null;
     publishFrames([]);
     setError(errorMessage);
@@ -179,8 +281,8 @@ export default function VisionCapture({ frames, onFramesChange, personaId, perso
       return undefined;
     }
 
-    const timer = window.setInterval(() => {
-      if (!mountedRef.current) {
+    const timer = window.setInterval(async () => {
+      if (!mountedRef.current || captureInProgressRef.current) {
         return;
       }
       const video = videoRef.current;
@@ -248,6 +350,8 @@ export default function VisionCapture({ frames, onFramesChange, personaId, perso
       setCameraState((current) => (current === nextState ? current : nextState));
 
       if (motionDetected && now - lastFrameAtRef.current >= FRAME_INTERVAL_MS) {
+        captureInProgressRef.current = true;
+        try {
         const captureStartedAt = performance.now();
         const sourceWidth = video.videoWidth;
         const sourceHeight = video.videoHeight;
@@ -276,6 +380,18 @@ export default function VisionCapture({ frames, onFramesChange, personaId, perso
             });
             return;
           }
+          let localIdentity = null;
+          if (identitySamples.length >= REQUIRED_SELF_SAMPLES) {
+            try {
+              const identity = await identifySelfInFrame(dataUrl, identitySamples);
+              if (identity.subject === "self") {
+                localIdentity = identity;
+                recordEvent("Enrolled user matched locally; other faces remain unidentified");
+              }
+            } catch (identityError) {
+              recordEvent(`Local face matching unavailable: ${identityError.message}`);
+            }
+          }
           const captureDurationMs = performance.now() - captureStartedAt;
           const qualityStartedAt = performance.now();
           let quality = FRAME_QUALITY_UNAVAILABLE;
@@ -298,6 +414,7 @@ export default function VisionCapture({ frames, onFramesChange, personaId, perso
             {
               id: String(capturedAt),
               dataUrl,
+              localIdentity,
               capturedAt,
               motionDetectedAt: motionDetectedAtRef.current,
               motionToCaptureMs: motionDetectedAtRef.current === null
@@ -310,6 +427,10 @@ export default function VisionCapture({ frames, onFramesChange, personaId, perso
           ].slice(-MAX_PENDING_FRAMES);
           lastFrameAtRef.current = now;
           publishFrames(nextFrames);
+          if (autoMemoryEnabled && now - lastAutoMemoryAtRef.current >= AUTO_MEMORY_INTERVAL_MS) {
+            lastAutoMemoryAtRef.current = now;
+            void submitAutomaticVisualEvent(dataUrl, localIdentity);
+          }
           const qualityMessage = quality.warnings.length > 0
             ? quality.warnings.join(", ").toLowerCase()
             : quality.classification === "ACCEPTED"
@@ -322,11 +443,14 @@ export default function VisionCapture({ frames, onFramesChange, personaId, perso
             recordEvent("Visual context queued for chat");
           }
         }
+        } finally {
+          captureInProgressRef.current = false;
+        }
       }
     }, MOTION_SAMPLE_MS);
 
     return () => window.clearInterval(timer);
-  }, [cameraState]);
+  }, [authFetch, autoMemoryEnabled, cameraState, identitySamples, personaId]);
 
   useEffect(() => {
     if (frames.length === 0) {

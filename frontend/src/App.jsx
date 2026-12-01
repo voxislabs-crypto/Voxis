@@ -2524,7 +2524,18 @@ export default function App() {
           message,
           streamDebug: true,
           streamBrain: activeView === "brain",
-          visionFrames: Array.isArray(visionFrames) ? visionFrames.map((frame) => frame?.dataUrl || frame).filter(Boolean) : [],
+          visionFrames: Array.isArray(visionFrames)
+            ? visionFrames
+              .map((frame) => {
+                if (typeof frame === "string") return frame;
+                if (!frame?.dataUrl) return null;
+                return {
+                  dataUrl: frame.dataUrl,
+                  localIdentity: frame.localIdentity || null,
+                };
+              })
+              .filter(Boolean)
+            : [],
         }),
       });
 

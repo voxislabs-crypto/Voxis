@@ -278,14 +278,59 @@ db.exec(`
     sourceModel TEXT NOT NULL DEFAULT '',
     approvedAt TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     createdAt TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    recordKind TEXT NOT NULL DEFAULT 'approved',
+    observedAt TEXT NOT NULL DEFAULT '',
+    expiresAt TEXT,
+    confidence REAL,
+    context TEXT NOT NULL DEFAULT '',
+    subjectType TEXT NOT NULL DEFAULT 'unknown',
+    embedding TEXT NOT NULL DEFAULT '',
+    embeddingModel TEXT NOT NULL DEFAULT '',
     FOREIGN KEY (userId) REFERENCES users(id) ON DELETE CASCADE,
     FOREIGN KEY (personalityId) REFERENCES personalities(id) ON DELETE CASCADE
   )
 `);
 
+ensureColumn("visual_observations", "recordKind", "TEXT NOT NULL DEFAULT 'approved'");
+ensureColumn("visual_observations", "observedAt", "TEXT NOT NULL DEFAULT ''");
+ensureColumn("visual_observations", "expiresAt", "TEXT");
+ensureColumn("visual_observations", "confidence", "REAL");
+ensureColumn("visual_observations", "context", "TEXT NOT NULL DEFAULT ''");
+ensureColumn("visual_observations", "subjectType", "TEXT NOT NULL DEFAULT 'unknown'");
+ensureColumn("visual_observations", "embedding", "TEXT NOT NULL DEFAULT ''");
+ensureColumn("visual_observations", "embeddingModel", "TEXT NOT NULL DEFAULT ''");
+db.prepare(
+  `UPDATE visual_observations
+   SET observedAt = createdAt
+   WHERE observedAt IS NULL OR observedAt = ''`,
+).run();
+
 db.exec(`
   CREATE INDEX IF NOT EXISTS idx_visual_observations_owner
   ON visual_observations (userId, personalityId, createdAt DESC)
+`);
+
+db.exec(`
+  CREATE INDEX IF NOT EXISTS idx_visual_observations_expiry
+  ON visual_observations (userId, personalityId, expiresAt)
+`);
+
+db.exec(`
+  CREATE TABLE IF NOT EXISTS visual_identity_samples (
+    id INTEGER PRIMARY KEY,
+    userId INTEGER NOT NULL,
+    profileType TEXT NOT NULL DEFAULT 'self',
+    descriptorJson TEXT NOT NULL,
+    imagePath TEXT NOT NULL,
+    consentAt TEXT NOT NULL,
+    createdAt TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (userId) REFERENCES users(id) ON DELETE CASCADE
+  )
+`);
+
+db.exec(`
+  CREATE INDEX IF NOT EXISTS idx_visual_identity_samples_owner
+  ON visual_identity_samples (userId, profileType, createdAt DESC)
 `);
 
 // ---------------------------------------------------------------------------

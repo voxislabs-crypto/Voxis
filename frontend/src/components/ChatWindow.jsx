@@ -2330,8 +2330,16 @@ export default function ChatWindow({
   const [liveServerFrame, setLiveServerFrame] = useState(null);
   const [attachedFile, setAttachedFile] = useState(null);
   const [visionFrames, setVisionFrames] = useState([]);
+  const [identityProfileRevision, setIdentityProfileRevision] = useState(0);
+  const [autoVisualMemoryEnabled, setAutoVisualMemoryEnabled] = useState(false);
   const visionFramesRef = useRef(visionFrames);
   visionFramesRef.current = visionFrames;
+  const visualMemoryContext = useMemo(() => {
+    const latestUserMessage = [...(Array.isArray(messages) ? messages : [])]
+      .reverse()
+      .find((entry) => entry?.role === "user");
+    return typeof latestUserMessage?.content === "string" ? latestUserMessage.content : "";
+  }, [messages]);
   const [isRecording, setIsRecording] = useState(false);
   const [isLiveCallActive, setIsLiveCallActive] = useState(false);
   const [phonePhase, setPhonePhase] = useState("idle");
@@ -4805,7 +4813,10 @@ export default function ChatWindow({
       stopRecognitionSession(false);
     }
     const currentVisionFrames = selectFreshVisionFrames(visionFrames)
-      .map((frame) => frame.dataUrl);
+      .map((frame) => ({
+        dataUrl: frame.dataUrl,
+        localIdentity: frame.localIdentity || null,
+      }));
     const sendResult = await onSend(message, currentVisionFrames);
     if (shouldClearVisionFramesAfterSend(sendResult)) {
       setVisionFrames([]);
@@ -5574,8 +5585,18 @@ export default function ChatWindow({
                 onFramesChange={setVisionFrames}
                 personaId={personality.id}
                 personaName={personality.name}
+                identityProfileRevision={identityProfileRevision}
+                autoMemoryEnabled={autoVisualMemoryEnabled}
+                contextMessage={visualMemoryContext}
               />
-              <VisualMemoryPanel key={personality.id} frames={visionFrames} personalityId={personality.id} />
+              <VisualMemoryPanel
+                key={personality.id}
+                frames={visionFrames}
+                personalityId={personality.id}
+                onIdentityProfileChange={() => setIdentityProfileRevision((revision) => revision + 1)}
+                autoMemoryEnabled={autoVisualMemoryEnabled}
+                onAutoMemoryChange={setAutoVisualMemoryEnabled}
+              />
             </>
           )}
 

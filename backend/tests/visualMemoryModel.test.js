@@ -7,6 +7,39 @@ const mocks = vi.hoisted(() => {
       return {
         run(...params) {
           state.calls.push({ sql, params, method: "run" });
+          if (sql.includes("recordKind, observedAt, expiresAt")) {
+            const [
+              userId,
+              personalityId,
+              content,
+              modelDraft,
+              sourceModel,
+              observedAt,
+              expiresAt,
+              confidence,
+              context,
+              subjectType,
+            ] = params;
+            const row = {
+              id: state.nextId++,
+              userId,
+              personalityId,
+              content,
+              modelDraft,
+              sourceType: "vision_event",
+              sourceModel,
+              approvedAt: null,
+              createdAt: observedAt,
+              recordKind: "event",
+              observedAt,
+              expiresAt,
+              confidence,
+              context,
+              subjectType,
+            };
+            state.rows.push(row);
+            return { lastInsertRowid: row.id, changes: 1 };
+          }
           if (sql.includes("INSERT INTO visual_observations")) {
             const [userId, personalityId, content, modelDraft, sourceModel] = params;
             const row = {
@@ -19,6 +52,12 @@ const mocks = vi.hoisted(() => {
               sourceModel,
               approvedAt: "2026-01-01 00:00:00",
               createdAt: "2026-01-01 00:00:00",
+              recordKind: "approved",
+              observedAt: "2026-01-01 00:00:00",
+              expiresAt: null,
+              confidence: null,
+              context: "",
+              subjectType: "unknown",
             };
             state.rows.push(row);
             return { lastInsertRowid: row.id, changes: 1 };
@@ -34,6 +73,15 @@ const mocks = vi.hoisted(() => {
           return { changes: 0 };
         },
         get(...params) {
+          if (sql.includes("recordKind = 'event'")) {
+            const [userId, personalityId, content] = params;
+            return state.rows.find((row) => (
+              row.userId === userId
+              && row.personalityId === personalityId
+              && row.recordKind === "event"
+              && row.content === content
+            )) || null;
+          }
           state.calls.push({ sql, params, method: "get" });
           const [id, userId, personalityId] = params;
           return state.rows.find((row) => (
@@ -48,7 +96,11 @@ const mocks = vi.hoisted(() => {
             .sort((left, right) => right.id - left.id)
             .slice(0, limit);
           if (sql.includes("SELECT id, content, createdAt")) {
-            return rows.map(({ id, content, createdAt }) => ({ id, content, createdAt }));
+            return rows.map(({
+              id, content, createdAt, context, recordKind, observedAt, expiresAt, confidence, subjectType,
+            }) => ({
+              id, content, createdAt, context, recordKind, observedAt, expiresAt, confidence, subjectType,
+            }));
           }
           return rows;
         },
@@ -62,6 +114,7 @@ vi.mock("../db/db.js", () => ({ default: mocks.db }));
 
 const {
   createApprovedVisualObservation,
+  createAutomaticVisualObservation,
   deleteVisualObservation,
   getRelevantVisualObservations,
   listVisualObservations,
@@ -145,5 +198,57 @@ describe("visualMemoryModel", () => {
       content: "x".repeat(501),
     })).toThrow(/1 to 500 characters/);
     expect(mocks.state.calls).toEqual([]);
+  });
+
+  it("stores automatic visual events as expiring, confidence-gated episodic records", () => {
+    const now = Date.parse("2026-12-01T00:00:00.000Z");
+    const saved = createAutomaticVisualObservation({
+      userId: 7,
+      personalityId: 42,
+      content: "Observed: A&W Root Beer is visible in the user's hand.",
+      modelDraft: "Observed: A&W Root Beer is visible in the user's hand.",
+      sourceModel: "vision-model",
+      context: "During a break.",
+      subjectType: "self",
+      confidence: 0.91,
+      now,
+    });
+
+    expect(saved).toMatchObject({
+      recordKind: "event",
+      sourceType: "vision_event",
+      observedAt: "2026-12-01T00:00:00.000Z",
+      expiresAt: "2026-12-31T00:00:00.000Z",
+      confidence: 0.91,
+      context: "During a break.",
+      subjectType: "self",
+    });
+    expect(getRelevantVisualObservations(7, 42, "what soda was in my hand").map((item) => item.id))
+      .toEqual([1]);
+  });
+
+  it("deduplicates the same recent event and rejects low-confidence or invalid event data", () => {
+    const event = {
+      userId: 7,
+      personalityId: 42,
+      content: "Observed: A blue mug is beside the keyboard.",
+      modelDraft: "Observed: A blue mug is beside the keyboard.",
+      confidence: 0.8,
+      now: Date.parse("2026-12-01T00:00:00.000Z"),
+    };
+    const first = createAutomaticVisualObservation(event);
+    const duplicate = createAutomaticVisualObservation(event);
+
+    expect(duplicate.id).toBe(first.id);
+    expect(mocks.state.rows).toHaveLength(1);
+    expect(() => createAutomaticVisualObservation({ ...event, confidence: 0.3 }))
+      .toThrow(/confidence from 0.65 to 1/);
+    const invalidSubject = createAutomaticVisualObservation({
+      ...event,
+      content: "Observed: A different object.",
+      modelDraft: "Observed: A different object.",
+      subjectType: "named person",
+    });
+    expect(invalidSubject.subjectType).toBe("unknown");
   });
 });

@@ -209,7 +209,7 @@ export async function prepareInternalChatTurn(req) {
       });
     }
     try {
-      visualObservations = retrieveVisualObservations(moodUserId, personalityId, queryText, 3);
+      visualObservations = await retrieveVisualObservations(moodUserId, personalityId, queryText, 3);
     } catch (error) {
       console.warn("[internal-chat] visual memory retrieval skipped", {
         message: String(error?.message || error),

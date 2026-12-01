@@ -16,6 +16,45 @@ describe("visionInputService", () => {
     ]);
   });
 
+  it("passes only locally validated self-match coordinates alongside the image", () => {
+    const frame = {
+      dataUrl: "data:image/jpeg;base64,AAAA",
+      localIdentity: {
+        subject: "self",
+        matchedBox: { x: 0.1, y: 0.2, width: 0.3, height: 0.4 },
+        faceCount: 2,
+        otherFaceCount: 1,
+      },
+    };
+
+    expect(validateVisionFrames([frame])).toEqual({ frames: [frame], error: null });
+    expect(buildVisionUserContent("What do you see?", [frame])).toEqual([
+      { type: "text", text: "What do you see?" },
+      {
+        type: "text",
+        text: "Local on-device match: the enrolled user is inside the face box x=0.100, y=0.200, width=0.300, height=0.400. Other visible people, if any, are not identified.",
+      },
+      { type: "image_url", image_url: { url: frame.dataUrl } },
+    ]);
+  });
+
+  it("rejects malformed or out-of-frame identity metadata instead of trusting labels", () => {
+    const base = { dataUrl: "data:image/jpeg;base64,AAAA" };
+    expect(validateVisionFrames([{
+      ...base,
+      localIdentity: { subject: "my boss", matchedBox: { x: 0, y: 0, width: 1, height: 1 } },
+    }]).error).toContain("identity metadata");
+    expect(validateVisionFrames([{
+      ...base,
+      localIdentity: {
+        subject: "self",
+        matchedBox: { x: -0.1, y: 0, width: 0.4, height: 0.4 },
+        faceCount: 1,
+        otherFaceCount: 0,
+      },
+    }]).error).toContain("identity metadata");
+  });
+
   it("rejects non-JPEG data, too many frames, and oversized payloads", () => {
     expect(validateVisionFrames(["data:image/png;base64,AAAA"]).error).toContain("JPEG");
     expect(validateVisionFrames(Array(4).fill("data:image/jpeg;base64,AAAA")).error).toContain("no more than");

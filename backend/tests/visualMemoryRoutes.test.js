@@ -7,6 +7,10 @@ const mocks = vi.hoisted(() => ({
     deleteVisualObservationHandler: vi.fn(),
     draftVisualObservationHandler: vi.fn(),
     listVisualObservationsHandler: vi.fn(),
+    deleteSelfVisualIdentityHandler: vi.fn(),
+    enrollSelfVisualIdentityHandler: vi.fn(),
+    listSelfVisualIdentityHandler: vi.fn(),
+    recordAutomaticVisualEventHandler: vi.fn(),
   },
 }));
 
@@ -25,7 +29,7 @@ describe("visual memory routes", () => {
         handlers: layer.route.stack.map((item) => item.handle),
       }));
 
-    expect(routes).toHaveLength(4);
+    expect(routes).toHaveLength(8);
     for (const route of routes) {
       expect(route.handlers[0]).toBe(mocks.requireAuth);
     }
@@ -34,6 +38,10 @@ describe("visual memory routes", () => {
       expect.objectContaining({ method: "post", path: "/draft" }),
       expect.objectContaining({ method: "post", path: "/approve" }),
       expect.objectContaining({ method: "delete", path: "/observations/:id" }),
+      expect.objectContaining({ method: "get", path: "/identity" }),
+      expect.objectContaining({ method: "post", path: "/identity/enroll" }),
+      expect.objectContaining({ method: "delete", path: "/identity" }),
+      expect.objectContaining({ method: "post", path: "/events" }),
     ]));
   });
 });

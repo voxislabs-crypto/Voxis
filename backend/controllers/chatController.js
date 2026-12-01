@@ -1277,7 +1277,7 @@ export async function chatHandler(req, res, next) {
       ? await getRelevantUserMemory(policy.userId, message, 4)
       : [];
     const visualObservations = policy.userId
-      ? retrieveVisualObservations(policy.userId, personalityId, message, 3)
+      ? await retrieveVisualObservations(policy.userId, personalityId, message, 3)
       : [];
 
     console.log("[VOXIS MEMORY DEBUG] Retrieved memory entries:", memoryFacts.length);
