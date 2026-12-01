@@ -3,6 +3,7 @@ import { useAuthFetch } from "../hooks/useAuthFetch.js";
 import NeuralCore from "./NeuralCore.jsx";
 import AvatarCore from "./AvatarCore.jsx";
 import VisionCapture from "./VisionCapture.jsx";
+import { selectVisionFrames } from "../lib/visionFrameQuality.js";
 import usePrefersReducedMotion from "../hooks/usePrefersReducedMotion.js";
 
 const chatStyles = `
@@ -705,8 +706,8 @@ export default function ChatWindow({
       return;
     }
 
-    const currentVisionFrames = visionFrames
-      .filter((frame) => Date.now() - frame.capturedAt < 45_000)
+    const freshVisionFrames = visionFrames.filter((frame) => Date.now() - frame.capturedAt < 45_000);
+    const currentVisionFrames = selectVisionFrames(freshVisionFrames).selected
       .map((frame) => frame.dataUrl);
     setDraft("");
     const sent = await onSend(message, {

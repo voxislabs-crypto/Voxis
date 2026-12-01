@@ -410,6 +410,32 @@ const styles = `
     box-shadow: 0 0 10px rgba(98, 231, 245, 0.2);
   }
 
+  .vision-hud-frame-status {
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    max-width: calc(100% - 4px);
+    overflow: hidden;
+    padding: 1px 3px;
+    border-radius: 3px;
+    background: rgba(3, 8, 18, 0.84);
+    color: #b8f5e1;
+    font-size: 7px;
+    font-weight: 800;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .vision-hud-frame-status.warning,
+  .vision-hud-frame-status.low-quality {
+    color: #ffd58a;
+  }
+
+  .vision-hud-frame-status.rejected,
+  .vision-hud-frame-status.duplicate {
+    color: #ff9eae;
+  }
+
   .vision-hud-frame img {
     width: 100%;
     height: 100%;
@@ -661,6 +687,7 @@ export default function VisionHud({
   error,
   videoRef,
   frames,
+  frameStatuses,
   events,
   personaName,
   isStarting,
@@ -689,6 +716,7 @@ export default function VisionHud({
   const isOff = cameraState === "off" || cameraState === "error";
   const stateLabel = cameraState === "error" ? "ERROR" : cameraState === "off" ? "OFF" : isMotion ? "ACTIVE" : "ARMED";
   const stateClass = cameraState === "error" ? "error" : cameraState === "off" ? "" : isMotion ? "motion" : "armed";
+  const frameStatusById = new Map(frameStatuses.map((item) => [item.id, item.status]));
 
   useEffect(() => {
     const timer = window.setInterval(() => setClock(Date.now()), 1000);
@@ -978,23 +1006,33 @@ export default function VisionHud({
                 <section className="vision-hud-panel">
                   <div className="vision-hud-panel-title">
                     <span>Recent frames</span>
-                    <span>{frames.length}</span>
+                    <span>{frameStatuses.filter((item) => ["ACCEPTED", "ACCEPTED_WITH_WARNING", "LOW_QUALITY"].includes(item.status)).length}/{frames.length} selected</span>
                   </div>
                   {frames.length > 0 ? (
                     <div className="vision-hud-frames">
-                      {frames.map((frame, index) => (
+                      {frames.map((frame, index) => {
+                        const status = frameStatusById.get(frame.id) || "NOT_SELECTED";
+                        const statusLabel = status === "ACCEPTED"
+                          ? "SELECTED"
+                          : status === "ACCEPTED_WITH_WARNING"
+                            ? "SELECTED · CHECK"
+                            : status.replaceAll("_", " ");
+                        return (
                         <button
                           key={frame.capturedAt}
                           type="button"
                           className="vision-hud-frame"
                           onClick={() => setInspectedFrame(frame)}
-                          aria-label={`Inspect captured frame ${index + 1}, ${formatTime(frame.capturedAt)}`}
-                          title={`Captured ${formatTime(frame.capturedAt)}`}
+                          aria-pressed={status === "ACCEPTED" || status === "ACCEPTED_WITH_WARNING" || status === "LOW_QUALITY"}
+                          aria-label={`Inspect captured frame ${index + 1}, ${statusLabel.toLowerCase()}, ${formatTime(frame.capturedAt)}${frame.quality?.warnings?.length ? `, ${frame.quality.warnings.join(", ")}` : ""}`}
+                          title={`Captured ${formatTime(frame.capturedAt)} · ${statusLabel}${frame.quality?.warnings?.length ? ` · ${frame.quality.warnings.join(", ")}` : ""}`}
                         >
                           <img src={frame.dataUrl} alt="" />
+                          <span className={`vision-hud-frame-status ${status.toLowerCase().replaceAll("_", "-")}`}>{statusLabel}</span>
                           <time>{formatTime(frame.capturedAt)}</time>
                         </button>
-                      ))}
+                        );
+                      })}
                     </div>
                   ) : (
                     <div className="vision-hud-empty">No captured frames. Frames are sampled only while motion is detected.</div>

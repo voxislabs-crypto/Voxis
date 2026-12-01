@@ -60,6 +60,7 @@ import {
   buildVisionUserContent,
   validateVisionFrames,
 } from "../services/visionInputService.js";
+import { buildInteractionCapabilityPrompt } from "../services/interactionCapabilityService.js";
 
 // Reconditioning cadence: antagonist/dark contexts drift faster, so we anchor more often.
 const RECONDITION_CADENCE = {
@@ -450,13 +451,19 @@ export async function chatHandler(req, res, next) {
       ...history,
     ];
 
+    messages.push({
+      role: "system",
+      content: buildInteractionCapabilityPrompt({ visionFrameCount: visionFrames.length }),
+    });
+
     if (visionFrames.length > 0) {
       messages.push({
         role: "system",
         content: [
           "== LIVE VISION CONTEXT ==",
-          "The user attached recent webcam frames selected after local motion detection.",
+          "The user attached recent webcam frames selected after local motion detection and a lightweight browser-side quality check.",
           "Describe only visible evidence, distinguish observation from inference, and state uncertainty.",
+          "If details are blurry, poorly lit, or otherwise unclear, say so instead of guessing.",
           "Do not identify a person or infer sensitive personal traits.",
         ].join("\n"),
       });
@@ -516,6 +523,7 @@ export async function chatHandler(req, res, next) {
       debug: streamedDebugData,
     });
 
+    const generationStartedAt = performance.now();
     const generation = await generateReplyWithRecovery({
       stream,
       messages,
@@ -528,6 +536,11 @@ export async function chatHandler(req, res, next) {
       moodFragment,
       streamedDebugData,
     });
+    streamedDebugData.flags = {
+      ...streamedDebugData.flags,
+      providerTurnMs: Math.round(performance.now() - generationStartedAt),
+      visionFramesAttached: visionFrames.length,
+    };
     let reply = generation.reply;
     const rateLimit = generation.rateLimit;
     const usedFallbackReply = generation.usedFallbackReply;
@@ -695,7 +708,8 @@ export async function chatHandler(req, res, next) {
         reconditioned: shouldRecondition,
         moodFragmentInjected: Boolean(moodFragment),
         historyMessages: history.length,
-        visionFramesAttached: visionFrames.length > 0,
+        providerTurnMs: streamedDebugData.flags.providerTurnMs,
+        visionFramesAttached: visionFrames.length,
         memoryExtractionSkippedForVision: visionFrames.length > 0,
         rateLimitRecovered: Boolean(rateLimit?.retrySucceeded),
         rateLimitFallbackDelivered: Boolean(rateLimit?.fallbackDelivered),

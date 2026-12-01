@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import VisionHud from "./VisionHud.jsx";
+import { evaluateVisionFrame, selectVisionFrames } from "../lib/visionFrameQuality.js";
 
 const MOTION_SAMPLE_MS = 250;
 const MOTION_THRESHOLD = 0.035;
@@ -9,6 +10,14 @@ const FRAME_TTL_MS = 45_000;
 const MAX_PENDING_FRAMES = 3;
 const DETECTION_WIDTH = 64;
 const DETECTION_HEIGHT = 48;
+const QUALITY_WIDTH = 96;
+const QUALITY_HEIGHT = 72;
+const FRAME_QUALITY_UNAVAILABLE = {
+  classification: "ACCEPTED_WITH_WARNING",
+  score: null,
+  warnings: ["Quality check unavailable."],
+  fingerprint: [],
+};
 
 export default function VisionCapture({ frames, onFramesChange, personaId, personaName }) {
   const [cameraState, setCameraState] = useState("off");
@@ -18,6 +27,7 @@ export default function VisionCapture({ frames, onFramesChange, personaId, perso
   const videoRef = useRef(null);
   const motionCanvasRef = useRef(null);
   const frameCanvasRef = useRef(null);
+  const qualityCanvasRef = useRef(null);
   const streamRef = useRef(null);
   const previousLumaRef = useRef(null);
   const consecutiveMotionRef = useRef(0);
@@ -29,6 +39,7 @@ export default function VisionCapture({ frames, onFramesChange, personaId, perso
   const previousCameraStateRef = useRef("off");
   const startingRef = useRef(false);
   const activePersonaRef = useRef(personaId);
+  const motionDetectedAtRef = useRef(null);
 
   useEffect(() => {
     framesRef.current = frames;
@@ -78,6 +89,7 @@ export default function VisionCapture({ frames, onFramesChange, personaId, perso
     consecutiveMotionRef.current = 0;
     motionUntilRef.current = 0;
     lastFrameAtRef.current = 0;
+    motionDetectedAtRef.current = null;
     publishFrames([]);
     setError(errorMessage);
     setCameraState(errorMessage ? "error" : "off");
@@ -163,7 +175,7 @@ export default function VisionCapture({ frames, onFramesChange, personaId, perso
   }, []);
 
   useEffect(() => {
-    if (cameraState === "off") {
+    if (cameraState !== "armed" && cameraState !== "motion") {
       return undefined;
     }
 
@@ -224,9 +236,16 @@ export default function VisionCapture({ frames, onFramesChange, personaId, perso
 
       const motionDetected = now < motionUntilRef.current;
       const nextState = motionDetected ? "motion" : "armed";
+      if (motionDetected && motionDetectedAtRef.current === null) {
+        motionDetectedAtRef.current = now;
+        recordEvent("Motion detected locally");
+      } else if (!motionDetected) {
+        motionDetectedAtRef.current = null;
+      }
       setCameraState((current) => (current === nextState ? current : nextState));
 
       if (motionDetected && now - lastFrameAtRef.current >= FRAME_INTERVAL_MS) {
+        const captureStartedAt = performance.now();
         const sourceWidth = video.videoWidth;
         const sourceHeight = video.videoHeight;
         if (sourceWidth > 0 && sourceHeight > 0) {
@@ -254,15 +273,50 @@ export default function VisionCapture({ frames, onFramesChange, personaId, perso
             });
             return;
           }
+          const captureDurationMs = performance.now() - captureStartedAt;
+          const qualityStartedAt = performance.now();
+          let quality = FRAME_QUALITY_UNAVAILABLE;
+          try {
+            const qualityCanvas = qualityCanvasRef.current;
+            const qualityContext = qualityCanvas?.getContext("2d", { willReadFrequently: true });
+            if (qualityCanvas && qualityContext) {
+              qualityContext.drawImage(frameCanvas, 0, 0, QUALITY_WIDTH, QUALITY_HEIGHT);
+              quality = evaluateVisionFrame(
+                qualityContext.getImageData(0, 0, QUALITY_WIDTH, QUALITY_HEIGHT),
+              );
+            }
+          } catch {
+            recordEvent("Frame quality check unavailable; frame retained");
+          }
+          const qualityDurationMs = performance.now() - qualityStartedAt;
+          const capturedAt = Date.now();
           const nextFrames = [
             ...framesRef.current.filter((frame) => now - frame.capturedAt < FRAME_TTL_MS),
-            { dataUrl, capturedAt: now },
+            {
+              id: String(capturedAt),
+              dataUrl,
+              capturedAt,
+              motionDetectedAt: motionDetectedAtRef.current,
+              motionToCaptureMs: motionDetectedAtRef.current === null
+                ? null
+                : Math.max(0, capturedAt - motionDetectedAtRef.current),
+              captureDurationMs: Math.round(captureDurationMs),
+              qualityDurationMs: Math.round(qualityDurationMs),
+              quality,
+            },
           ].slice(-MAX_PENDING_FRAMES);
           lastFrameAtRef.current = now;
           publishFrames(nextFrames);
-          recordEvent(`Frame captured · ${nextFrames.length}/${MAX_PENDING_FRAMES} retained`);
+          const qualityMessage = quality.warnings.length > 0
+            ? quality.warnings.join(", ").toLowerCase()
+            : quality.classification === "ACCEPTED"
+              ? "looks good"
+              : "could not be evaluated";
+          recordEvent(
+            `Frame queued ${Math.round(capturedAt - (motionDetectedAtRef.current ?? capturedAt))} ms after motion · ${qualityMessage} · encode ${Math.round(captureDurationMs)} ms / check ${Math.round(qualityDurationMs)} ms`,
+          );
           if (framesRef.current.length === 1) {
-            recordEvent("Visual context available for next chat");
+            recordEvent("Visual context queued for chat");
           }
         }
       }
@@ -290,11 +344,10 @@ export default function VisionCapture({ frames, onFramesChange, personaId, perso
   }, [frames.length]);
 
   useEffect(() => {
-    if (cameraState === "motion" && previousCameraStateRef.current !== "motion") {
-      recordEvent("Motion detected locally");
-    }
     previousCameraStateRef.current = cameraState;
   }, [cameraState]);
+
+  const visionSelection = selectVisionFrames(frames, MAX_PENDING_FRAMES);
 
   return (
     <>
@@ -303,6 +356,7 @@ export default function VisionCapture({ frames, onFramesChange, personaId, perso
         error={error}
         videoRef={videoRef}
         frames={frames}
+        frameStatuses={visionSelection.frameStatuses}
         events={events}
         personaName={personaName}
         isStarting={isStarting}
@@ -315,6 +369,7 @@ export default function VisionCapture({ frames, onFramesChange, personaId, perso
       />
       <canvas ref={motionCanvasRef} width={DETECTION_WIDTH} height={DETECTION_HEIGHT} style={{ display: "none" }} />
       <canvas ref={frameCanvasRef} style={{ display: "none" }} />
+      <canvas ref={qualityCanvasRef} width={QUALITY_WIDTH} height={QUALITY_HEIGHT} style={{ display: "none" }} />
     </>
   );
 }
