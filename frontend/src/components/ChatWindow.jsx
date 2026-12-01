@@ -33,7 +33,7 @@ import { isSoproSentenceStream, readSoproSentenceStream } from "../voice/soproSe
 import { sfxTargetSeconds } from "../voice/sfxSchedule.js";
 import DriveReadList from "./DriveReadList.jsx";
 import VisionCapture from "./VisionCapture.jsx";
-import { selectVisionFrames } from "../lib/visionFrameQuality.js";
+import { selectVisionFrames, shouldClearVisionFramesAfterSend } from "../lib/visionFrameQuality.js";
 import NeuralCore from "./NeuralCore.jsx";
 import AvatarCore from "./AvatarCore.jsx";
 import PerformancePlayer from "./PerformancePlayer.jsx";
@@ -4803,8 +4803,10 @@ export default function ChatWindow({
     );
     const currentVisionFrames = selectVisionFrames(freshVisionFrames).selected
       .map((frame) => frame.dataUrl);
-    await onSend(message, currentVisionFrames);
-    setVisionFrames([]);
+    const sendResult = await onSend(message, currentVisionFrames);
+    if (shouldClearVisionFramesAfterSend(sendResult)) {
+      setVisionFrames([]);
+    }
   }
 
   function handleKeyDown(event) {

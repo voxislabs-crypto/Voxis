@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   evaluateVisionFrame,
   selectVisionFrames,
+  shouldClearVisionFramesAfterSend,
 } from "../../frontend/src/lib/visionFrameQuality.js";
 
 function createImageData(width, height, pixelAt) {
@@ -105,5 +106,16 @@ describe("selectVisionFrames", () => {
     ));
 
     expect(selectVisionFrames(frames, 3).selected).toHaveLength(3);
+  });
+});
+
+describe("shouldClearVisionFramesAfterSend", () => {
+  it("retains frames when the chat submission reports failure", () => {
+    expect(shouldClearVisionFramesAfterSend(false)).toBe(false);
+  });
+
+  it("clears frames after a successful or legacy send result", () => {
+    expect(shouldClearVisionFramesAfterSend(true)).toBe(true);
+    expect(shouldClearVisionFramesAfterSend(undefined)).toBe(true);
   });
 });

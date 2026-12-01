@@ -140,6 +140,14 @@ import {
 } from "../models/moodModel.js";
 import { assessResidualContinuity, resolveResidualNote } from "../services/residualContinuity.js";
 
+const LIVE_VISION_CONTEXT_PROMPT = [
+  "== LIVE VISION CONTEXT ==",
+  "The user attached recent webcam frames selected after local motion detection and a lightweight browser-side quality check.",
+  "Describe only visible evidence, distinguish observation from inference, and state uncertainty.",
+  "If details are blurry, poorly lit, or otherwise unclear, say so instead of guessing.",
+  "Do not identify a person or infer sensitive personal traits.",
+].join("\n");
+
 // Reconditioning cadence: antagonist/dark contexts drift faster, so we anchor more often.
 const RECONDITION_CADENCE = {
   narrative_antagonist: 4,
@@ -808,6 +816,10 @@ async function generateReplyWithRecovery({
       compactSystemPrompt: buildCompactPersonaSystemPrompt(personality, memoryFacts),
       policyPrompt,
       moodFragment,
+      capabilityPrompt: visionFrames.length > 0
+        ? buildInteractionCapabilityPrompt({ visionFrameCount: visionFrames.length })
+        : "",
+      visionContextPrompt: visionFrames.length > 0 ? LIVE_VISION_CONTEXT_PROMPT : "",
       history,
       sanitizedUserMessage,
     });
@@ -1428,13 +1440,7 @@ export async function chatHandler(req, res, next) {
     if (visionFrames.length > 0) {
       messages.push({
         role: "system",
-        content: [
-          "== LIVE VISION CONTEXT ==",
-          "The user attached recent webcam frames selected after local motion detection and a lightweight browser-side quality check.",
-          "Describe only visible evidence, distinguish observation from inference, and state uncertainty.",
-          "If details are blurry, poorly lit, or otherwise unclear, say so instead of guessing.",
-          "Do not identify a person or infer sensitive personal traits.",
-        ].join("\n"),
+        content: LIVE_VISION_CONTEXT_PROMPT,
       });
     }
 

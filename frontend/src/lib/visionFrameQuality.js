@@ -177,3 +177,7 @@ export function selectVisionFrames(frames, maxFrames = 3) {
     frameStatuses: frames.map((frame) => ({ id: frame.id, status: statuses.get(frame.id) })),
   };
 }
+
+export function shouldClearVisionFramesAfterSend(sendResult) {
+  return sendResult !== false;
+}

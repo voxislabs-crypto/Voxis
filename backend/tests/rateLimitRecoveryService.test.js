@@ -43,6 +43,40 @@ describe("rateLimitRecoveryService", () => {
     expect(messages.some((message) => message.content.includes("Rate-limit recovery mode"))).toBe(true);
   });
 
+  it("preserves vision capability and live vision context on retry", () => {
+    const messages = buildRateLimitRetryMessages({
+      compactSystemPrompt: "You are concise.",
+      policyPrompt: "Stay safe.",
+      moodFragment: "Current mood: neutral.",
+      capabilityPrompt: "== CURRENT TURN CAPABILITIES ==\nVisual context: 2 still images",
+      visionContextPrompt: "== LIVE VISION CONTEXT ==\nDescribe only visible evidence.",
+      history: [{ role: "user", content: "Older turn" }],
+      sanitizedUserMessage: "What do you see?",
+    });
+
+    const systemContents = messages
+      .filter((message) => message.role === "system")
+      .map((message) => message.content);
+
+    expect(systemContents.some((content) => content.includes("CURRENT TURN CAPABILITIES"))).toBe(true);
+    expect(systemContents.some((content) => content.includes("LIVE VISION CONTEXT"))).toBe(true);
+    expect(messages[messages.length - 1].content).toContain("What do you see?");
+  });
+
+  it("does not add vision guidance to text-only retries", () => {
+    const messages = buildRateLimitRetryMessages({
+      compactSystemPrompt: "You are concise.",
+      sanitizedUserMessage: "Hello",
+    });
+
+    const systemContents = messages
+      .filter((message) => message.role === "system")
+      .map((message) => message.content);
+
+    expect(systemContents.some((content) => content.includes("LIVE VISION CONTEXT"))).toBe(false);
+    expect(systemContents.some((content) => content.includes("CURRENT TURN CAPABILITIES"))).toBe(false);
+  });
+
   it("builds a friendly fallback reply", () => {
     const reply = buildRateLimitFallbackReply({ sanitizedUserMessage: "Tell me the short version" });
 

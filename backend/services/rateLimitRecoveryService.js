@@ -55,6 +55,8 @@ export function buildRateLimitRetryMessages({
   compactSystemPrompt,
   policyPrompt,
   moodFragment,
+  capabilityPrompt,
+  visionContextPrompt,
   history = [],
   sanitizedUserMessage,
 }) {
@@ -82,6 +84,14 @@ export function buildRateLimitRetryMessages({
     if (item?.role && item?.content) {
       retryMessages.push({ role: item.role, content: item.content });
     }
+  }
+
+  if (capabilityPrompt) {
+    retryMessages.push({ role: "system", content: capabilityPrompt });
+  }
+
+  if (visionContextPrompt) {
+    retryMessages.push({ role: "system", content: visionContextPrompt });
   }
 
   retryMessages.push({

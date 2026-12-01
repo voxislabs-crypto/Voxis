@@ -2484,7 +2484,7 @@ export default function App() {
         type: "error",
         message: "Create or select a personality before sending a message.",
       });
-      return;
+      return false;
     }
 
     const personalityId = selectedPersonality.id;
@@ -2761,9 +2761,12 @@ export default function App() {
         ...current,
         [personalityId]: null,
       }));
+      return false;
     } finally {
       setIsSending(false);
     }
+
+    return true;
   }
 
   if (!isLoaded) return null;
