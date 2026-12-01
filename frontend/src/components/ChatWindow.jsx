@@ -5300,6 +5300,7 @@ export default function ChatWindow({
     phoneBrainRef.current = brain;
     phoneSessionRef.current = createLiveKitVoiceSession({
       turn: (args) => brain(args),
+      initialMessages: messages,
       onPhase: (phase) => {
         if (phoneActiveRef.current) {
           setPhonePhase(phase);

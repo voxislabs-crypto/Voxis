@@ -16,6 +16,7 @@ const mockCreateChatMessage = vi.fn();
 const mockEmbedChatMessageAsync = vi.fn();
 const mockRetrieveVisualObservations = vi.fn();
 const mockBuildVisualMemoryPromptSection = vi.fn();
+const mockWriteExtractedPersonalityMemories = vi.fn(async () => []);
 
 vi.mock("../models/personalityModel.js", () => ({
   getPersonalityById: mockGetPersonalityById,
@@ -59,10 +60,13 @@ vi.mock("../services/visualMemoryService.js", () => ({
 }));
 
 vi.mock("../services/personalityMemoryWrite.js", () => ({
-  writeExtractedPersonalityMemories: vi.fn(async () => []),
+  writeExtractedPersonalityMemories: (...args) => mockWriteExtractedPersonalityMemories(...args),
 }));
 
-const { internalChatHandler } = await import("../controllers/internalChatController.js");
+const {
+  internalChatHandler,
+  persistAdvancedChatTurn,
+} = await import("../controllers/internalChatController.js");
 
 function mockRes() {
   const res = { statusCode: 200, body: null };
@@ -90,6 +94,7 @@ function personality() {
 describe("internalChatHandler", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mockWriteExtractedPersonalityMemories.mockResolvedValue([]);
     mockGetPersonalityById.mockReturnValue(personality());
     mockGetRelevantPersonalityMemory.mockResolvedValue([{ content: "likes rain", importance: 5 }]);
     mockGetRelevantUserMemory.mockResolvedValue([
@@ -292,6 +297,36 @@ describe("internalChatHandler", () => {
     expect(res.statusCode).toBe(400);
     expect(res.body.error).toContain("JPEG");
     expect(mockGenerateChatCompletionWithMeta).not.toHaveBeenCalled();
+  });
+
+  it("keeps a visual interpretation in ordered chat history without extracting long-term persona memory", async () => {
+    const prepared = {
+      advanceMood: true,
+      visionFramesAttached: true,
+      personality: personality(),
+      personalityId: 7,
+      queryText: "What is this?",
+      memoryFacts: [],
+    };
+
+    expect(persistAdvancedChatTurn(prepared, "I can see an A&W Root Beer can.")).toBe(true);
+    await new Promise((resolve) => setImmediate(resolve));
+
+    expect(mockCreateChatMessage).toHaveBeenNthCalledWith(1, {
+      personalityId: 7,
+      role: "user",
+      content: "What is this?",
+      userId: null,
+      mode: "",
+    });
+    expect(mockCreateChatMessage).toHaveBeenNthCalledWith(2, {
+      personalityId: 7,
+      role: "assistant",
+      content: "I can see an A&W Root Beer can.",
+      userId: null,
+      mode: "",
+    });
+    expect(mockWriteExtractedPersonalityMemories).not.toHaveBeenCalled();
   });
 
   it("steps per-user mood for a signed-in live call", async () => {

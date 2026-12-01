@@ -169,6 +169,43 @@ test("does not commit a turn after stop", async () => {
   assert.equal(session.getPhase(), "idle");
 });
 
+test("restores only the latest ten persisted user and assistant messages in chronological order", async () => {
+  const timers = createFakeTimers();
+  const restored = Array.from({ length: 12 }, (_, index) => ({
+    role: index % 2 === 0 ? "user" : "assistant",
+    content: `persisted-${index}`,
+    createdAt: `2026-12-01T08:${String(index).padStart(2, "0")}:00.000Z`,
+    displayContent: "presentation-only",
+  }));
+  restored.splice(3, 0, {
+    role: "system",
+    content: "Not conversational history.",
+    createdAt: "2026-12-01T08:03:00.000Z",
+  });
+  let submittedMessages = null;
+  const session = createLiveKitVoiceSession({
+    turn: async ({ messages }) => {
+      submittedMessages = messages;
+      return { text: "I remember the can.", audioUrl: "/a" };
+    },
+    initialMessages: restored,
+    policy: { wakePhrase: "" },
+    setTimer: timers.setTimer,
+    clearTimer: timers.clearTimer,
+    now: timers.now,
+  });
+
+  session.noteTranscript({ text: "What was the object?", final: true });
+  timers.advance(600);
+  await flushMicrotasks();
+
+  assert.deepEqual(submittedMessages, restored
+    .filter((message) => message.role !== "system")
+    .slice(-10)
+    .map(({ role, content, createdAt }) => ({ role, content, createdAt })));
+  session.stop();
+});
+
 test("emits a turn.accepted stage with an opaque turn id and propagates it to the brain", async () => {
   const timers = createFakeTimers();
   const accepted = [];

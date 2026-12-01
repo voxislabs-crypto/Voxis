@@ -8,6 +8,7 @@
 import { emitVoiceStage, voiceMonotonicNow } from "./voiceTelemetry.js";
 
 let turnSequence = 0;
+const MAX_RESTORED_HISTORY_MESSAGES = 10;
 
 function createTurnId() {
   turnSequence += 1;
@@ -340,6 +341,7 @@ function resolvePolicy(policy) {
 // Real-time session used by a mic client. `turn` is the only way out to Voxis.
 export function createLiveKitVoiceSession({
   turn,
+  initialMessages = [],
   onPhase,
   onPlayback,
   onInterrupt,
@@ -353,12 +355,26 @@ export function createLiveKitVoiceSession({
   emitStage = (event) => emitVoiceStage(event),
 } = {}) {
   const policy = resolvePolicy(policyInput);
+  const restoredHistory = Array.isArray(initialMessages)
+    ? initialMessages
+      .filter((message) => (
+        ["user", "assistant"].includes(String(message?.role || "").toLowerCase())
+        && typeof message?.content === "string"
+        && message.content.trim()
+      ))
+      .map((message) => ({
+        role: String(message.role).toLowerCase(),
+        content: message.content,
+        ...(typeof message.createdAt === "string" ? { createdAt: message.createdAt } : {}),
+      }))
+      .slice(-MAX_RESTORED_HISTORY_MESSAGES)
+    : [];
   const wakePhrase = policy.wakePhrase;
   let awake = !wakePhrase;
   let stripWakeFromUtterance = Boolean(String(wakePhrase || "").trim());
   let phase = awake ? "listening" : "idle";
   let pending = "";
-  let history = [];
+  let history = restoredHistory;
   let speechStartedAt = null;
   let utteranceFinal = false;
   let endpointTimer = null;

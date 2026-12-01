@@ -299,6 +299,7 @@ export async function prepareInternalChatTurn(req) {
     moodLabel,
     moodUserId,
     advanceMood: req.advanceMood === true,
+    visionFramesAttached: visionFrames.length > 0,
     llmMessages,
     generationOptions: {
       temperature: normalizedTemperature.temperature,
@@ -343,20 +344,23 @@ export function persistAdvancedChatTurn(prepared, text) {
       });
     });
   });
-  setImmediate(() => {
-    writeExtractedPersonalityMemories({
-      personality: prepared.personality,
-      personalityId: prepared.personalityId,
-      userMessage: prepared.queryText,
-      assistantReply: reply,
-      existingFacts: prepared.memoryFacts,
-    }).catch((error) => {
-      console.warn("[internal-chat] memory extraction failed (non-fatal)", {
+  // Visual-turn replies stay in the rolling chat transcript, not extracted persona memory.
+  if (!prepared.visionFramesAttached) {
+    setImmediate(() => {
+      writeExtractedPersonalityMemories({
+        personality: prepared.personality,
         personalityId: prepared.personalityId,
-        error: String(error?.message || error || "unknown"),
+        userMessage: prepared.queryText,
+        assistantReply: reply,
+        existingFacts: prepared.memoryFacts,
+      }).catch((error) => {
+        console.warn("[internal-chat] memory extraction failed (non-fatal)", {
+          personalityId: prepared.personalityId,
+          error: String(error?.message || error || "unknown"),
+        });
       });
     });
-  });
+  }
   return true;
 }
 
