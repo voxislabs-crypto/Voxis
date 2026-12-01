@@ -62,6 +62,11 @@ import {
   extractUserMemoriesFromMessage,
 } from "../services/userMemoryService.js";
 import {
+  validateVisionFrames,
+  buildVisionUserContent,
+} from "../services/visionInputService.js";
+import { buildInteractionCapabilityPrompt } from "../services/interactionCapabilityService.js";
+import {
   matchPreferencesInMessage,
   computePreferenceMoodDelta,
   buildPersonaPreferencesPromptSection,
@@ -699,6 +704,7 @@ async function generateReplyWithRecovery({
   stream,
   messages,
   message,
+  visionFrames = [],
   history,
   personality,
   memoryFacts,
@@ -805,6 +811,12 @@ async function generateReplyWithRecovery({
       history,
       sanitizedUserMessage,
     });
+    if (visionFrames.length > 0) {
+      const retryUserMessage = retryMessages.at(-1);
+      if (retryUserMessage) {
+        retryUserMessage.content = buildVisionUserContent(retryUserMessage.content, visionFrames);
+      }
+    }
     if (driveSection) {
       retryMessages.splice(Math.max(retryMessages.length - 1, 0), 0, {
         role: "system",
@@ -902,6 +914,10 @@ export async function chatHandler(req, res, next) {
     const requestedMode = String(req.body.mode || "").trim().toLowerCase();
     const forceWebSearch = req.body.enableSearch === true;
 
+    const { frames: visionFrames, error: visionError } = validateVisionFrames(req.body.visionFrames);
+    const saveVisionCorrection = req.body.saveVisionCorrection === true;
+    let visionCorrectionSaved = false;
+
     console.log("[VOXIS DEBUG] Backend received - personalityId:", rawPersonalityId, "isVoxisGuide:", isVoxisGuide);
 
     if (!isVoxisGuide && !Number.isInteger(personalityId)) {
@@ -912,7 +928,28 @@ export async function chatHandler(req, res, next) {
       return res.status(400).json({ error: "Message is required." });
     }
 
+    if (visionError) {
+      return res.status(400).json({ error: visionError });
+    }
+
+    if (req.body.saveVisionCorrection !== undefined && typeof req.body.saveVisionCorrection !== "boolean") {
+      return res.status(400).json({ error: "saveVisionCorrection must be a boolean." });
+    }
+
+    if (saveVisionCorrection && visionFrames.length === 0) {
+      return res.status(400).json({ error: "A vision frame is required to save a visual correction." });
+    }
+
+    if (saveVisionCorrection && message.length > 500) {
+      return res.status(400).json({ error: "Visual corrections must be 500 characters or fewer." });
+    }
+
     const { policy } = resolvePolicyContext({ userId, requestedMode });
+
+    if (saveVisionCorrection && !policy.userId) {
+      return res.status(400).json({ error: "A signed-in user is required to save a visual correction." });
+    }
+
     const streamedDebugData = {
       policy,
       flags: {
@@ -1383,6 +1420,24 @@ export async function chatHandler(req, res, next) {
       ...history,
     ];
 
+    messages.push({
+      role: "system",
+      content: buildInteractionCapabilityPrompt({ visionFrameCount: visionFrames.length }),
+    });
+
+    if (visionFrames.length > 0) {
+      messages.push({
+        role: "system",
+        content: [
+          "== LIVE VISION CONTEXT ==",
+          "The user attached recent webcam frames selected after local motion detection and a lightweight browser-side quality check.",
+          "Describe only visible evidence, distinguish observation from inference, and state uncertainty.",
+          "If details are blurry, poorly lit, or otherwise unclear, say so instead of guessing.",
+          "Do not identify a person or infer sensitive personal traits.",
+        ].join("\n"),
+      });
+    }
+
     let webSearchResult = null;
     const webSearchEnabled = shouldUseWebSearch({ query: message, forced: forceWebSearch });
     if (webSearchEnabled) {
@@ -1535,6 +1590,8 @@ export async function chatHandler(req, res, next) {
       microVariationInjected: Boolean(microVariation.note),
       singingInstructionInjected: Boolean(singingInstruction),
       historyMessages: history.length,
+      visionFramesAttached: visionFrames.length,
+      memoryExtractionSkippedForVision: visionFrames.length > 0,
     };
     stream.write("debug", {
       phase: promptPackage.activeGoal?.goal ? "intent" : "prompt",
@@ -1567,7 +1624,7 @@ export async function chatHandler(req, res, next) {
       }));
     }
 
-    messages.push({ role: "user", content: message });
+    messages.push({ role: "user", content: buildVisionUserContent(message, visionFrames) });
 
     let driveReads = [];
     let driveSection = "";
@@ -1612,10 +1669,12 @@ export async function chatHandler(req, res, next) {
       }));
     }
 
+    const generationStartedAt = performance.now();
     const generation = await generateReplyWithRecovery({
       stream,
       messages,
       message,
+      visionFrames,
       history,
       personality,
       memoryFacts,
@@ -1627,6 +1686,10 @@ export async function chatHandler(req, res, next) {
       maxTokens: responseStrategy?.maxTokensHint ?? null,
       driveSection,
     });
+    streamedDebugData.flags = {
+      ...streamedDebugData.flags,
+      providerTurnMs: Math.round(performance.now() - generationStartedAt),
+    };
     let reply = generation.reply;
     let usage = generation.usage;
 
@@ -1801,6 +1864,27 @@ export async function chatHandler(req, res, next) {
       mode: policy.activeMode,
     });
 
+    // Persist an explicit visual correction independently of the vision-frame
+    // memory-extraction gate so it is never suppressed by attached frames.
+    if (saveVisionCorrection) {
+      try {
+        const savedMemoryId = await upsertUserMemoryWithEmbedding(
+          policy.userId,
+          `User-confirmed visual correction: ${message}`,
+          "visual_correction",
+          6,
+        );
+        visionCorrectionSaved = Boolean(savedMemoryId);
+      } catch (err) {
+        console.warn("[Chat] vision correction persistence failed (non-fatal)", {
+          personalityId,
+          userId: policy.userId,
+          error: String(err?.message || err || "unknown"),
+        });
+        visionCorrectionSaved = false;
+      }
+    }
+
     // Layer 2: embed both turns asynchronously so future personal/recall queries
     // can retrieve them via searchRawChatHistory. Fire-and-forget; never blocks response.
     setImmediate(() => {
@@ -1912,6 +1996,8 @@ export async function chatHandler(req, res, next) {
         residualNoteInjected: Boolean(residualNote),
         microVariationInjected: Boolean(microVariation.note),
         historyMessages: history.length,
+        providerTurnMs: streamedDebugData.flags.providerTurnMs,
+        visionFramesAttached: visionFrames.length,
         embeddingsConfigured: isEmbeddingConfigured(),
         rateLimitRecovered: Boolean(rateLimit?.retrySucceeded),
         rateLimitFallbackDelivered: Boolean(rateLimit?.fallbackDelivered),
@@ -2009,6 +2095,7 @@ export async function chatHandler(req, res, next) {
         : null,
       refinementSuggestions,
       debug: debugData,
+      visionCorrectionSaved,
     };
 
     if (stream.enabled) {
@@ -2018,28 +2105,42 @@ export async function chatHandler(req, res, next) {
         // Backfill is best-effort and should never impact chat flow.
       });
 
-      try {
-        const newFacts = await writeExtractedPersonalityMemories({
-          personality,
-          personalityId,
-          userMessage: message,
-          assistantReply: reply,
-          existingFacts: memoryFacts,
-          memoryLimit: MEMORY_MAX,
-        });
+      if (visionFrames.length === 0) {
+        try {
+          const newFacts = await writeExtractedPersonalityMemories({
+            personality,
+            personalityId,
+            userMessage: message,
+            assistantReply: reply,
+            existingFacts: memoryFacts,
+            memoryLimit: MEMORY_MAX,
+          });
 
-        stream.write("debug", {
-          phase: "memory-write",
-          debug: {
-            ...debugData,
-            memoryExtracted: newFacts.map((fact) => ({
-              content: fact.content,
-              importance: fact.importance,
-              memoryType: fact.memoryType,
-            })),
-          },
-        });
-      } catch {
+          stream.write("debug", {
+            phase: "memory-write",
+            debug: {
+              ...debugData,
+              memoryExtracted: newFacts.map((fact) => ({
+                content: fact.content,
+                importance: fact.importance,
+                memoryType: fact.memoryType,
+              })),
+            },
+          });
+        } catch {
+          stream.write("debug", {
+            phase: "memory-write",
+            debug: {
+              ...debugData,
+              memoryExtracted: [],
+              flags: {
+                ...debugData.flags,
+                memoryExtractionFailed: true,
+              },
+            },
+          });
+        }
+      } else {
         stream.write("debug", {
           phase: "memory-write",
           debug: {
@@ -2047,7 +2148,7 @@ export async function chatHandler(req, res, next) {
             memoryExtracted: [],
             flags: {
               ...debugData.flags,
-              memoryExtractionFailed: true,
+              memoryExtractionSkippedForVision: true,
             },
           },
         });
@@ -2122,21 +2223,23 @@ export async function chatHandler(req, res, next) {
       });
     });
 
-    setImmediate(() => {
-      writeExtractedPersonalityMemories({
-        personality,
-        personalityId,
-        userMessage: message,
-        assistantReply: reply,
-        existingFacts: memoryFacts,
-        memoryLimit: MEMORY_MAX,
-      }).catch((err) => {
-        console.warn("[Chat] memory extraction failed (non-fatal)", {
+    if (visionFrames.length === 0) {
+      setImmediate(() => {
+        writeExtractedPersonalityMemories({
+          personality,
           personalityId,
-          error: String(err?.message || err || "unknown"),
+          userMessage: message,
+          assistantReply: reply,
+          existingFacts: memoryFacts,
+          memoryLimit: MEMORY_MAX,
+        }).catch((err) => {
+          console.warn("[Chat] memory extraction failed (non-fatal)", {
+            personalityId,
+            error: String(err?.message || err || "unknown"),
+          });
         });
       });
-    });
+    }
 
     if (policy.userId) {
       setImmediate(async () => {
