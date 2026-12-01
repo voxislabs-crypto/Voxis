@@ -129,7 +129,37 @@ function buildHeaders(provider, apiKey) {
   return headers;
 }
 
-function normalizeModelList(payload) {
+function normalizeCapabilityMetadata(item, providerId) {
+  const rawModalities = item?.architecture?.input_modalities
+    ?? item?.input_modalities
+    ?? item?.inputModalities;
+  const inputModalities = Array.isArray(rawModalities)
+    ? [...new Set(rawModalities
+      .filter((modality) => typeof modality === "string")
+      .map((modality) => modality.trim().toLowerCase().slice(0, 32))
+      .filter(Boolean))]
+      .slice(0, 12)
+    : [];
+  const supportsVision = typeof item?.supports_vision === "boolean"
+    ? item.supports_vision
+    : typeof item?.supportsVision === "boolean"
+      ? item.supportsVision
+      : undefined;
+
+  if (!inputModalities.length && typeof supportsVision !== "boolean") {
+    return {};
+  }
+
+  return {
+    ...(inputModalities.length ? { inputModalities } : {}),
+    ...(typeof supportsVision === "boolean" ? { supportsVision } : {}),
+    capabilitySource: `provider_api:${String(providerId || "model_catalog").trim().toLowerCase()}`,
+    capabilityConfidence: "high",
+    capabilityVerifiedAt: new Date().toISOString(),
+  };
+}
+
+function normalizeModelList(payload, providerId = "") {
   const list = Array.isArray(payload?.data)
     ? payload.data
     : Array.isArray(payload?.models)
@@ -185,6 +215,7 @@ function normalizeModelList(payload) {
         id,
         name,
         isFree: isLikelyFreeModel(item, id, name),
+        ...normalizeCapabilityMetadata(item, providerId),
       };
     })
     .filter(Boolean)
@@ -259,7 +290,7 @@ async function probeProvider(provider, apiKey, timeoutMs = 15000) {
       }
 
       const tagsPayload = await tagsResponse.json();
-      const tagsModels = normalizeModelList(tagsPayload);
+      const tagsModels = normalizeModelList(tagsPayload, provider.id);
       if (!tagsModels.length) {
         return null;
       }
@@ -290,7 +321,7 @@ async function probeProvider(provider, apiKey, timeoutMs = 15000) {
   }
 
   const payload = await response.json();
-  const models = normalizeModelList(payload);
+  const models = normalizeModelList(payload, provider.id);
   if (!models.length) {
     return null;
   }

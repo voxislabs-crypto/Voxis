@@ -51,6 +51,33 @@ describe("providerDiscoveryService", () => {
     expect(result.models.length).toBeGreaterThan(0);
   });
 
+  it("preserves explicit provider model input modalities for capability resolution", async () => {
+    global.fetch.mockResolvedValueOnce({
+      ok: true,
+      json: vi.fn().mockResolvedValue({
+        data: [{
+          id: "vendor/vision-model",
+          architecture: { input_modalities: ["text", "image"] },
+        }],
+      }),
+    });
+
+    const { fetchProviderModels } = await import("../services/providerDiscoveryService.js");
+    const result = await fetchProviderModels({
+      providerId: "openrouter",
+      apiKey: "sk-or-v1-test",
+      baseUrl: "https://openrouter.ai/api/v1",
+    });
+
+    expect(result.models[0]).toMatchObject({
+      id: "vendor/vision-model",
+      inputModalities: ["text", "image"],
+      capabilitySource: "provider_api:openrouter",
+      capabilityConfidence: "high",
+    });
+    expect(result.models[0].capabilityVerifiedAt).toMatch(/^\d{4}-\d{2}-\d{2}T/);
+  });
+
   it("reads installed model names from an Ollama manifests folder", async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), "voxis-ollama-"));
     const manifests = path.join(root, "manifests", "registry.ollama.ai");

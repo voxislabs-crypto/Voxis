@@ -39,10 +39,32 @@ function sanitizeModels(models) {
         return null;
       }
 
+      const inputModalities = Array.isArray(model.inputModalities)
+        ? [...new Set(model.inputModalities
+          .filter((modality) => typeof modality === "string")
+          .map((modality) => modality.trim().toLowerCase().slice(0, 32))
+          .filter(Boolean))]
+          .slice(0, 12)
+        : [];
+      const supportsVision = typeof model.supportsVision === "boolean"
+        ? model.supportsVision
+        : undefined;
+      const hasCapabilityMetadata = inputModalities.length > 0
+        || typeof supportsVision === "boolean";
+
       return {
         id: String(model.id || "").trim(),
         name: String(model.name || model.id || "").trim(),
         isFree: Boolean(model.isFree),
+        ...(hasCapabilityMetadata ? {
+          ...(inputModalities.length ? { inputModalities } : {}),
+          ...(typeof supportsVision === "boolean" ? { supportsVision } : {}),
+          capabilitySource: String(model.capabilitySource || "provider_api_metadata").trim().slice(0, 100),
+          capabilityConfidence: ["low", "medium", "high"].includes(model.capabilityConfidence)
+            ? model.capabilityConfidence
+            : "high",
+          capabilityVerifiedAt: String(model.capabilityVerifiedAt || "").trim().slice(0, 40),
+        } : {}),
       };
     })
     .filter((model) => model && model.id)

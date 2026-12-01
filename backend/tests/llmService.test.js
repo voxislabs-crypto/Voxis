@@ -207,7 +207,13 @@ describe("llmService model fallback", () => {
       apiKey: "sk-or-v1-test",
       model: "openai/gpt-4o-mini",
       models: [
-        { id: "openai/gpt-4o-mini", name: "GPT-4o mini" },
+        {
+          id: "openai/gpt-4o-mini",
+          name: "GPT-4o mini",
+          inputModalities: ["text", "image"],
+          capabilitySource: "provider_api:openrouter",
+          capabilityVerifiedAt: "2026-12-01T06:00:00.000Z",
+        },
         { id: "anthropic/claude-3-haiku", name: "Claude 3 Haiku" },
       ],
     });
@@ -226,9 +232,7 @@ describe("llmService model fallback", () => {
       ],
     }];
 
-    await expect(generateChatCompletionWithMeta(messages, {
-      allowModelFallback: false,
-    })).rejects.toThrow();
+    await expect(generateChatCompletionWithMeta(messages)).rejects.toThrow();
 
     expect(global.fetch).toHaveBeenCalledTimes(1);
     expect(JSON.parse(global.fetch.mock.calls[0][1].body).model).toBe("openai/gpt-4o-mini");
@@ -242,7 +246,13 @@ describe("llmService model fallback", () => {
       apiKey: "sk-or-v1-test",
       model: "meta-llama/llama-3.3-70b-instruct:free",
       models: [
-        { id: "meta-llama/llama-3.3-70b-instruct:free", name: "Llama 3.3" },
+        {
+          id: "meta-llama/llama-3.3-70b-instruct:free",
+          name: "Llama 3.3",
+          inputModalities: ["text"],
+          capabilitySource: "provider_api:openrouter",
+          capabilityVerifiedAt: "2026-12-01T06:00:00.000Z",
+        },
         { id: "openai/gpt-4o-mini", name: "GPT-4o mini" },
       ],
     });
@@ -256,9 +266,7 @@ describe("llmService model fallback", () => {
       ],
     }];
 
-    await expect(generateChatCompletionWithMeta(messages, {
-      allowModelFallback: false,
-    })).rejects.toMatchObject({
+    await expect(generateChatCompletionWithMeta(messages)).rejects.toMatchObject({
       code: "VISION_UNSUPPORTED",
       statusCode: 400,
     });
@@ -272,7 +280,13 @@ describe("llmService model fallback", () => {
       baseUrl: "https://openrouter.ai/api/v1",
       apiKey: "sk-or-v1-test",
       model: "openai/gpt-4o-mini",
-      models: [{ id: "openai/gpt-4o-mini", name: "GPT-4o mini" }],
+      models: [{
+        id: "openai/gpt-4o-mini",
+        name: "GPT-4o mini",
+        inputModalities: ["text", "image"],
+        capabilitySource: "provider_api:openrouter",
+        capabilityVerifiedAt: "2026-12-01T06:00:00.000Z",
+      }],
     });
     mockGetSavedLlmCredentials.mockReturnValue([{
       provider: "openai",
@@ -294,13 +308,45 @@ describe("llmService model fallback", () => {
       ],
     }];
 
-    await expect(generateChatCompletionWithMeta(messages, {
-      allowModelFallback: false,
-    })).rejects.toThrow();
+    await expect(generateChatCompletionWithMeta(messages)).rejects.toThrow();
 
     expect(global.fetch).toHaveBeenCalledTimes(1);
     expect(global.fetch.mock.calls[0][0]).toBe("https://openrouter.ai/api/v1/chat/completions");
     expect(mockGetSavedLlmCredentials).not.toHaveBeenCalled();
+  });
+
+  it("does not fall back to another model for streaming image requests", async () => {
+    mockGetLlmRuntimeConfig.mockReturnValue({
+      provider: "openrouter",
+      baseUrl: "https://openrouter.ai/api/v1",
+      apiKey: "sk-or-v1-test",
+      model: "openai/gpt-4o-mini",
+      models: [{
+        id: "openai/gpt-4o-mini",
+        inputModalities: ["text", "image"],
+        capabilitySource: "provider_api:openrouter",
+        capabilityVerifiedAt: "2026-12-01T06:00:00.000Z",
+      }],
+    });
+    global.fetch.mockResolvedValueOnce({
+      ok: false,
+      status: 429,
+      text: vi.fn().mockResolvedValue(JSON.stringify({ error: { message: "Rate limited" } })),
+    });
+
+    const { generateChatCompletionStreamWithMeta } = await import("../services/llmService.js");
+    const messages = [{
+      role: "user",
+      content: [
+        { type: "text", text: "Describe this image." },
+        { type: "image_url", image_url: { url: "data:image/jpeg;base64,AAAA" } },
+      ],
+    }];
+
+    await expect(generateChatCompletionStreamWithMeta(messages, vi.fn())).rejects.toThrow();
+
+    expect(global.fetch).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(global.fetch.mock.calls[0][1].body).model).toBe("openai/gpt-4o-mini");
   });
 
   it("switches to the next saved provider when the active account is out of credits", async () => {

@@ -1,10 +1,14 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   assertVisionCompatibility,
   getVisionSupport,
   hasVisionInput,
 } from "../services/visionCompatibilityService.js";
+import {
+  clearVisionCapabilityCache,
+  resolveVisionCapability,
+} from "../services/visionCapabilityResolver.js";
 
 function imageMessages(text = "What is in this image?") {
   return [
@@ -22,10 +26,20 @@ function imageMessages(text = "What is in this image?") {
 const textOnlyMessages = [{ role: "user", content: "Hello" }];
 
 describe("visionCompatibilityService", () => {
-  it("accepts explicitly vision-capable models", () => {
+  beforeEach(() => {
+    clearVisionCapabilityCache();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("accepts models verified by the local registry or official provider catalogs", () => {
     expect(getVisionSupport({ provider: "openai", model: "gpt-4o-mini" })).toBe("supported");
-    expect(getVisionSupport({ provider: "openrouter", model: "openai/gpt-4o" })).toBe("supported");
-    expect(getVisionSupport({ provider: "ollama", model: "llava:latest" })).toBe("supported");
+    expect(getVisionSupport({ provider: "openai", model: "gpt-6.2-astra" })).toBe("supported");
+    expect(getVisionSupport({ provider: "anthropic", model: "claude-sonnet-5-5" })).toBe("supported");
+    expect(getVisionSupport({ provider: "google", model: "gemini-4-hydrogen" })).toBe("supported");
+    expect(getVisionSupport({ provider: "ollama", model: "gemma4" })).toBe("supported");
     expect(getVisionSupport({
       baseUrl: "https://api.openai.com/v1",
       model: "gpt-4o-mini",
@@ -35,28 +49,115 @@ describe("visionCompatibilityService", () => {
       { provider: "openai", model: "gpt-4o-mini" },
       imageMessages(),
     )).not.toThrow();
+
+    expect(resolveVisionCapability({ provider: "openai", model: "gpt-4o-mini" })).toMatchObject({
+      capability: "supported",
+      verificationSource: "local_verified_registry",
+      confidence: "high",
+      sourceUrl: "https://developers.openai.com/api/docs/models/gpt-4o-mini",
+    });
+    expect(resolveVisionCapability({
+      provider: "openai",
+      model: "gpt-4o-mini",
+      models: [{ id: "gpt-4o-mini", inputModalities: ["text"] }],
+    }).verificationSource).toBe("local_verified_registry");
   });
 
-  it("rejects explicitly text-only models with an actionable error", () => {
+  it("resolves explicit provider API modalities and caches their verified records", () => {
+    const config = {
+      provider: "openrouter",
+      baseUrl: "https://openrouter.ai/api/v1",
+      model: "vendor/new-model",
+      models: [{
+        id: "vendor/new-model",
+        inputModalities: ["text", "image"],
+        capabilitySource: "provider_api:openrouter",
+        capabilityConfidence: "high",
+        capabilityVerifiedAt: "2026-12-01T06:00:00.000Z",
+      }],
+    };
+
+    const first = resolveVisionCapability(config);
+    const second = resolveVisionCapability(config);
+
+    expect(first).toMatchObject({
+      capability: "supported",
+      verificationSource: "provider_api:openrouter",
+      confidence: "high",
+    });
+    expect(first.verifiedAt).toMatch(/^\d{4}-\d{2}-\d{2}T/);
+    expect(second).toEqual(first);
+  });
+
+  it("lets explicit provider metadata override the official catalog", () => {
+    expect(resolveVisionCapability({
+      provider: "openai",
+      model: "gpt-6.2-astra",
+      models: [{
+        id: "gpt-6.2-astra",
+        inputModalities: ["text"],
+        capabilitySource: "provider_api:openai",
+        capabilityVerifiedAt: "2026-12-01T06:00:00.000Z",
+      }],
+    })).toMatchObject({
+      capability: "unsupported",
+      verificationSource: "provider_api:openai",
+    });
+  });
+
+  it("rejects explicit text-only provider metadata with an actionable error", () => {
     const textOnlyConfigs = [
-      { provider: "openai", model: "gpt-3.5-turbo" },
-      { provider: "google", model: "gemma-3-27b-it" },
-      { provider: "openrouter", model: "meta-llama/llama-3.3-8b-instruct:free" },
+      {
+        provider: "openai",
+        model: "gpt-3.5-turbo",
+        models: [{
+          id: "gpt-3.5-turbo",
+          inputModalities: ["text"],
+          capabilitySource: "provider_api:openai",
+          capabilityVerifiedAt: "2026-12-01T06:00:00.000Z",
+        }],
+      },
+      {
+        provider: "google",
+        model: "gemma-3-27b-it",
+        models: [{
+          id: "gemma-3-27b-it",
+          supportsVision: false,
+          capabilitySource: "provider_api:google",
+          capabilityVerifiedAt: "2026-12-01T06:00:00.000Z",
+        }],
+      },
+      {
+        provider: "openrouter",
+        model: "meta-llama/llama-3.3-8b-instruct:free",
+        models: [{
+          id: "meta-llama/llama-3.3-8b-instruct:free",
+          inputModalities: ["text"],
+          capabilitySource: "provider_api:openrouter",
+          capabilityVerifiedAt: "2026-12-01T06:00:00.000Z",
+        }],
+      },
       {
         baseUrl: "https://openrouter.ai/api/v1",
         model: "meta-llama/llama-3.3-8b-instruct:free",
+        models: [{
+          id: "meta-llama/llama-3.3-8b-instruct:free",
+          inputModalities: ["text"],
+          capabilitySource: "provider_api:openrouter",
+          capabilityVerifiedAt: "2026-12-01T06:00:00.000Z",
+        }],
       },
     ];
 
     for (const config of textOnlyConfigs) {
       expect(getVisionSupport(config)).toBe("unsupported");
       expect(() => assertVisionCompatibility(config, imageMessages())).toThrowError(
-        /text-only and cannot process image inputs/,
+        /verified not to accept image inputs/,
       );
     }
 
     try {
-      assertVisionCompatibility({ provider: "openai", model: "gpt-3.5-turbo" }, imageMessages());
+      assertVisionCompatibility(textOnlyConfigs[0], imageMessages());
     } catch (error) {
       expect(error.statusCode).toBe(400);
       expect(error.code).toBe("VISION_UNSUPPORTED");
@@ -67,20 +168,78 @@ describe("visionCompatibilityService", () => {
     }
   });
 
-  it("rejects unknown vision capability conservatively", () => {
+  it("never authorizes a model from its name alone", () => {
     const unknownConfigs = [
       { provider: "groq", model: "llama-3.3-70b-versatile" },
       { provider: "ollama", model: "llama3.1:8b" },
       { provider: "custom", baseUrl: "https://example.test/v1", model: "gpt-4o" },
       { provider: "openai", model: "mystery-model" },
+      { provider: "openrouter", model: "openai/gpt-4o" },
     ];
 
     for (const config of unknownConfigs) {
       expect(getVisionSupport(config)).toBe("unknown");
       expect(() => assertVisionCompatibility(config, imageMessages())).toThrowError(
-        /Vision compatibility .* is unknown/,
+        /Vision compatibility .* is not verified/,
       );
     }
+
+    expect(resolveVisionCapability({ provider: "openai", model: "gpt-4.1-preview-new" }))
+      .toMatchObject({
+        capability: "unknown",
+        verificationSource: "model_name_heuristic",
+        confidence: "low",
+        hint: "possible_vision",
+        verifiedAt: null,
+      });
+  });
+
+  it("does not authorize stale provider capability metadata", () => {
+    expect(resolveVisionCapability({
+      provider: "openrouter",
+      model: "vendor/old-model",
+      models: [{
+        id: "vendor/old-model",
+        inputModalities: ["text", "image"],
+        capabilitySource: "provider_api:openrouter",
+        capabilityVerifiedAt: "2020-01-01T00:00:00.000Z",
+      }],
+    })).toMatchObject({
+      capability: "unknown",
+      verificationSource: "no_verified_source",
+    });
+  });
+
+  it("does not apply official model records to custom-compatible endpoints", () => {
+    expect(getVisionSupport({
+      provider: "openai",
+      baseUrl: "https://proxy.example.test/v1",
+      model: "gpt-4o-mini",
+    })).toBe("unknown");
+
+    expect(getVisionSupport({
+      provider: "openai",
+      baseUrl: "https://proxy.example.test/v1",
+      model: "proxy/vision-model",
+      models: [{
+        id: "proxy/vision-model",
+        inputModalities: ["text", "image"],
+        capabilitySource: "provider_api:openai",
+        capabilityVerifiedAt: "2026-12-01T06:00:00.000Z",
+      }],
+    })).toBe("unknown");
+  });
+
+  it("expires bundled verification records instead of trusting them indefinitely", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2027-07-01T00:00:00.000Z"));
+
+    expect(resolveVisionCapability({ provider: "openai", model: "gpt-4o-mini" }))
+      .toMatchObject({
+        capability: "unknown",
+        verificationSource: "model_name_heuristic",
+        hint: "possible_vision",
+      });
   });
 
   it("leaves text-only requests unaffected on every model", () => {

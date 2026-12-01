@@ -19,7 +19,7 @@ const CONTEXT_BUDGET_ENV_KEYS = {
 import { getLlmRuntimeConfig, setLlmRuntimeConfig, getSavedLlmCredentials, getProfaneFilterConfig } from "../models/settingsModel.js";
 import { getPersonalityMemoryByType } from "../models/memoryModel.js";
 import { fetchProviderModels } from "./providerDiscoveryService.js";
-import { assertVisionCompatibility } from "./visionCompatibilityService.js";
+import { assertVisionCompatibility, hasVisionInput } from "./visionCompatibilityService.js";
 import { buildEPFAudioConstraintNote, normalizeSingingProfile, resolveEmotionNode } from "./singingEngine.js";
 import { deriveDefaultResponseFocusProfile } from "./hybridPersonalityService.js";
 import { buildStateFlawPromptSection } from "./stateFlawService.js";
@@ -814,7 +814,8 @@ async function requestChatCompletion({
   allowModelFallback = true,
 }) {
   const config = getLlmConfig();
-  const candidateModels = [config.model, ...(allowModelFallback ? getFallbackModels(config) : [])].filter(
+  const canFallback = allowModelFallback && !hasVisionInput(messages);
+  const candidateModels = [config.model, ...(canFallback ? getFallbackModels(config) : [])].filter(
     (model, index, list) => model && list.indexOf(model) === index,
   );
   const attemptedModels = new Set();
@@ -858,7 +859,7 @@ async function requestChatCompletion({
       return result.reply;
     } catch (error) {
       lastError = error;
-      if (!allowModelFallback) {
+      if (!canFallback) {
         throw error;
       }
       if (error?.isBillingBlocked) {
@@ -1018,7 +1019,8 @@ async function requestChatCompletionStreamOnce({ messages, temperature = 0.85, m
 
 async function requestChatCompletionStream({ messages, temperature = 0.85, maxTokens = null, onToken, includeMeta = false, signal = null }) {
   const config = getLlmConfig();
-  const candidateModels = [config.model, ...getFallbackModels(config)].filter(
+  const visionInput = hasVisionInput(messages);
+  const candidateModels = [config.model, ...(visionInput ? [] : getFallbackModels(config))].filter(
     (model, index, list) => model && list.indexOf(model) === index,
   );
   const attemptedModels = new Set();
@@ -1065,6 +1067,9 @@ async function requestChatCompletionStream({ messages, temperature = 0.85, maxTo
         throw error;
       }
       lastError = error;
+      if (visionInput) {
+        throw error;
+      }
       if (error?.isBillingBlocked) {
         const recovered = await recoverFromBillingBlock({
           failedConfig: config,

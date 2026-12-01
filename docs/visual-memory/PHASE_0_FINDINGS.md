@@ -22,3 +22,16 @@
 - The UI supports rejecting an unsaved draft and deleting saved observations. Deleting a persona also removes its associated visual observations.
 
 Live semantic verification remains an exit criterion for the inference boundary; it must be done only with the user's configured provider or a deliberately selected local vision model.
+
+## Capability resolution
+
+The existing `visionCompatibilityService` remains the enforcement boundary. Its resolver checks exact records in this order:
+
+1. Voxis's verified local registry.
+2. Explicit input-modality or vision-support fields returned by the selected provider's model catalog and retained with the selected model configuration.
+3. Exact model IDs in the bundled official-provider catalog.
+4. Model-name heuristics, which can add a low-confidence hint but always resolve to `unknown`.
+
+Only verified `supported` records authorize image input. Provider metadata must be explicit, fresh, from the selected provider, and come from its trusted endpoint; a custom-compatible endpoint cannot self-authorize. Explicit text-only provider metadata resolves to `unsupported`; provider metadata older than 30 days and bundled records older than 180 days are not trusted. Missing, ambiguous, expired, or unrecognized metadata falls through to the next source and otherwise resolves to `unknown`, which remains blocked. Provider metadata resolutions are cached in-process for one hour and retain provider, model ID, source, confidence, and verification time.
+
+The local records currently cite official OpenAI model pages; the bundled catalog cites the official [OpenAI model catalog](https://developers.openai.com/api/docs/models), [Anthropic vision guide](https://platform.claude.com/docs/en/build-with-claude/vision), [Gemini image-understanding guide](https://aistudio.google.com/docs/image-understanding), and [Ollama vision guide](https://docs.ollama.com/capabilities/vision). The resolver does not fetch arbitrary webpages or make a separate discovery request during chat.
