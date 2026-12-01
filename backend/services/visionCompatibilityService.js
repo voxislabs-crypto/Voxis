@@ -21,16 +21,18 @@ function formatModelLabel(capability) {
 }
 
 export function getVisionCapabilityStatus(config = {}) {
-  const provider = normalizeProvider(config.provider, config.baseUrl);
-  const model = normalizeModel(config.model);
+  const capability = resolveVisionCapability(config);
 
   return {
-    provider,
+    provider: capability.provider,
     baseUrl: String(config.baseUrl || "").trim(),
-    model: String(config.model || "").trim(),
-    visionSupport: getVisionSupport(config),
-    verificationSource: "Voxis compatibility registry",
-    lastVerifiedAt: null,
+    model: capability.modelId || String(config.model || "").trim(),
+    visionSupport: capability.capability,
+    verificationSource: capability.verificationSource,
+    verificationConfidence: capability.confidence,
+    lastVerifiedAt: capability.verifiedAt,
+    ...(capability.sourceUrl ? { sourceUrl: capability.sourceUrl } : {}),
+    ...(capability.hint ? { hint: capability.hint } : {}),
   };
 }
 
