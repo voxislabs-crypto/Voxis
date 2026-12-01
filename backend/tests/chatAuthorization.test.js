@@ -16,6 +16,11 @@ vi.mock("../services/policyService.js", () => ({
   resolvePolicyContext: mockResolvePolicyContext,
 }));
 
+vi.mock("../services/visualMemoryService.js", () => ({
+  buildVisualMemoryPromptSection: vi.fn(() => ""),
+  retrieveVisualObservations: vi.fn(() => []),
+}));
+
 vi.mock("../models/chatModel.js", () => ({
   createChatMessage: vi.fn(),
   getChatMessages: mockGetChatMessages,

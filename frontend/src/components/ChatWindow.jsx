@@ -33,6 +33,7 @@ import { isSoproSentenceStream, readSoproSentenceStream } from "../voice/soproSe
 import { sfxTargetSeconds } from "../voice/sfxSchedule.js";
 import DriveReadList from "./DriveReadList.jsx";
 import VisionCapture from "./VisionCapture.jsx";
+import VisualMemoryPanel from "./VisualMemoryPanel.jsx";
 import { selectVisionFrames, shouldClearVisionFramesAfterSend } from "../lib/visionFrameQuality.js";
 import NeuralCore from "./NeuralCore.jsx";
 import AvatarCore from "./AvatarCore.jsx";
@@ -5562,12 +5563,15 @@ export default function ChatWindow({
           </div>
 
           {personality && (
-            <VisionCapture
-              frames={visionFrames}
-              onFramesChange={setVisionFrames}
-              personaId={personality.id}
-              personaName={personality.name}
-            />
+            <>
+              <VisionCapture
+                frames={visionFrames}
+                onFramesChange={setVisionFrames}
+                personaId={personality.id}
+                personaName={personality.name}
+              />
+              <VisualMemoryPanel key={personality.id} frames={visionFrames} personalityId={personality.id} />
+            </>
           )}
 
           <div className="voice-panel">

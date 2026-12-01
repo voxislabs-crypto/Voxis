@@ -12,8 +12,28 @@ vi.mock("../models/settingsModel.js", () => ({
   getProfaneFilterConfig: vi.fn(() => ({ enabled: false })),
 }));
 
+vi.mock("../models/memoryModel.js", () => ({
+  getPersonalityMemoryByType: vi.fn(() => []),
+}));
+
 vi.mock("../services/providerDiscoveryService.js", () => ({
   fetchProviderModels: mockFetchProviderModels,
+}));
+
+vi.mock("../services/hybridPersonalityService.js", () => ({
+  deriveDefaultResponseFocusProfile: vi.fn(() => ({ defaultLens: "balanced", lenses: [] })),
+}));
+
+vi.mock("../services/stateFlawService.js", () => ({
+  buildStateFlawPromptSection: vi.fn(() => ""),
+}));
+
+vi.mock("../services/influenceNotes.js", () => ({
+  resolveInfluenceSection: vi.fn(() => ""),
+}));
+
+vi.mock("../services/dualRegulatorLiveStore.js", () => ({
+  loadActiveInfluenceNotes: vi.fn(() => []),
 }));
 
 describe("llmService model fallback", () => {
@@ -178,6 +198,109 @@ describe("llmService model fallback", () => {
 
     expect(global.fetch).toHaveBeenCalledTimes(1);
     expect(mockSetLlmRuntimeConfig).not.toHaveBeenCalled();
+  });
+
+  it("keeps image requests on the selected model and does not retry another model", async () => {
+    mockGetLlmRuntimeConfig.mockReturnValue({
+      provider: "openrouter",
+      baseUrl: "https://openrouter.ai/api/v1",
+      apiKey: "sk-or-v1-test",
+      model: "openai/gpt-4o-mini",
+      models: [
+        { id: "openai/gpt-4o-mini", name: "GPT-4o mini" },
+        { id: "anthropic/claude-3-haiku", name: "Claude 3 Haiku" },
+      ],
+    });
+    global.fetch.mockResolvedValueOnce({
+      ok: false,
+      status: 429,
+      text: vi.fn().mockResolvedValue(JSON.stringify({ error: { message: "Rate limited" } })),
+    });
+
+    const { generateChatCompletionWithMeta } = await import("../services/llmService.js");
+    const messages = [{
+      role: "user",
+      content: [
+        { type: "text", text: "Describe this image." },
+        { type: "image_url", image_url: { url: "data:image/jpeg;base64,AAAA" } },
+      ],
+    }];
+
+    await expect(generateChatCompletionWithMeta(messages, {
+      allowModelFallback: false,
+    })).rejects.toThrow();
+
+    expect(global.fetch).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(global.fetch.mock.calls[0][1].body).model).toBe("openai/gpt-4o-mini");
+    expect(mockSetLlmRuntimeConfig).not.toHaveBeenCalled();
+  });
+
+  it("does not send an image or fall back when the selected model is text-only", async () => {
+    mockGetLlmRuntimeConfig.mockReturnValue({
+      provider: "openrouter",
+      baseUrl: "https://openrouter.ai/api/v1",
+      apiKey: "sk-or-v1-test",
+      model: "meta-llama/llama-3.3-70b-instruct:free",
+      models: [
+        { id: "meta-llama/llama-3.3-70b-instruct:free", name: "Llama 3.3" },
+        { id: "openai/gpt-4o-mini", name: "GPT-4o mini" },
+      ],
+    });
+
+    const { generateChatCompletionWithMeta } = await import("../services/llmService.js");
+    const messages = [{
+      role: "user",
+      content: [
+        { type: "text", text: "Describe this image." },
+        { type: "image_url", image_url: { url: "data:image/jpeg;base64,AAAA" } },
+      ],
+    }];
+
+    await expect(generateChatCompletionWithMeta(messages, {
+      allowModelFallback: false,
+    })).rejects.toMatchObject({
+      code: "VISION_UNSUPPORTED",
+      statusCode: 400,
+    });
+    expect(global.fetch).not.toHaveBeenCalled();
+    expect(mockSetLlmRuntimeConfig).not.toHaveBeenCalled();
+  });
+
+  it("does not switch providers after a billing error for a visual request", async () => {
+    mockGetLlmRuntimeConfig.mockReturnValue({
+      provider: "openrouter",
+      baseUrl: "https://openrouter.ai/api/v1",
+      apiKey: "sk-or-v1-test",
+      model: "openai/gpt-4o-mini",
+      models: [{ id: "openai/gpt-4o-mini", name: "GPT-4o mini" }],
+    });
+    mockGetSavedLlmCredentials.mockReturnValue([{
+      provider: "openai",
+      baseUrl: "https://api.openai.com/v1",
+      apiKey: "sk-openai-test",
+    }]);
+    global.fetch.mockResolvedValueOnce({
+      ok: false,
+      status: 402,
+      text: vi.fn().mockResolvedValue(JSON.stringify({ error: { message: "Credits exhausted" } })),
+    });
+
+    const { generateChatCompletionWithMeta } = await import("../services/llmService.js");
+    const messages = [{
+      role: "user",
+      content: [
+        { type: "text", text: "Describe this image." },
+        { type: "image_url", image_url: { url: "data:image/jpeg;base64,AAAA" } },
+      ],
+    }];
+
+    await expect(generateChatCompletionWithMeta(messages, {
+      allowModelFallback: false,
+    })).rejects.toThrow();
+
+    expect(global.fetch).toHaveBeenCalledTimes(1);
+    expect(global.fetch.mock.calls[0][0]).toBe("https://openrouter.ai/api/v1/chat/completions");
+    expect(mockGetSavedLlmCredentials).not.toHaveBeenCalled();
   });
 
   it("switches to the next saved provider when the active account is out of credits", async () => {

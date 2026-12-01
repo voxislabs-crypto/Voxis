@@ -267,6 +267,27 @@ db.exec(`
   ON user_memory (userId, importance DESC, id DESC)
 `);
 
+db.exec(`
+  CREATE TABLE IF NOT EXISTS visual_observations (
+    id INTEGER PRIMARY KEY,
+    userId INTEGER NOT NULL,
+    personalityId INTEGER NOT NULL,
+    content TEXT NOT NULL,
+    modelDraft TEXT NOT NULL,
+    sourceType TEXT NOT NULL DEFAULT 'vision_model',
+    sourceModel TEXT NOT NULL DEFAULT '',
+    approvedAt TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    createdAt TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (userId) REFERENCES users(id) ON DELETE CASCADE,
+    FOREIGN KEY (personalityId) REFERENCES personalities(id) ON DELETE CASCADE
+  )
+`);
+
+db.exec(`
+  CREATE INDEX IF NOT EXISTS idx_visual_observations_owner
+  ON visual_observations (userId, personalityId, createdAt DESC)
+`);
+
 // ---------------------------------------------------------------------------
 // Persona Preference Memory — what each persona loves, hates, finds exciting
 // or annoying. These persist across conversations and actively influence mood.

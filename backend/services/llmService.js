@@ -805,9 +805,16 @@ function parseStreamChunk(line) {
   }
 }
 
-async function requestChatCompletion({ messages, temperature = 0.85, maxTokens = null, includeMeta = false, tools = null }) {
+async function requestChatCompletion({
+  messages,
+  temperature = 0.85,
+  maxTokens = null,
+  includeMeta = false,
+  tools = null,
+  allowModelFallback = true,
+}) {
   const config = getLlmConfig();
-  const candidateModels = [config.model, ...getFallbackModels(config)].filter(
+  const candidateModels = [config.model, ...(allowModelFallback ? getFallbackModels(config) : [])].filter(
     (model, index, list) => model && list.indexOf(model) === index,
   );
   const attemptedModels = new Set();
@@ -851,6 +858,9 @@ async function requestChatCompletion({ messages, temperature = 0.85, maxTokens =
       return result.reply;
     } catch (error) {
       lastError = error;
+      if (!allowModelFallback) {
+        throw error;
+      }
       if (error?.isBillingBlocked) {
         const recovered = await recoverFromBillingBlock({
           failedConfig: config,
@@ -1596,6 +1606,7 @@ export async function generateChatCompletionWithMeta(messages, options = {}) {
     temperature,
     maxTokens: options?.maxTokens,
     includeMeta: true,
+    allowModelFallback: options?.allowModelFallback !== false,
   });
 }
 

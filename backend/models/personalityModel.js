@@ -583,6 +583,7 @@ export function resetPersonalityState(id, moodState) {
 }
 
 export function deletePersonality(id) {
+  db.prepare(`DELETE FROM visual_observations WHERE personalityId = ?`).run(id);
   db.prepare(`DELETE FROM personalities WHERE id = ?`).run(id);
 }
 

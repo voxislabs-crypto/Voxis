@@ -65,6 +65,10 @@ import {
   validateVisionFrames,
   buildVisionUserContent,
 } from "../services/visionInputService.js";
+import {
+  buildVisualMemoryPromptSection,
+  retrieveVisualObservations,
+} from "../services/visualMemoryService.js";
 import { buildInteractionCapabilityPrompt } from "../services/interactionCapabilityService.js";
 import {
   matchPreferencesInMessage,
@@ -1279,6 +1283,9 @@ export async function chatHandler(req, res, next) {
     const userMemoryFacts = policy.userId
       ? await getRelevantUserMemory(policy.userId, message, 4)
       : [];
+    const visualObservations = policy.userId
+      ? retrieveVisualObservations(policy.userId, personalityId, message, 3)
+      : [];
 
     console.log("[VOXIS MEMORY DEBUG] Retrieved memory entries:", memoryFacts.length);
     console.log("[VOXIS MEMORY DEBUG] Memory entries:", memoryFacts.map(m => ({ content: m.content, importance: m.importance, type: m.memoryType })));
@@ -1490,6 +1497,10 @@ export async function chatHandler(req, res, next) {
     const userMemorySection = buildUserMemoryPromptSection(userMemoryFacts);
     if (userMemorySection) {
       messages.push({ role: "system", content: userMemorySection });
+    }
+    const visualMemorySection = buildVisualMemoryPromptSection(visualObservations);
+    if (visualMemorySection) {
+      messages.push({ role: "system", content: visualMemorySection });
     }
 
     // Persona emotional preferences — what this persona loves, hates, is triggered by.
