@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "sourceUrl": "https://youtu.be/FQ068pJkRdE",
+  "extractedAt": "2026-11-27T07:05:18.350Z",
+  "rhythm": {
+    "label": "dense",
+    "speechDensity": 0.99,
+    "pauseRatio": 0.01
+  },
+  "cadence": {
+    "label": "measured",
+    "avgPauseSeconds": 0.57,
+    "pauseCount": 11
+  },
+  "prosody": {
+    "contour": "balanced",
+    "intensity": "high"
+  },
+  "audio": {
+    "durationSeconds": 644.412,
+    "sampleRate": 48000,
+    "channels": 2
+  }
+}

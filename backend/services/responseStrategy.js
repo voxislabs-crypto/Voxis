@@ -24,7 +24,7 @@ const STOP = new Set([
   "than", "just", "like", "into", "because", "really", "been", "they",
 ]);
 
-const GREETING = /^(hey+|hi+|hello+|yo+|sup|howdy|hiya|good (?:morning|afternoon|evening)|what'?s up|whats up|you there|you up)[.!?\s]*$/i;
+const GREETING = /^(hey+|hi+|hello+|yo+|sup|howdy|hiya|good (?:morning|afternoon|evening)|what'?s up|whats up|you there|you up)(?:\s+[\w'-]+)?[.!?\s]*$/i;
 const ACK = /^(ok|okay|k+|kk|thanks|thank you|thx|ty|cool|got it|bet|word|nice|lol|lmao|haha|nm|nvm|sure|yep|yeah|yes|no|nope|alright|all right)[.!?\s]*$/i;
 const CHECKIN = /^(how are you|how're you|how's it going|hows it going|you good|u good)[.!?\s]*$/i;
 const DEEP = /\b(explain|walk me through|help me understand|what do you think|tell me about|compare|why do|why does|how does|how do|break down|in depth|elaborate)\b/i;

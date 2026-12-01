@@ -10,6 +10,7 @@ import { classifyResponseStrategy, isResponseStrategyEnabled } from "../services
 import { advanceTurnMood } from "../services/turnMood.js";
 import { writeExtractedPersonalityMemories } from "../services/personalityMemoryWrite.js";
 import { runUserContextTurn } from "../services/userContextTurn.js";
+import { voiceMonotonicNow } from "../../frontend/src/voice/live-call/voiceTelemetry.js";
 
 const MAX_MESSAGES = 40;
 const MAX_MESSAGE_CHARS = 16000;
@@ -110,6 +111,191 @@ export function buildInternalChatMessages({
   return llmMessages;
 }
 
+// Shared setup for the JSON turn and the live-call sentence stream.
+// Mood still steps here, before generation, matching the previous handler.
+// Chat history is not written here.
+export async function prepareInternalChatTurn(req) {
+  const personalityId = Number(req.body?.personalityId);
+  if (!Number.isInteger(personalityId) || personalityId <= 0) {
+    return { ok: false, status: 400, error: "A valid personalityId is required." };
+  }
+
+  const personality = getPersonalityById(personalityId);
+  if (!personality) {
+    return { ok: false, status: 404, error: "Personality not found." };
+  }
+
+  const normalizedMessages = normalizeMessages(req.body?.messages);
+  if (normalizedMessages.error) {
+    return { ok: false, status: 400, error: normalizedMessages.error };
+  }
+
+  const normalizedExtra = normalizeExtraContext(req.body);
+  if (normalizedExtra.error) {
+    return { ok: false, status: 400, error: normalizedExtra.error };
+  }
+
+  const normalizedTemperature = normalizeTemperature(req.body?.temperature);
+  if (normalizedTemperature.error) {
+    return { ok: false, status: 400, error: normalizedTemperature.error };
+  }
+
+  const { messages } = normalizedMessages;
+  const { extraContext } = normalizedExtra;
+  const queryText = [...messages].reverse().find((message) => message.role === "user")?.content
+    || messages[messages.length - 1].content;
+
+  let memoryFacts = [];
+  try {
+    memoryFacts = await getRelevantPersonalityMemory(
+      personalityId,
+      queryText,
+      MEMORY_RETRIEVAL_LIMIT,
+    );
+  } catch (error) {
+    console.warn("[internal-chat] memory retrieval skipped", {
+      message: String(error?.message || error),
+    });
+  }
+
+  let { moodState, moodBaseline, moodLabel } = resolveMood(personality);
+  const recentMessages = messages.slice(0, -1);
+  const stepped = await advanceTurnMood({
+    personality,
+    userId: req.moodUserId ?? null,
+    message: queryText,
+    recentMessages,
+  });
+  moodState = stepped.newMood;
+  moodBaseline = stepped.moodBaseline;
+  moodLabel = stepped.moodLabel;
+
+  let userContext = null;
+  const moodUserId = req.moodUserId ?? null;
+  let lastUserIndex = -1;
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    if (messages[index].role === "user") {
+      lastUserIndex = index;
+      break;
+    }
+  }
+  const history = lastUserIndex >= 0
+    ? messages.slice(0, lastUserIndex)
+    : messages.slice(0, -1);
+  try {
+    userContext = runUserContextTurn({
+      message: queryText,
+      history,
+      userId: moodUserId,
+      personalityId,
+      sessionKey: `${personalityId}:${moodUserId ?? "anon"}`,
+    });
+  } catch (error) {
+    console.error("[VOXIS] user context layers failed:", error?.message || error);
+  }
+  const responseStrategy = classifyResponseStrategy({
+    message: queryText,
+    history,
+    affect: userContext?.affect || null,
+    mood: moodState,
+    energy: personality?.expressionStyle?.energy || "",
+    goals: personality?.goals,
+    memoryFacts,
+    enabled: isResponseStrategyEnabled(),
+  });
+
+  const promptOptions = {
+    currentMoodLabel: moodLabel,
+    conversationKey: `internal:${personalityId}`,
+    userName: "",
+    userContext,
+    responseStrategy,
+  };
+  const promptPackage = buildPersonaPromptPackage(
+    personality,
+    memoryFacts,
+    queryText,
+    promptOptions,
+  );
+  const llmMessages = buildInternalChatMessages({
+    prompt: promptPackage.prompt,
+    extraContext,
+    moodFragment: moodToPromptFragment(moodState, moodBaseline),
+    messages,
+  });
+
+  return {
+    ok: true,
+    personality,
+    personalityId,
+    queryText,
+    memoryFacts,
+    moodState,
+    moodBaseline,
+    moodLabel,
+    moodUserId,
+    advanceMood: req.advanceMood === true,
+    llmMessages,
+    generationOptions: {
+      temperature: normalizedTemperature.temperature,
+      maxTokens: responseStrategy?.maxTokensHint ?? null,
+    },
+  };
+}
+
+// One user row and one assistant row for the whole reply. Not one row per sentence.
+export function persistAdvancedChatTurn(prepared, text) {
+  if (prepared?.advanceMood !== true) {
+    return false;
+  }
+  const rawUserId = Number(prepared.moodUserId);
+  const userId = Number.isInteger(rawUserId) && rawUserId > 0 ? rawUserId : null;
+  const reply = String(text || "");
+  const storedUser = createChatMessage({
+    personalityId: prepared.personalityId,
+    role: "user",
+    content: prepared.queryText,
+    userId,
+    mode: "",
+  });
+  const storedAssistant = createChatMessage({
+    personalityId: prepared.personalityId,
+    role: "assistant",
+    content: reply,
+    userId,
+    mode: "",
+  });
+  setImmediate(() => {
+    embedChatMessageAsync(storedUser?.id, prepared.queryText).catch((err) => {
+      console.warn("[InternalChat] message embedding failed (non-fatal)", {
+        messageId: storedUser?.id,
+        error: String(err?.message || err || "unknown"),
+      });
+    });
+    embedChatMessageAsync(storedAssistant?.id, reply).catch((err) => {
+      console.warn("[InternalChat] message embedding failed (non-fatal)", {
+        messageId: storedAssistant?.id,
+        error: String(err?.message || err || "unknown"),
+      });
+    });
+  });
+  setImmediate(() => {
+    writeExtractedPersonalityMemories({
+      personality: prepared.personality,
+      personalityId: prepared.personalityId,
+      userMessage: prepared.queryText,
+      assistantReply: reply,
+      existingFacts: prepared.memoryFacts,
+    }).catch((error) => {
+      console.warn("[internal-chat] memory extraction failed (non-fatal)", {
+        personalityId: prepared.personalityId,
+        error: String(error?.message || error || "unknown"),
+      });
+    });
+  });
+  return true;
+}
+
 // Non-streaming personality turn for a local orchestrator.
 // Reads the current persona, memory, and mood into the prompt.
 // Does not add residual or micro-variation.
@@ -118,174 +304,62 @@ export function buildInternalChatMessages({
 // A council fanout still does not write the user transcript.
 export async function internalChatHandler(req, res, next) {
   try {
-    const personalityId = Number(req.body?.personalityId);
-    if (!Number.isInteger(personalityId) || personalityId <= 0) {
-      return res.status(400).json({ error: "A valid personalityId is required." });
+    const prepared = await prepareInternalChatTurn(req);
+    if (!prepared.ok) {
+      return res.status(prepared.status).json({ error: prepared.error });
     }
 
-    const personality = getPersonalityById(personalityId);
-    if (!personality) {
-      return res.status(404).json({ error: "Personality not found." });
-    }
-
-    const normalizedMessages = normalizeMessages(req.body?.messages);
-    if (normalizedMessages.error) {
-      return res.status(400).json({ error: normalizedMessages.error });
-    }
-
-    const normalizedExtra = normalizeExtraContext(req.body);
-    if (normalizedExtra.error) {
-      return res.status(400).json({ error: normalizedExtra.error });
-    }
-
-    const normalizedTemperature = normalizeTemperature(req.body?.temperature);
-    if (normalizedTemperature.error) {
-      return res.status(400).json({ error: normalizedTemperature.error });
-    }
-
-    const { messages } = normalizedMessages;
-    const { extraContext } = normalizedExtra;
-    const queryText = [...messages].reverse().find((message) => message.role === "user")?.content
-      || messages[messages.length - 1].content;
-
-    let memoryFacts = [];
+    const llmStartedAt = voiceMonotonicNow();
+    let llmDurationMs = 0;
+    let llmOutcome = "success";
+    let generation = null;
     try {
-      memoryFacts = await getRelevantPersonalityMemory(
-        personalityId,
-        queryText,
-        MEMORY_RETRIEVAL_LIMIT,
-      );
+      generation = await generateChatCompletionWithMeta(prepared.llmMessages, prepared.generationOptions);
+      llmDurationMs = voiceMonotonicNow() - llmStartedAt;
     } catch (error) {
-      console.warn("[internal-chat] memory retrieval skipped", {
-        message: String(error?.message || error),
-      });
-    }
-
-    let { moodState, moodBaseline, moodLabel } = resolveMood(personality);
-    const recentMessages = messages.slice(0, -1);
-    const stepped = await advanceTurnMood({
-      personality,
-      userId: req.moodUserId ?? null,
-      message: queryText,
-      recentMessages,
-    });
-    moodState = stepped.newMood;
-    moodBaseline = stepped.moodBaseline;
-    moodLabel = stepped.moodLabel;
-
-    let userContext = null;
-    let responseStrategy = null;
-    const userId = req.moodUserId ?? null;
-    let lastUserIndex = -1;
-    for (let index = messages.length - 1; index >= 0; index -= 1) {
-      if (messages[index].role === "user") {
-        lastUserIndex = index;
-        break;
+      llmDurationMs = voiceMonotonicNow() - llmStartedAt;
+      llmOutcome = "failure";
+      try {
+        req.llmTiming?.({
+          event: "voice.stage",
+          turnId: req.body?.turnId ?? null,
+          stage: "llm",
+          durationMs: llmDurationMs,
+          outcome: llmOutcome,
+        });
+      } catch {
+        /* telemetry must never break the turn */
       }
+      throw error;
     }
-    const history = lastUserIndex >= 0
-      ? messages.slice(0, lastUserIndex)
-      : messages.slice(0, -1);
     try {
-      userContext = runUserContextTurn({
-        message: queryText,
-        history,
-        userId,
-        personalityId,
-        sessionKey: `${personalityId}:${userId ?? "anon"}`,
+      req.llmTiming?.({
+        event: "voice.stage",
+        turnId: req.body?.turnId ?? null,
+        stage: "llm",
+        durationMs: llmDurationMs,
+        outcome: llmOutcome,
       });
-    } catch (error) {
-      console.error("[VOXIS] user context layers failed:", error?.message || error);
+    } catch {
+      /* telemetry must never break the turn */
     }
-    responseStrategy = classifyResponseStrategy({
-      message: queryText,
-      history,
-      affect: userContext?.affect || null,
-      mood: moodState,
-      energy: personality?.expressionStyle?.energy || "",
-      goals: personality?.goals,
-      memoryFacts,
-      enabled: isResponseStrategyEnabled(),
-    });
-
-    const promptOptions = {
-      currentMoodLabel: moodLabel,
-      conversationKey: `internal:${personalityId}`,
-      userName: "",
-    };
-    promptOptions.userContext = userContext;
-    promptOptions.responseStrategy = responseStrategy;
-    const promptPackage = buildPersonaPromptPackage(
-      personality,
-      memoryFacts,
-      queryText,
-      promptOptions,
-    );
-
-    const llmMessages = buildInternalChatMessages({
-      prompt: promptPackage.prompt,
-      extraContext,
-      moodFragment: moodToPromptFragment(moodState, moodBaseline),
-      messages,
-    });
-
-    const generationOptions = {
-      temperature: normalizedTemperature.temperature,
-    };
-    generationOptions.maxTokens = responseStrategy?.maxTokensHint ?? null;
-    const generation = await generateChatCompletionWithMeta(llmMessages, generationOptions);
     const text = String(generation?.reply || "").trim();
     if (!text) {
       return res.status(502).json({ error: "The model returned an empty reply." });
     }
 
-    if (req.advanceMood === true) {
-      const rawUserId = Number(req.moodUserId);
-      const userId = Number.isInteger(rawUserId) && rawUserId > 0 ? rawUserId : null;
-      const storedUser = createChatMessage({
-        personalityId,
-        role: "user",
-        content: queryText,
-        userId,
-        mode: "",
-      });
-      const storedAssistant = createChatMessage({
-        personalityId,
-        role: "assistant",
-        content: text,
-        userId,
-        mode: "",
-      });
-      setImmediate(() => {
-        embedChatMessageAsync(storedUser?.id, queryText).catch(() => {});
-        embedChatMessageAsync(storedAssistant?.id, text).catch(() => {});
-      });
-      setImmediate(() => {
-        writeExtractedPersonalityMemories({
-          personality,
-          personalityId,
-          userMessage: queryText,
-          assistantReply: text,
-          existingFacts: memoryFacts,
-        }).catch((error) => {
-          console.warn("[internal-chat] memory extraction failed (non-fatal)", {
-            personalityId,
-            error: String(error?.message || error || "unknown"),
-          });
-        });
-      });
-    }
+    persistAdvancedChatTurn(prepared, text);
 
     const payload = {
       text,
-      personalityId: personality.id,
-      personalityName: personality.name,
+      personalityId: prepared.personality.id,
+      personalityName: prepared.personality.name,
       model: generation.model || null,
       usage: generation.usage || null,
     };
-    if (req.advanceMood === true) {
-      payload.moodState = moodState;
-      payload.moodLabel = moodLabel;
+    if (prepared.advanceMood) {
+      payload.moodState = prepared.moodState;
+      payload.moodLabel = prepared.moodLabel;
     }
     return res.json(payload);
   } catch (error) {

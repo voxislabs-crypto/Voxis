@@ -1056,6 +1056,7 @@ export default function App() {
   );
   const backgroundCanvasRef = useRef(null);
   const backgroundVideoRef = useRef(null);
+  const voiceProfileSaveChainRef = useRef(Promise.resolve());
   const prefersReducedMotion = usePrefersReducedMotion();
 
   function handleStatusAction(actionId) {
@@ -2372,13 +2373,22 @@ export default function App() {
     return true;
   }
 
-  async function handleVoiceProfileChange(nextVoiceProfile) {
-    if (!selectedPersonality) {
-      return;
+  function handleVoiceProfileChange(nextVoiceProfile) {
+    const personalityId = selectedPersonality?.id;
+    if (!personalityId) {
+      return Promise.resolve();
     }
 
+    const run = voiceProfileSaveChainRef.current
+      .catch(() => {})
+      .then(() => savePersonalityVoiceProfile(personalityId, nextVoiceProfile));
+    voiceProfileSaveChainRef.current = run;
+    return run;
+  }
+
+  async function savePersonalityVoiceProfile(personalityId, nextVoiceProfile) {
     try {
-      const response = await authFetch(`/personality/${selectedPersonality.id}/voice`, {
+      const response = await authFetch(`/personality/${personalityId}/voice`, {
         method: "PATCH",
         headers: {
           "Content-Type": "application/json",
@@ -2597,6 +2607,19 @@ export default function App() {
                   },
                 };
               });
+            } else if (type === "drive") {
+              setLiveChatState((current) => ({
+                ...current,
+                [personalityId]: {
+                  ...(current[personalityId] || {}),
+                  phase: payload.phase || "reading the drive",
+                  driveReads: [
+                    ...(current[personalityId]?.driveReads || []),
+                    payload.access,
+                  ].filter(Boolean),
+                  seq: (current[personalityId]?.seq || 0) + 1,
+                },
+              }));
             } else if (type === "token") {
               setLiveChatState((current) => ({
                 ...current,
@@ -2636,6 +2659,7 @@ export default function App() {
                         isPerformanceOutput: payload.isPerformanceOutput,
                         debug: payload.debug || null,
                         usage: payload.usage || null,
+                        driveReads: Array.isArray(payload.driveReads) ? payload.driveReads : [],
                       }),
                     },
                   ],
@@ -2704,6 +2728,7 @@ export default function App() {
                 isPerformanceOutput: data.isPerformanceOutput,
                 debug: data.debug || null,
                 usage: data.usage || null,
+                driveReads: Array.isArray(data.driveReads) ? data.driveReads : [],
               }),
             },
           ],
@@ -3400,6 +3425,7 @@ export default function App() {
                     livePhase={liveChatState[selectedId]?.phase || ""}
                     liveSeq={liveChatState[selectedId]?.seq || 0}
                     liveReply={liveChatState[selectedId]?.reply || ""}
+                    liveDriveReads={liveChatState[selectedId]?.driveReads || []}
                     liveUsage={liveChatState[selectedId]?.usage || null}
                     liveVoiceAdjustments={liveChatState[selectedId]?.voiceAdjustments || null}
                     liveSingingActive={liveChatState[selectedId]?.singingActive || false}

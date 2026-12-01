@@ -5,6 +5,15 @@
 // memory, or TTS stack. The only brain contact is the injected `turn` function,
 // which callers point at POST /api/internal/voice-turn.
 
+import { emitVoiceStage, voiceMonotonicNow } from "./voiceTelemetry.js";
+
+let turnSequence = 0;
+
+function createTurnId() {
+  turnSequence += 1;
+  return `live-call-turn-${Date.now().toString(36)}-${turnSequence}`;
+}
+
 export const LIVEKIT_TURN_POLICY = {
   provider: "livekit-agents",
   wakePhrase: "hey voxis",
@@ -203,6 +212,7 @@ export function isAssistantEcho(heard, reply) {
 export function createLiveCallHearing({
   silenceMs = LIVE_CALL_ENDPOINT_SILENCE_MS,
   onTranscript,
+  now = () => Date.now(),
   setTimer = (fn, ms) => setTimeout(fn, ms),
   clearTimer = (id) => clearTimeout(id),
 } = {}) {
@@ -210,6 +220,8 @@ export function createLiveCallHearing({
   let live = "";
   let timer = null;
   let settled = false;
+  let armedAt = null;
+  let remainingMs = null;
 
   function hypothesis() {
     return [heard, live].filter(Boolean).join(" ").replace(/\s+/g, " ").trim();
@@ -222,12 +234,30 @@ export function createLiveCallHearing({
     }
   }
 
-  function armSilence() {
+  function armSilence(waitMs = silenceMs) {
     clearSilence();
+    const wait = Math.max(0, Number(waitMs) || 0);
+    armedAt = now();
+    remainingMs = wait;
     timer = setTimer(() => {
       timer = null;
+      armedAt = null;
+      remainingMs = null;
       emit(true);
-    }, silenceMs);
+    }, wait);
+  }
+
+  // Chrome ends recognition on a short pause and the capture adapter restarts
+  // it. That gap is not new silence, and it is not a reason to start the
+  // whole window over. Freeze whatever time is left.
+  function pauseSilence() {
+    if (timer == null) {
+      return;
+    }
+    const elapsed = Math.max(0, now() - (armedAt ?? now()));
+    remainingMs = Math.max(0, (remainingMs ?? silenceMs) - elapsed);
+    armedAt = null;
+    clearSilence();
   }
 
   function emit(final) {
@@ -239,7 +269,11 @@ export function createLiveCallHearing({
       return;
     }
     settled = Boolean(final);
-    onTranscript?.({ text, final: Boolean(final) });
+    onTranscript?.({
+      text,
+      final: Boolean(final),
+      endpointed: Boolean(final),
+    });
   }
 
   return {
@@ -262,9 +296,9 @@ export function createLiveCallHearing({
       armSilence();
     },
     finishSegment() {
-      // The recognizer stopped. Do not let the silence clock run out while
-      // nobody is listening, or a short phrase becomes the whole turn.
-      clearSilence();
+      // The recognizer stopped. Freeze the silence clock so the restart gap
+      // is not counted and the window does not start over.
+      pauseSilence();
       if (!live) {
         return;
       }
@@ -275,13 +309,15 @@ export function createLiveCallHearing({
       if (settled || !hypothesis()) {
         return;
       }
-      armSilence();
+      armSilence(remainingMs == null ? silenceMs : remainingMs);
     },
     reset() {
       clearSilence();
       heard = "";
       live = "";
       settled = false;
+      armedAt = null;
+      remainingMs = null;
     },
   };
 }
@@ -314,6 +350,7 @@ export function createLiveKitVoiceSession({
   now = () => Date.now(),
   setTimer = (fn, ms) => setTimeout(fn, ms),
   clearTimer = (id) => clearTimeout(id),
+  emitStage = (event) => emitVoiceStage(event),
 } = {}) {
   const policy = resolvePolicy(policyInput);
   const wakePhrase = policy.wakePhrase;
@@ -332,6 +369,21 @@ export function createLiveKitVoiceSession({
   let wakeLead = "";
   let stopped = false;
   let inputHeld = false;
+  // Sealed speech segments for the turn that has not been submitted yet.
+  // A VAD pause closes one segment. It does not replace the turn.
+  let segments = [];
+  let openSegment = null;
+  let segmentBaseline = "";
+  let activeUtteranceId = 0;
+  let utteranceSeq = 0;
+
+  function emitStageEvent(event) {
+    try {
+      emitStage?.(event);
+    } catch {
+      /* telemetry must never break the turn */
+    }
+  }
 
   function startsWithLead(text) {
     return Boolean(wakeLead) && text.toLowerCase().startsWith(wakeLead.toLowerCase());
@@ -390,9 +442,13 @@ export function createLiveKitVoiceSession({
     }
   }
 
-  function scheduleEndpoint(final) {
+  function scheduleEndpoint(final, { endpointed = false } = {}) {
     clearEndpoint();
-    const delay = final ? endpointCommitDelayMs(policy) : policy.endpointing.maxDelayMs;
+    // Hearing already waited out the silence window. A second commit delay
+    // only stacks on that wait. Raw finals still use the VAD commit delay.
+    const delay = endpointed
+      ? 0
+      : (final ? endpointCommitDelayMs(policy) : policy.endpointing.maxDelayMs);
     endpointTimer = setTimer(() => {
       endpointTimer = null;
       speechStartedAt = null;
@@ -441,9 +497,7 @@ export function createLiveKitVoiceSession({
           if (wordCount(pending) >= policy.interruption.minWords) {
             return;
           }
-          pending = "";
-          speechStartedAt = null;
-          utteranceFinal = false;
+          clearCapturedSpeech();
         }, policy.interruption.falseInterruptionTimeoutMs);
       }
     }, policy.interruption.minDurationMs);
@@ -452,6 +506,7 @@ export function createLiveKitVoiceSession({
   async function commitTurn() {
     const transcript = pending.trim();
     pending = "";
+    clearSegmentBuffer();
     speechStartedAt = null;
     utteranceFinal = false;
     activeTranscript = transcript;
@@ -463,11 +518,39 @@ export function createLiveKitVoiceSession({
       return;
     }
 
+    const startedAt = voiceMonotonicNow();
+    const turnId = createTurnId();
+    const acceptedAt = voiceMonotonicNow();
+    emitStageEvent({
+      event: "voice.stage",
+      turnId,
+      stage: "turn.accepted",
+      durationMs: acceptedAt - startedAt,
+      outcome: "success",
+    });
+
     const token = ++turnToken;
     const messages = history.slice();
     emitPhase("thinking");
     try {
-      const result = await turn({ transcript, messages });
+      const result = await turn({
+        transcript,
+        messages,
+        turnId,
+        beginSpeaking: () => {
+          if (stopped || token !== turnToken) {
+            return false;
+          }
+          if (phase === "speaking") {
+            return true;
+          }
+          if (phase !== "thinking") {
+            return false;
+          }
+          emitPhase("speaking");
+          return true;
+        },
+      });
       if (stopped || token !== turnToken) {
         return;
       }
@@ -476,13 +559,20 @@ export function createLiveKitVoiceSession({
         { role: "user", content: transcript },
         { role: "assistant", content: String(result?.text || "") },
       ].slice(-40);
-      emitPhase("speaking");
+      if (result?.streamed === true) {
+        if (phase === "thinking") {
+          emitPhase("listening");
+        }
+      } else if (phase !== "speaking") {
+        emitPhase("speaking");
+      }
       onPlayback?.({
         audioUrl: result?.audioUrl || "",
         text: String(result?.text || ""),
         moodState: result?.moodState || null,
         moodLabel: result?.moodLabel || null,
         emotionFrame: result?.emotionFrame || null,
+        turnId,
       });
     } catch (error) {
       if (stopped || token !== turnToken) {
@@ -493,13 +583,128 @@ export function createLiveKitVoiceSession({
     }
   }
 
+  function normalizeWords(value) {
+    return String(value || "")
+      .toLowerCase()
+      .replace(/[^a-z0-9\s]/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+  }
+
+  function clearSegmentBuffer() {
+    segments = [];
+    openSegment = null;
+    segmentBaseline = "";
+  }
+
+  function clearCapturedSpeech() {
+    pending = "";
+    speechStartedAt = null;
+    utteranceFinal = false;
+    clearSegmentBuffer();
+  }
+
+  function sealOpenSegment() {
+    if (!openSegment?.text) {
+      openSegment = null;
+      return;
+    }
+    const existing = segments.find((segment) => segment.id === openSegment.id);
+    if (existing) {
+      existing.text = openSegment.text;
+    } else {
+      segments.push(openSegment);
+    }
+    openSegment = null;
+  }
+
+  function composeSegments() {
+    const parts = [];
+    if (segmentBaseline) {
+      parts.push(segmentBaseline);
+    }
+    for (const segment of segments) {
+      if (segment?.text) {
+        parts.push(segment.text);
+      }
+    }
+    if (openSegment?.text) {
+      parts.push(openSegment.text);
+    }
+    let acc = "";
+    for (const part of parts) {
+      const next = String(part || "").replace(/\s+/g, " ").trim();
+      if (!next) {
+        continue;
+      }
+      if (!acc) {
+        acc = next;
+        continue;
+      }
+      const accNorm = normalizeWords(acc);
+      const nextNorm = normalizeWords(next);
+      if (!nextNorm || nextNorm === accNorm || accNorm.endsWith(` ${nextNorm}`)) {
+        continue;
+      }
+      if (nextNorm.startsWith(accNorm)) {
+        acc = next;
+        continue;
+      }
+      acc = `${acc} ${next}`.replace(/\s+/g, " ").trim();
+    }
+    return acc;
+  }
+
+  function rememberSegment(id, command, { final }) {
+    if (!command) {
+      return;
+    }
+    if (openSegment?.text && openSegment.id !== id) {
+      sealOpenSegment();
+    }
+    const existing = segments.find((segment) => segment.id === id);
+    if (existing) {
+      existing.text = command;
+      if (openSegment?.id === id) {
+        openSegment = null;
+      }
+      return;
+    }
+    if (!final) {
+      openSegment = { id, text: command };
+      return;
+    }
+    const last = segments[segments.length - 1];
+    if (last && normalizeWords(last.text) === normalizeWords(command)) {
+      if (openSegment?.id === id) {
+        openSegment = null;
+      }
+      return;
+    }
+    if (openSegment?.id === id) {
+      openSegment = null;
+    }
+    segments.push({ id, text: command });
+  }
+
+  function resolveSegmentId(utteranceId) {
+    if (utteranceId != null && utteranceId !== "" && Number.isFinite(Number(utteranceId))) {
+      activeUtteranceId = Number(utteranceId);
+    }
+    return activeUtteranceId;
+  }
+
+  function extendsUtterance(previous, next) {
+    const prev = normalizeWords(previous);
+    const nextNorm = normalizeWords(next);
+    return Boolean(prev) && Boolean(nextNorm) && nextNorm !== prev && nextNorm.startsWith(prev);
+  }
+
   function holdInput() {
     inputHeld = true;
     clearEndpoint();
     clearInterruptWatch();
-    pending = "";
-    speechStartedAt = null;
-    utteranceFinal = false;
+    clearCapturedSpeech();
   }
 
   function releaseInput() {
@@ -512,12 +717,109 @@ export function createLiveKitVoiceSession({
     }
     clearInterruptWatch();
     clearEndpoint();
-    pending = "";
-    speechStartedAt = null;
-    utteranceFinal = false;
+    clearCapturedSpeech();
   }
 
-  function noteTranscript({ text, final = false, at, speechMs } = {}) {
+  function previewCommand(text) {
+    const incoming = String(text || "").trim();
+    if (!incoming) {
+      return "";
+    }
+    if (!awake) {
+      if (!containsWake(incoming, wakePhrase)) {
+        return "";
+      }
+      return String(textAfterWake(incoming, wakePhrase) || "").replace(/\s+/g, " ").trim();
+    }
+    let command = incoming;
+    if (wakeLead && startsWithLead(command)) {
+      const after = textAfterWake(command, wakePhrase);
+      if (after != null) {
+        command = after;
+      }
+    }
+    if (stripWakeFromUtterance && containsWake(command, wakePhrase)) {
+      command = stripWake(command, wakePhrase);
+    }
+    return command.replace(/\s+/g, " ").trim();
+  }
+
+  // Cumulative browser drafts. Segment partials go through notePartial so a
+  // pause cannot submit the turn while the next phrase is still open.
+  function noteLiveDraft(text) {
+    if (stopped || inputHeld) {
+      return;
+    }
+    onDraft?.({ text: previewCommand(text) });
+  }
+
+  function publishSegmentDraft() {
+    pending = composeSegments();
+    onDraft?.({ text: pending });
+    return pending;
+  }
+
+  // speech_start while a reply is playing is the barge-in. speech_start while
+  // the caller is still composing a turn only cancels the silence timer.
+  function noteSpeechStart(event) {
+    if (stopped) {
+      return false;
+    }
+    const wasThinking = phase === "thinking";
+    const captured = activeTranscript;
+    const interrupted = interruptNow();
+    const nextId = event?.utteranceId;
+    if (nextId != null && nextId !== "" && Number.isFinite(Number(nextId))) {
+      const id = Number(nextId);
+      if (openSegment?.text && openSegment.id !== id) {
+        sealOpenSegment();
+      }
+      activeUtteranceId = id;
+    } else {
+      sealOpenSegment();
+      utteranceSeq += 1;
+      activeUtteranceId = utteranceSeq;
+    }
+    if (!interrupted) {
+      clearEndpoint();
+      utteranceFinal = false;
+      publishSegmentDraft();
+      return false;
+    }
+    // The pause already submitted this turn. Keep those words and let the
+    // resumed phrase append, instead of starting from an empty line.
+    if (wasThinking && captured && !composeSegments()) {
+      segmentBaseline = captured;
+    }
+    publishSegmentDraft();
+    return true;
+  }
+
+  function adoptContinuation(turnText, stamp, { final, endpointed }) {
+    clearInterruptWatch();
+    activeTranscript = "";
+    pending = turnText;
+    speechStartedAt = stamp;
+    utteranceFinal = Boolean(final);
+    turnToken += 1;
+    emitPhase("listening");
+    onInterrupt?.();
+    if (final) {
+      scheduleEndpoint(true, { endpointed });
+    } else {
+      clearEndpoint();
+    }
+  }
+
+  function noteUtterance({
+    text,
+    final = false,
+    endpointed = false,
+    at,
+    speechMs,
+    segment = false,
+    utteranceId,
+  } = {}) {
     if (stopped || inputHeld) {
       return;
     }
@@ -529,10 +831,32 @@ export function createLiveKitVoiceSession({
 
     if (!awake) {
       if (!containsWake(incoming, wakePhrase)) {
-        if (final) {
+        if (final && !segment) {
           onUnrecognized?.(incoming);
+          onDraft?.({ text: "" });
+        } else if (!segment) {
+          onDraft?.({ text: "" });
+        } else if (!final) {
+          clearEndpoint();
+          utteranceFinal = false;
         }
-        onDraft?.({ text: "" });
+        return;
+      }
+      if (segment && !final) {
+        // The wake is in this phrase. Later segments must stay in the same
+        // turn even when this phrase's endpoint is still decoding.
+        awake = true;
+        if (phase === "idle") {
+          emitPhase("listening");
+        }
+        const id = resolveSegmentId(utteranceId);
+        const preview = commandFromTranscript(incoming);
+        if (preview) {
+          rememberSegment(id, preview, { final: false });
+        }
+        publishSegmentDraft();
+        clearEndpoint();
+        utteranceFinal = false;
         return;
       }
       awake = true;
@@ -540,34 +864,72 @@ export function createLiveKitVoiceSession({
     }
 
     const command = commandFromTranscript(incoming);
-    onDraft?.({ text: command });
     if (!command) {
-      pending = "";
-      speechStartedAt = null;
-      utteranceFinal = false;
+      if (!segment) {
+        clearCapturedSpeech();
+        clearEndpoint();
+        onDraft?.({ text: "" });
+      }
+      return;
+    }
+
+    let latestPiece = command;
+    let olderFinalWhileNewerOpen = false;
+    if (segment) {
+      const id = resolveSegmentId(utteranceId);
+      olderFinalWhileNewerOpen = Boolean(final && openSegment?.text && openSegment.id !== id);
+      const bufferEmpty = !segmentBaseline && segments.length === 0 && !openSegment;
+      if (phase === "thinking" && activeTranscript && bufferEmpty && !olderFinalWhileNewerOpen) {
+        if (normalizeWords(command) === normalizeWords(activeTranscript)) {
+          return;
+        }
+        if (extendsUtterance(activeTranscript, command)) {
+          clearSegmentBuffer();
+          rememberSegment(id, command, { final });
+          pending = composeSegments();
+          onDraft?.({ text: pending });
+          adoptContinuation(pending, stamp, { final, endpointed: false });
+          return;
+        }
+        // The submitted line was only the phrase before this pause.
+        segmentBaseline = activeTranscript;
+      }
+      rememberSegment(id, command, { final });
+      latestPiece = command;
+      pending = composeSegments();
+    } else {
+      clearSegmentBuffer();
+      pending = command;
+    }
+    onDraft?.({ text: pending });
+
+    if (segment && (!final || olderFinalWhileNewerOpen)) {
+      if (phase === "thinking") {
+        const changed = normalizeWords(pending) !== normalizeWords(activeTranscript);
+        if (changed && pending.trim()) {
+          adoptContinuation(pending, stamp, { final: false, endpointed: false });
+        }
+        return;
+      }
       clearEndpoint();
+      utteranceFinal = false;
       return;
     }
 
     if (phase === "thinking") {
-      if (command === activeTranscript) {
+      let turnText = pending;
+      if (!segment && command === activeTranscript) {
         return;
       }
-      // The caller was still going when the short phrase was sent. Drop that
-      // turn and keep the longer line instead of talking over them.
-      clearInterruptWatch();
-      activeTranscript = "";
-      pending = command;
-      speechStartedAt = stamp;
-      utteranceFinal = Boolean(final);
-      turnToken += 1;
-      emitPhase("listening");
-      onInterrupt?.();
-      if (final) {
-        scheduleEndpoint(true);
-      } else {
-        clearEndpoint();
+      if (segment && normalizeWords(pending) === normalizeWords(activeTranscript)) {
+        return;
       }
+      if (!segment) {
+        turnText = command;
+      }
+      // The caller was still going when the short phrase was sent. Drop that
+      // turn and keep the aggregated line instead of talking over them.
+      adoptContinuation(turnText, stamp, { final, endpointed: segment ? false : endpointed });
       return;
     }
 
@@ -580,23 +942,21 @@ export function createLiveKitVoiceSession({
       }
     }
 
-    pending = command;
     if (final) {
       utteranceFinal = true;
     }
 
     if (assistantBusy) {
       const elapsed = Math.max(stamp - speechStartedAt, Number(speechMs) || 0);
+      const heardWords = wordCount(segment ? latestPiece : command);
       if (final && elapsed < policy.interruption.minDurationMs) {
         clearInterruptWatch();
-        pending = "";
-        speechStartedAt = null;
-        utteranceFinal = false;
+        clearCapturedSpeech();
         return;
       }
       if (final && shouldInterrupt({
         speechMs: elapsed,
-        wordCount: wordCount(command),
+        wordCount: heardWords,
         interruption: policy.interruption,
       })) {
         interruptNow();
@@ -605,10 +965,28 @@ export function createLiveKitVoiceSession({
     }
 
     if (final) {
-      scheduleEndpoint(true);
+      // A segment final already waited out VAD silence. The turn itself still
+      // waits the configured commit delay, so the next phrase can append.
+      scheduleEndpoint(true, { endpointed: segment ? false : endpointed });
     } else {
       scheduleEndpoint(false);
     }
+  }
+
+  function noteTranscript(event = {}) {
+    noteUtterance({ ...event, segment: false });
+  }
+
+  function notePartial(text, meta = {}) {
+    if (text && typeof text === "object") {
+      noteUtterance({ ...text, final: false, segment: true });
+      return;
+    }
+    noteUtterance({ text, final: false, segment: true, ...(meta || {}) });
+  }
+
+  function noteSegment(event = {}) {
+    noteUtterance({ ...event, final: event.final !== false, segment: true });
   }
 
   function notifyPlaybackEnded() {
@@ -629,10 +1007,10 @@ export function createLiveKitVoiceSession({
     turnToken += 1;
     clearEndpoint();
     clearInterruptWatch();
-    pending = "";
-    speechStartedAt = null;
-    utteranceFinal = false;
+    clearCapturedSpeech();
     activeTranscript = "";
+    activeUtteranceId = 0;
+    utteranceSeq = 0;
     wakeLead = "";
     awake = !wakePhrase;
     inputHeld = false;
@@ -643,6 +1021,10 @@ export function createLiveKitVoiceSession({
 
   return {
     noteTranscript,
+    notePartial,
+    noteSegment,
+    noteLiveDraft,
+    noteSpeechStart,
     notifyPlaybackEnded,
     holdInput,
     releaseInput,

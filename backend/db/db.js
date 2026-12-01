@@ -1,6 +1,7 @@
 import Database from "better-sqlite3";
 import path from "path";
 import { fileURLToPath } from "url";
+import { applyDualRegulatorSchema } from "../services/dualRegulatorSchema.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -173,6 +174,7 @@ ensureColumn("personality_memory", "enabled", "INTEGER NOT NULL DEFAULT 1");
 // columns does not throw on ALTER TABLE.
 ensureColumn("personality_memory", "lastAccessedAt", "TEXT");
 ensureColumn("personality_memory", "accessCount", "INTEGER NOT NULL DEFAULT 0");
+applyDualRegulatorSchema(db);
 
 db.exec(`
   CREATE INDEX IF NOT EXISTS idx_personality_memory_personality_id

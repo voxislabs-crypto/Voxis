@@ -352,6 +352,30 @@ describe("cognitionLoopService", () => {
     expect(summary.deliveredReachOut).toBe(1);
   });
 
+  it("returns after the working-memory write without calling either council", async () => {
+    const memoryCouncil = await import("../services/memoryCouncilService.js");
+    const cognitiveCouncil = await import("../services/cognitiveCouncilService.js");
+    const memorySpy = vi.spyOn(memoryCouncil, "runMemoryReview");
+    const cognitiveSpy = vi.spyOn(cognitiveCouncil, "runCognitiveReview");
+    mockGenerateChatCompletion.mockResolvedValueOnce(JSON.stringify({
+      privateThoughts: ["The user may feel conflicted about work."],
+      openLoops: [],
+      goalCandidates: [],
+      reachOut: { shouldReachOut: false },
+    }));
+
+    const mod = await import("../services/cognitionLoopService.js");
+    const summary = await mod.runCognitionLoopOnce({ reason: "manual" });
+
+    expect(summary.ok).toBe(true);
+    expect(summary.memoryWrites).toBeGreaterThan(0);
+    expect(mockUpsertMemoryFactWithEmbedding).toHaveBeenCalled();
+    expect(memorySpy).not.toHaveBeenCalled();
+    expect(cognitiveSpy).not.toHaveBeenCalled();
+    memorySpy.mockRestore();
+    cognitiveSpy.mockRestore();
+  });
+
   it("does NOT deliver during quiet hours even if high priority", async () => {
     // Set quiet hours 1–7, then freeze time to 3 AM
     vi.setSystemTime(new Date("2026-04-23T03:00:00"));

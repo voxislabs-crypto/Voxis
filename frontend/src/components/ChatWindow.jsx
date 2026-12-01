@@ -29,7 +29,9 @@ import {
   takeNextReady,
 } from "../voice/speechPlaybackQueue.js";
 import { stripSfxCues } from "../voice/sfxCueText.js";
+import { isSoproSentenceStream, readSoproSentenceStream } from "../voice/soproSentenceStream.js";
 import { sfxTargetSeconds } from "../voice/sfxSchedule.js";
+import DriveReadList from "./DriveReadList.jsx";
 import NeuralCore from "./NeuralCore.jsx";
 import AvatarCore from "./AvatarCore.jsx";
 import PerformancePlayer from "./PerformancePlayer.jsx";
@@ -38,6 +40,7 @@ import { interpretEmotionSpectrum } from "../lib/emotionSpectrum.js";
 import { createLiveCallHearing, createLiveKitVoiceSession } from "../voice/live-call/VoiceSessionCoordinator.js";
 import { createPhoneBrainAdapter } from "../voice/live-call/phoneBrainAdapter.js";
 import { createLiveCallCaptureAdapter } from "../voice/live-call/CaptureAdapter.js";
+import { createSidecarCaptureAdapter, liveCallUsesSidecar } from "../voice/live-call/sidecarCapture.js";
 import { createLiveCallPlaybackAdapter } from "../voice/live-call/PlaybackAdapter.js";
 
 const TTS_DEBUG_PROVIDER_LOCK = String(import.meta.env.VITE_TTS_DEBUG_PROVIDER_LOCK ?? "true").trim().toLowerCase() !== "false";
@@ -82,8 +85,8 @@ function normalizeVoiceEngineForDebug(engine) {
   }
 
   const locked = TTS_DISABLE_KOKORO
-    ? ["auto", "cartesia", "openvoice"]
-    : ["auto", "kokoro", "cartesia", "openvoice"];
+    ? ["auto", "cartesia", "openvoice", "sopro"]
+    : ["auto", "kokoro", "cartesia", "openvoice", "sopro"];
   return locked.includes(normalized) ? normalized : "auto";
 }
 
@@ -2175,7 +2178,11 @@ function buildTtsErrorMessage(error) {
           ? "Kokoro failed during synthesis. Check model preload and server resources."
           : provider === "piper"
             ? "Piper failed. Verify model path, binary, and synthesis timeout settings."
-            : "TTS provider request failed. Verify provider settings.";
+            : provider === "fish"
+              ? providerCode === "timeout"
+                ? "That Fish paragraph ran out of time. The rest of a long reply still speaks as its own paragraphs."
+                : "Fish Audio request failed. Check the key and voice in Settings, Voice, Voice Provider Credentials."
+              : "TTS provider request failed. Verify provider settings.";
 
   const detailSuffix = ` [provider=${provider}${providerCode ? ` code=${providerCode}` : ""}${providerStatus ? ` status=${providerStatus}` : ""}]`;
   return `${base} ${hint}${detailSuffix}`.trim();
@@ -2292,6 +2299,7 @@ export default function ChatWindow({
   livePhase,
   liveSeq,
   liveReply,
+  liveDriveReads = [],
   liveUsage,
   liveVoiceAdjustments = null,
   liveSingingActive = false,
@@ -2334,6 +2342,8 @@ export default function ChatWindow({
     providerModel: "gpt-4o-mini-tts",
     cartesiaVoiceId: "",
     cartesiaModel: "sonic-3",
+    fishReferenceId: "",
+    fishModel: "",
     sfxVolume: 0.85,
     piperModelPath: "",
     piperSpeaker: null,
@@ -2371,6 +2381,8 @@ export default function ChatWindow({
   const streamAutoplaySessionRef = useRef(null);
   const streamStoppedSessionRef = useRef(null);
   const streamEngineOverrideRef = useRef(null);
+  const pendingClipPlayRef = useRef(null);
+  const clipAdvanceUrlRef = useRef("");
   const streamSentenceCursorRef = useRef(0);
   const speechSessionRef = useRef(null);
   if (!speechSessionRef.current) {
@@ -2378,6 +2390,8 @@ export default function ChatWindow({
   }
   const speechAudioByIdRef = useRef(new Map());
   const playbackTicketRef = useRef(null);
+  const sentencePlaylistRef = useRef(null);
+  const sentencePauseTimerRef = useRef(null);
   const streamQueueProcessingRef = useRef(false);
   const fileInputRef = useRef(null);
   const recognitionRef = useRef(null);
@@ -2392,6 +2406,8 @@ export default function ChatWindow({
   const phonePersonalityIdRef = useRef(personality?.id ?? null);
   const phoneCaptureRef = useRef(null);
   const phonePlaybackAdapterRef = useRef(null);
+  const phoneBrainRef = useRef(null);
+  const phonePlaybackTurnIdRef = useRef(null);
   const composerRef = useRef(null);
   const personalityIdRef = useRef(personality?.id ?? null);
   personalityIdRef.current = personality?.id ?? null;
@@ -2533,6 +2549,34 @@ export default function ChatWindow({
 
   useEffect(() => {
     audioUrlRef.current = audioUrl;
+  }, [audioUrl]);
+
+  useEffect(() => {
+    const pending = pendingClipPlayRef.current;
+    const element = audioRef.current;
+    if (!pending || pending.url !== audioUrl || !(element instanceof HTMLAudioElement)) return;
+    if (speechSessionRef.current.generation !== pending.generation) return;
+    if (pending.ticketId != null) {
+      const ticket = playbackTicketRef.current;
+      if (!ticket || ticket.id !== pending.ticketId || ticket.generation !== pending.generation) return;
+    }
+    element.muted = false;
+    element.volume = 1;
+    element.playbackRate = speechPlaybackRateRef.current;
+    const started = element.play();
+    started?.catch?.((playError) => {
+      // A newer clip already took the element. Advancing here would skip it.
+      if (pendingClipPlayRef.current !== pending) return;
+      if (audioUrlRef.current !== pending.url) return;
+      if (!pending.silentAutoplayBlock) {
+        onStatus?.({
+          type: "info",
+          message: `Audio ready — press play on the audio control below. ${playError?.message ? `(${playError.message})` : ""}`.trim(),
+        });
+        return;
+      }
+      handleAudioEnded();
+    });
   }, [audioUrl]);
 
   const latestAssistantMessage = useMemo(
@@ -2890,10 +2934,11 @@ export default function ChatWindow({
       content: liveReply || "",
       displayContent: extractEPFDialogue(liveReply || "") || liveReply || "",
       debug: displayDebug,
+      driveReads: liveDriveReads,
       live: true,
       phase: livePhase,
     };
-  }, [displayDebug, livePhase, liveReply]);
+  }, [displayDebug, isSending, liveDriveReads, livePhase, liveReply]);
 
   const renderedMessages = useMemo(() => {
     const base = pendingAssistantMessage ? [...messages, pendingAssistantMessage] : [...messages];
@@ -3077,6 +3122,8 @@ export default function ChatWindow({
       providerModel: personality.voiceProfile?.providerModel || "gpt-4o-mini-tts",
       cartesiaVoiceId: personality.voiceProfile?.cartesiaVoiceId || "",
       cartesiaModel: personality.voiceProfile?.cartesiaModel || "sonic-3",
+      fishReferenceId: String(personality.voiceProfile?.fishReferenceId || "").trim(),
+      fishModel: String(personality.voiceProfile?.fishModel || "").trim(),
       sfxVolume: Number(personality.voiceProfile?.sfxVolume ?? 0.85),
       piperModelPath: personality.voiceProfile?.piperModelPath || "",
       piperSpeaker: personality.voiceProfile?.piperSpeaker ?? null,
@@ -3220,13 +3267,13 @@ export default function ChatWindow({
     }
 
     speechEnergyTimerRef.current = window.setInterval(() => {
+      const phoneTime = phonePlaybackAdapterRef.current?.isPlaying()
+        ? phonePlaybackAdapterRef.current.currentTime?.()
+        : null;
       const audioElement = audioRef.current;
-      if (!(audioElement instanceof HTMLAudioElement)) {
-        setSpeechEnergy(0);
-        return;
-      }
-
-      const t = Number(audioElement.currentTime || 0);
+      const t = Number.isFinite(phoneTime)
+        ? phoneTime
+        : Number(audioElement instanceof HTMLAudioElement ? audioElement.currentTime : 0);
       const pulseA = Math.abs(Math.sin(t * 17.5));
       const pulseB = Math.abs(Math.sin(t * 39.2 + 0.85));
       const pulseC = Math.abs(Math.sin(t * 6.8 + 0.23));
@@ -3244,6 +3291,11 @@ export default function ChatWindow({
 
   useEffect(() => {
     if (!personality) {
+      return;
+    }
+
+    // A live call plays on its own graph. Chat autoplay must not start a second clip.
+    if (phonePlaybackAdapterRef.current?.isPlaying()) {
       return;
     }
 
@@ -3455,6 +3507,22 @@ export default function ChatWindow({
     }));
   }
 
+  function attachFishReferenceId(rawValue) {
+    const nextId = String(rawValue ?? "").trim();
+    const savedId = String(personality?.voiceProfile?.fishReferenceId || "").trim();
+    if (nextId === savedId || !personality) {
+      return;
+    }
+    const stored = personality.voiceProfile && typeof personality.voiceProfile === "object"
+      ? personality.voiceProfile
+      : {};
+    void onSaveVoiceProfile({
+      ...stored,
+      fishReferenceId: nextId,
+      fishModel: String(stored.fishModel || "").trim(),
+    });
+  }
+
   function handleQuickPiperVoiceChange(nextPath) {
     const nextVoice = piperVoices.find((voice) => voice.path === nextPath);
     if (!nextVoice) {
@@ -3483,6 +3551,9 @@ export default function ChatWindow({
     }
     replaceGeneration(speechSessionRef.current);
     playbackTicketRef.current = null;
+    pendingClipPlayRef.current = null;
+    clipAdvanceUrlRef.current = "";
+    clearSentencePlaylist();
     streamSentenceCursorRef.current = 0;
     streamAutoplayUsedRef.current = false;
     streamPlaybackActiveRef.current = false;
@@ -3847,6 +3918,7 @@ export default function ChatWindow({
       signal: controller.signal,
       body: JSON.stringify({
         text,
+        chatReply: true,
         voiceProfile: {
           ...effectiveProfile,
           // Merge emotion-graph voice adjustments so Cartesia receives speed/emotion controls
@@ -3889,6 +3961,57 @@ export default function ChatWindow({
       error.isHtmlErrorPage = isHtmlErrorPage;
       error.ttsHealthSnapshot = ttsHealthSnapshot;
       throw error;
+    }
+
+    if (isSoproSentenceStream(response)) {
+      const clips = [];
+      try {
+        await readSoproSentenceStream(response, {
+          signal: controller.signal,
+          onSentence: (event) => {
+            const type = event.contentType || "audio/wav";
+            const blob = new Blob([event.bytes], { type });
+            const clip = {
+              url: URL.createObjectURL(blob),
+              pauseMs: Number(event.pauseMs || 0),
+              index: Number(event.index || 0),
+              text: String(event.text || ""),
+              telemetry: event.telemetry || null,
+              sfxTimeline: Array.isArray(event.sfxTimeline) ? event.sfxTimeline : [],
+              engine: event.engine || "sopro",
+              fromCache: false,
+              sentenceStream: true,
+            };
+            clips.push(clip);
+            if (clip.text) {
+              rememberTtsClip(personality.id, clip.text, effectiveProfile, {
+                blob,
+                telemetry: clip.telemetry,
+                sfxTimeline: clip.sfxTimeline,
+              }, {
+                retain: true,
+                responseKey: meta?.responseKey,
+              });
+            }
+            meta?.onSentence?.(clip, clips);
+          },
+        });
+      } catch (error) {
+        if (clips.length > 0) {
+          error.partialClips = clips;
+        }
+        throw error;
+      }
+
+      if (!clips.length) {
+        throw new Error("Sopro returned no sentence audio.");
+      }
+
+      return {
+        ...clips[0],
+        clips,
+        sentenceStream: true,
+      };
     }
 
     const ttsTelemetryHeader = response.headers.get("X-Voxis-Tts-Telemetry");
@@ -3976,6 +4099,38 @@ export default function ChatWindow({
     };
   }
 
+  // Revoke after the element has left this clip. An immediate revoke fires
+  // error on the swap and the playlist treats that as the new clip ending.
+  function releaseClipUrlLater(url) {
+    const clipUrl = String(url || "");
+    if (!clipUrl.startsWith("blob:")) return;
+    window.setTimeout(() => {
+      if (audioUrlRef.current === clipUrl) return;
+      try {
+        URL.revokeObjectURL(clipUrl);
+      } catch {
+        // The queue clear already released this clip.
+      }
+    }, 2000);
+  }
+
+  function armClipPlayback(url, generation, { silentAutoplayBlock = false, ticketId = null } = {}) {
+    const previousUrl = audioUrlRef.current;
+    if (previousUrl && previousUrl !== url) {
+      releaseClipUrlLater(previousUrl);
+    }
+    audioUrlRef.current = url;
+    // Play runs in the audioUrl effect, after React commits src. Calling
+    // play() in this turn restarts the clip that just ended.
+    pendingClipPlayRef.current = {
+      url,
+      generation,
+      silentAutoplayBlock,
+      ticketId,
+    };
+    setAudioUrl(url);
+  }
+
   function playNextQueuedStreamAudio({ silentAutoplayBlock = true } = {}) {
     const generation = speechSessionRef.current.generation;
     let nextId = speechSessionRef.current.readyIds[0];
@@ -4016,10 +4171,6 @@ export default function ChatWindow({
       });
     }
 
-    if (audioUrl) {
-      URL.revokeObjectURL(audioUrl);
-    }
-
     // Ensure fresh SFX arming for this chunk (in case previous left armed=true)
     clearSfxClock();
     sfxArmedRef.current = false;
@@ -4043,27 +4194,9 @@ export default function ChatWindow({
     sfxPlayQueueRef.current = playQueue;
 
     setLastMessageSfx(tl);
-    setAudioUrl(nextItem.url);
-
-    requestAnimationFrame(() => {
-      const ticket = playbackTicketRef.current;
-      if (!ticket || ticket.id !== record.id || ticket.generation !== speechSessionRef.current.generation) {
-        return;
-      }
-      const audioElement = audioRef.current;
-      if (audioElement instanceof HTMLAudioElement) {
-        audioElement.muted = false;
-        audioElement.volume = 1;
-        audioElement.playbackRate = speechPlaybackRateRef.current;
-        void audioElement.play().catch((playError) => {
-          if (!silentAutoplayBlock) {
-            onStatus?.({
-              type: "info",
-              message: `Audio ready — press play on the audio control below. ${playError?.message ? `(${playError.message})` : ""}`.trim(),
-            });
-          }
-        });
-      }
+    armClipPlayback(nextItem.url, generation, {
+      silentAutoplayBlock,
+      ticketId: record.id,
     });
   }
 
@@ -4188,6 +4321,15 @@ export default function ChatWindow({
         }
 
         speechAudioByIdRef.current.set(nextSentence.id, audioResult);
+        if (audioResult?.sentenceStream && Array.isArray(audioResult.clips) && audioResult.clips.length > 1) {
+          sentencePlaylistRef.current = {
+            generation,
+            clips: audioResult.clips,
+            cursor: 0,
+            done: true,
+            waiting: false,
+          };
+        }
         // isAudioPlaying belongs to the render that started this processor.
         // The opening lines of a reply are short, so they can finish before
         // the next Cartesia clip returns and leave that flag true while
@@ -4284,6 +4426,118 @@ export default function ChatWindow({
     }
   }
 
+  function clearSentencePlaylist() {
+    if (sentencePauseTimerRef.current) {
+      window.clearTimeout(sentencePauseTimerRef.current);
+      sentencePauseTimerRef.current = null;
+    }
+    const playlist = sentencePlaylistRef.current;
+    sentencePlaylistRef.current = null;
+    if (!playlist) return;
+    for (const clip of playlist.clips || []) {
+      if (clip?.url && clip.url !== audioUrlRef.current) {
+        URL.revokeObjectURL(clip.url);
+      }
+    }
+  }
+
+  function beginClipPlayback(clip, generation, { silentAutoplayBlock = false } = {}) {
+    if (!clip?.url || speechSessionRef.current.generation !== generation) {
+      return false;
+    }
+
+    setCurrentAudioIsCached(!!clip.fromCache);
+    setVoiceTelemetry(clip.telemetry || null);
+
+    if (clip.telemetry?.fallbackUsed) {
+      const fallbackFrom = String(clip.telemetry.fallbackFrom || "primary engine");
+      const chosenEngine = String(clip.telemetry.chosenEngine || clip.engine || "fallback engine");
+      onStatus?.({
+        type: "success",
+        message: `TTS fallback active: ${fallbackFrom} failed, switched to ${chosenEngine}.`,
+      });
+    }
+
+    clearActiveSfxPlayback();
+    pendingAfterSfxTagsRef.current = [];
+    pendingSfxTimelineRef.current = [];
+    sfxPlayQueueRef.current = [];
+    lastSfxPlaybackKeyRef.current = "";
+    sfxScheduleRef.current = [];
+    sfxAfterRef.current = [];
+    sfxArmedRef.current = false;
+    if (sfxCheckerRef.current && audioRef.current) {
+      audioRef.current.removeEventListener("timeupdate", sfxCheckerRef.current);
+      sfxCheckerRef.current = null;
+    }
+
+    const timeline = Array.isArray(clip.sfxTimeline) ? clip.sfxTimeline : [];
+    pendingSfxTimelineRef.current = timeline;
+    const playQueue = buildSfxPlayQueue(
+      clip.text || latestAssistantSpeechText || "",
+      timeline,
+      personality?.vocalMannerisms || {},
+    );
+    sfxPlayQueueRef.current = playQueue;
+    if (new URLSearchParams(window.location.search).has("debug=sfx") && playQueue.length > 0) {
+      console.log("SFX PLAY QUEUE", playQueue);
+    }
+    setLastMessageSfx(timeline);
+    armClipPlayback(clip.url, generation, { silentAutoplayBlock });
+    return true;
+  }
+
+  function scheduleSentenceClip(playlist, index, delayMs, generation) {
+    if (sentencePauseTimerRef.current) {
+      window.clearTimeout(sentencePauseTimerRef.current);
+    }
+    sentencePauseTimerRef.current = window.setTimeout(() => {
+      sentencePauseTimerRef.current = null;
+      if (sentencePlaylistRef.current !== playlist) return;
+      if (speechSessionRef.current.generation !== generation) return;
+      beginClipPlayback(playlist.clips[index], generation, { silentAutoplayBlock: true });
+    }, Math.max(0, Number(delayMs) || 0));
+  }
+
+  function resumePlaylistIfWaiting(generation) {
+    const playlist = sentencePlaylistRef.current;
+    if (!playlist || playlist.generation !== generation || !playlist.waiting) return;
+    const nextIndex = playlist.cursor + 1;
+    if (nextIndex >= playlist.clips.length) {
+      if (playlist.done) {
+        sentencePlaylistRef.current = null;
+        setIsAudioPlaying(false);
+      }
+      return;
+    }
+    const elapsed = Date.now() - Number(playlist.endedAt || 0);
+    const delay = Math.max(0, Number(playlist.waitPauseMs || 0) - elapsed);
+    playlist.waiting = false;
+    playlist.cursor = nextIndex;
+    scheduleSentenceClip(playlist, nextIndex, delay, generation);
+  }
+
+  function continueSentencePlaylist() {
+    const playlist = sentencePlaylistRef.current;
+    const generation = speechSessionRef.current.generation;
+    if (!playlist || playlist.generation !== generation) return false;
+    const pauseMs = Number(playlist.clips[playlist.cursor]?.pauseMs || 0);
+    const nextIndex = playlist.cursor + 1;
+    if (nextIndex < playlist.clips.length) {
+      playlist.cursor = nextIndex;
+      scheduleSentenceClip(playlist, nextIndex, pauseMs, generation);
+      return true;
+    }
+    if (!playlist.done) {
+      playlist.waiting = true;
+      playlist.waitPauseMs = pauseMs;
+      playlist.endedAt = Date.now();
+      return true;
+    }
+    sentencePlaylistRef.current = null;
+    return false;
+  }
+
   async function generateAudio(text, { silentAutoplayBlock = false } = {}) {
     if (!voiceProfile.enabled || !text.trim() || !personality) {
       return;
@@ -4301,90 +4555,66 @@ export default function ChatWindow({
     const controller = new AbortController();
     ttsRequestAbortRef.current = controller;
 
+    let playedStream = false;
     try {
       const audioResult = await requestSpeechAudio(text, controller, {
         responseKey: `${personality.id}:reply:${text}`,
+        onSentence: (clip, clips) => {
+          if (speechSessionRef.current.generation !== generationAtStart) {
+            if (clip?.url) URL.revokeObjectURL(clip.url);
+            return;
+          }
+          if (!sentencePlaylistRef.current || sentencePlaylistRef.current.generation !== generationAtStart) {
+            sentencePlaylistRef.current = {
+              generation: generationAtStart,
+              clips,
+              cursor: 0,
+              done: false,
+              waiting: false,
+            };
+          } else {
+            sentencePlaylistRef.current.clips = clips;
+          }
+          if (!playedStream) {
+            playedStream = true;
+            beginClipPlayback(clip, generationAtStart, { silentAutoplayBlock });
+            return;
+          }
+          resumePlaylistIfWaiting(generationAtStart);
+        },
       });
       if (speechSessionRef.current.generation !== generationAtStart) {
-        if (audioResult?.url) {
+        if (audioResult?.url && audioResult.url !== audioUrlRef.current) {
           URL.revokeObjectURL(audioResult.url);
         }
         return;
       }
-      const nextAudioUrl = audioResult.url;
-
-      setCurrentAudioIsCached(!!audioResult.fromCache);
-
-      setVoiceTelemetry(audioResult.telemetry);
-
-      if (audioResult.telemetry?.fallbackUsed) {
-        const fallbackFrom = String(audioResult.telemetry.fallbackFrom || "primary engine");
-        const chosenEngine = String(audioResult.telemetry.chosenEngine || "fallback engine");
-        onStatus?.({
-          type: "success",
-          message: `TTS fallback active: ${fallbackFrom} failed, switched to ${chosenEngine}.`,
-        });
-      }
-
-      if (audioUrl) {
-        URL.revokeObjectURL(audioUrl);
-      }
-
-      clearActiveSfxPlayback();
-      pendingAfterSfxTagsRef.current = [];
-      pendingSfxTimelineRef.current = [];
-      sfxPlayQueueRef.current = [];
-      lastSfxPlaybackKeyRef.current = "";
-      sfxScheduleRef.current = [];
-      sfxAfterRef.current = [];
-      sfxArmedRef.current = false;
-      if (sfxCheckerRef.current && audioRef.current) {
-        audioRef.current.removeEventListener('timeupdate', sfxCheckerRef.current);
-        sfxCheckerRef.current = null;
-      }
-      setLastMessageSfx([]);
-
-      const tl = Array.isArray(audioResult.sfxTimeline) ? audioResult.sfxTimeline : [];
-      pendingSfxTimelineRef.current = tl;
-
-      // Build the explicit SFX-aware play queue (speak chunks + sfx actions) for the full text.
-      // This matches the controller sketch: full text in, triggers removed for audio (backend already strips),
-      // queue of segments ready. We primarily drive via master-audio timeline + pause/resume,
-      // but keep the queue for structure, debug, and future use.
-      const playQueue = buildSfxPlayQueue(latestAssistantSpeechText || text /* the one just requested */, tl, personality?.vocalMannerisms || {});
-      sfxPlayQueueRef.current = playQueue;
-      if (new URLSearchParams(window.location.search).has('debug=sfx') && playQueue.length > 0) {
-        console.log('SFX PLAY QUEUE', playQueue);
-      }
-
-      pendingAfterSfxTagsRef.current = [];
-      lastSfxPlaybackKeyRef.current = "";
-      sfxScheduleRef.current = [];
-      setLastMessageSfx(tl);
-      setAudioUrl(nextAudioUrl);
-
-      requestAnimationFrame(() => {
-        if (speechSessionRef.current.generation !== generationAtStart) {
-          return;
+      if (audioResult?.sentenceStream) {
+        if (sentencePlaylistRef.current?.generation === generationAtStart) {
+          sentencePlaylistRef.current.done = true;
+          sentencePlaylistRef.current.clips = audioResult.clips;
+          resumePlaylistIfWaiting(generationAtStart);
         }
-        const audioElement = audioRef.current;
-        if (audioElement instanceof HTMLAudioElement) {
-          audioElement.muted = false;
-          audioElement.volume = 1;
-          audioElement.playbackRate = speechPlaybackRateRef.current;
-          void audioElement.play().catch((playError) => {
-            if (!silentAutoplayBlock) {
-              onStatus?.({
-                type: "info",
-                message: `Audio ready — press play on the audio control below. ${playError?.message ? `(${playError.message})` : ""}`.trim(),
-              });
-            }
-          });
-        }
-      });
+        return;
+      }
+
+      beginClipPlayback({
+        url: audioResult.url,
+        fromCache: audioResult.fromCache,
+        telemetry: audioResult.telemetry,
+        sfxTimeline: audioResult.sfxTimeline,
+        text: latestAssistantSpeechText || text,
+      }, generationAtStart, { silentAutoplayBlock });
     } catch (error) {
       if (error?.name === "AbortError") {
         return;
+      }
+      if (
+        sentencePlaylistRef.current?.generation === generationAtStart
+        && sentencePlaylistRef.current.clips.length > 0
+      ) {
+        sentencePlaylistRef.current.done = true;
+        resumePlaylistIfWaiting(generationAtStart);
       }
 
       const statusPayload = {
@@ -4405,6 +4635,12 @@ export default function ChatWindow({
   }
 
   function handleAudioEnded() {
+    const endedUrl = String(audioUrlRef.current || "");
+    // ended, error, and a rejected play() can all arrive for one clip.
+    if (endedUrl && clipAdvanceUrlRef.current === endedUrl) {
+      return;
+    }
+
     const ticket = playbackTicketRef.current;
     playbackTicketRef.current = null;
     const generationNow = speechSessionRef.current.generation;
@@ -4413,14 +4649,15 @@ export default function ChatWindow({
       settlePlaybackCompleted(speechSessionRef.current, ticket.generation, ticket.id);
     }
 
-    setIsAudioPlaying(false);
+    if (!phonePlaybackAdapterRef.current?.isPlaying()) {
+      setIsAudioPlaying(false);
+    }
     if (staleTicket) {
       streamPlaybackActiveRef.current = false;
       return;
     }
-
-    if (phonePlaybackAdapterRef.current) {
-      phonePlaybackAdapterRef.current.endOfPlayback();
+    if (endedUrl) {
+      clipAdvanceUrlRef.current = endedUrl;
     }
 
     // play after SFX using the precomputed after list
@@ -4450,6 +4687,10 @@ export default function ChatWindow({
       playSfxTag(tag);
     }
     clearActiveSfxPlayback();
+
+    if (continueSentencePlaylist()) {
+      return;
+    }
 
     const session = speechSessionRef.current;
     if (session.generation !== generationNow) {
@@ -4489,6 +4730,8 @@ export default function ChatWindow({
         providerModel: voiceProfile.providerModel,
         cartesiaVoiceId: voiceProfile.cartesiaVoiceId || "",
         cartesiaModel: voiceProfile.cartesiaModel || "sonic-3",
+        fishReferenceId: String(voiceProfile.fishReferenceId || "").trim(),
+        fishModel: String(voiceProfile.fishModel || "").trim(),
         sfxVolume: Number(voiceProfile.sfxVolume ?? 0.85),
         piperModelPath: voiceProfile.piperModelPath,
         piperSpeaker: voiceProfile.piperSpeaker,
@@ -4883,7 +5126,12 @@ export default function ChatWindow({
 
   function stopPhoneSession() {
     phoneActiveRef.current = false;
-    phonePlaybackAdapterRef.current?.stop();
+    phoneBrainRef.current?.abort?.();
+    phoneBrainRef.current = null;
+    const phonePlayback = phonePlaybackAdapterRef.current;
+    phonePlaybackAdapterRef.current = null;
+    phonePlayback?.stop();
+    phonePlayback?.dispose();
     phoneReplyTextRef.current = "";
     phoneHearingRef.current?.reset();
     phoneHearingRef.current = null;
@@ -4926,11 +5174,12 @@ export default function ChatWindow({
   }
 
   function playPhoneAudio(url) {
-    phonePlaybackAdapterRef.current?.start(url);
+    phonePlaybackAdapterRef.current?.start(url, phonePlaybackTurnIdRef.current);
   }
 
   function startPhoneSession() {
-    if (!("webkitSpeechRecognition" in window) && !("SpeechRecognition" in window)) {
+    const sidecarCapture = liveCallUsesSidecar();
+    if (!sidecarCapture && !("webkitSpeechRecognition" in window) && !("SpeechRecognition" in window)) {
       onStatus?.({ type: "error", message: "Speech recognition is not supported in this browser." });
       return;
     }
@@ -4939,56 +5188,112 @@ export default function ChatWindow({
     phoneActiveRef.current = true;
     setIsLiveCallActive(true);
     setLiveCallDraft("");
-    phoneCaptureRef.current = createLiveCallCaptureAdapter({
-      onTranscript: (results) => phoneHearingRef.current?.pushResults(results),
-      onError: () => {
-        stopPhoneSession();
-      },
-      onStatus,
-      active: () => phoneActiveRef.current,
-      playing: () => phonePlaybackAdapterRef.current?.isPlaying() ?? false,
-      hearing: () => phoneHearingRef.current,
-      setTimer: (fn, ms) => window.setTimeout(fn, ms),
-      clearTimer: (id) => window.clearTimeout(id),
-    });
+    phoneCaptureRef.current = sidecarCapture
+      ? createSidecarCaptureAdapter({
+        active: () => phoneActiveRef.current,
+        onStatus,
+        onError: () => {
+          stopPhoneSession();
+        },
+        onSpeechStart: (event) => {
+          if (!phoneActiveRef.current) {
+            return;
+          }
+          // speech_start while speaking or thinking invalidates the assistant
+          // turn. During the caller's own turn it only keeps the buffer open.
+          phoneSessionRef.current?.noteSpeechStart(event);
+        },
+        onPartial: (event) => {
+          if (!phoneActiveRef.current) {
+            return;
+          }
+          phoneSessionRef.current?.notePartial(event?.text || "", {
+            utteranceId: event?.utteranceId,
+          });
+        },
+        onEndpoint: (event) => {
+          if (!phoneActiveRef.current) {
+            return;
+          }
+          // A sidecar endpoint is one speech segment. The session appends it
+          // and commits only after the turn-finalization delay.
+          phoneSessionRef.current?.noteSegment({
+            text: event?.text || "",
+            utteranceId: event?.utteranceId,
+            speechMs: event?.speechMs,
+            final: true,
+          });
+        },
+      })
+      : createLiveCallCaptureAdapter({
+        onTranscript: (results) => phoneHearingRef.current?.pushResults(results),
+        onError: () => {
+          stopPhoneSession();
+        },
+        onStatus,
+        active: () => phoneActiveRef.current,
+        playing: () => phonePlaybackAdapterRef.current?.isPlaying() ?? false,
+        hearing: () => phoneHearingRef.current,
+        setTimer: (fn, ms) => window.setTimeout(fn, ms),
+        clearTimer: (id) => window.clearTimeout(id),
+      });
     phonePlaybackAdapterRef.current = createLiveCallPlaybackAdapter({
-      audioElement: () => audioRef.current,
-      setAudioUrl: (nextUrl) => setAudioUrl(nextUrl),
       getPlaybackRate: () => speechPlaybackRateRef.current,
+      onAudibleStart: () => setIsAudioPlaying(true),
       onPlaybackEnded: () => {
+        setIsAudioPlaying(false);
         phoneSessionRef.current?.notifyPlaybackEnded();
       },
       onPlaybackError: (playError) => {
+        setIsAudioPlaying(false);
+        // A failed second sentence used to leave the phase on speaking, so
+        // the next thing the caller said was swallowed and the call hung.
+        phoneSessionRef.current?.notifyPlaybackEnded();
         phoneSessionRef.current?.releaseInput();
         releasePhoneMic();
         onStatus?.({
           type: "info",
-          message: `Audio ready — press play on the audio control below. ${playError?.message ? `(${playError.message})` : ""}`.trim(),
+          message: `The live-call reply could not be played. ${playError?.message ? `(${playError.message})` : ""}`.trim(),
         });
       },
-      scheduleFrame: (fn) => requestAnimationFrame(fn),
     });
+    // The click that starts the call creates the owned element and plays a
+    // silent clip on it. Later Piper sentences reuse that same element.
+    phonePlaybackAdapterRef.current.unlock();
     phoneHearingRef.current?.reset();
-    phoneHearingRef.current = createLiveCallHearing({
-      onTranscript: ({ text, final }) => {
+    phoneHearingRef.current = sidecarCapture ? null : createLiveCallHearing({
+      onTranscript: ({ text, final, endpointed }) => {
         if (phoneCaptureRef.current?.isHeld() || phoneCaptureRef.current?.isPaused() || !phoneActiveRef.current) {
           return;
         }
-        phoneSessionRef.current?.noteTranscript({ text, final });
+        phoneSessionRef.current?.noteTranscript({ text, final, endpointed });
       },
     });
+    const brain = createPhoneBrainAdapter({
+      authFetch,
+      getPersonalityId: () => personalityIdRef.current,
+      onUserTurn: ({ personalityId, userText }) => {
+        setLiveCallDraft("");
+        onRecordLiveExchange?.({ personalityId, userText });
+      },
+      onAudioSegment: (segment) => phonePlaybackAdapterRef.current?.enqueueSegment(segment) ?? false,
+      onStreamComplete: (id) => phonePlaybackAdapterRef.current?.completeTurn(id),
+      onStreamStop: () => phonePlaybackAdapterRef.current?.interrupt(),
+      waitForPlaybackRoom: (limit) => phonePlaybackAdapterRef.current?.waitForCapacity(limit),
+    });
+    phoneBrainRef.current = brain;
     phoneSessionRef.current = createLiveKitVoiceSession({
-      turn: createPhoneBrainAdapter({
-        authFetch,
-        getPersonalityId: () => personalityIdRef.current,
-        onUserTurn: ({ personalityId, userText }) => {
-          setLiveCallDraft("");
-          onRecordLiveExchange?.({ personalityId, userText });
-        },
-      }),
+      turn: (args) => brain(args),
       onPhase: (phase) => {
         if (phoneActiveRef.current) {
           setPhonePhase(phase);
+        }
+        if (sidecarCapture) {
+          // The worklet mic stays open so speech_start can barge in.
+          if (phase === "listening") {
+            phoneSessionRef.current?.releaseInput();
+          }
+          return;
         }
         if (phase === "speaking") {
           // The persona is audible. Stop the recognizer so its voice is not
@@ -5008,9 +5313,10 @@ export default function ChatWindow({
         }
         setLiveCallDraft(String(text || ""));
       },
-      onPlayback: ({ audioUrl, text, moodState, moodLabel, emotionFrame }) => {
+      onPlayback: ({ audioUrl, text, moodState, moodLabel, emotionFrame, turnId }) => {
         const reply = String(text || "").trim();
         phoneReplyTextRef.current = reply;
+        phonePlaybackTurnIdRef.current = turnId ?? null;
         if (moodState && typeof moodState === "object") {
           setLiveSteppedMood(moodState);
         }
@@ -5028,6 +5334,7 @@ export default function ChatWindow({
         }
       },
       onInterrupt: () => {
+        phoneBrainRef.current?.abort?.();
         phonePlaybackAdapterRef.current?.interrupt();
         phoneReplyTextRef.current = "";
         setIsAudioPlaying(false);
@@ -5041,7 +5348,9 @@ export default function ChatWindow({
     phoneCaptureRef.current?.start();
     onStatus?.({
       type: "info",
-      message: "Live call started. Say hey voxis, then talk. Speech before the wake word is ignored, and the mic pauses while a reply plays.",
+      message: sidecarCapture
+        ? "Live call started. Say hey voxis, then talk. Speech before the wake word is ignored, and the mic stays open while a reply plays."
+        : "Live call started. Say hey voxis, then talk. Speech before the wake word is ignored, and the mic pauses while a reply plays.",
     });
   }
 
@@ -5562,6 +5871,7 @@ export default function ChatWindow({
                     <option value="auto">{TTS_DISABLE_KOKORO ? "Auto (cartesia only)" : "Auto (cartesia → kokoro)"}</option>
                     {TTS_DISABLE_KOKORO ? null : <option value="kokoro">Kokoro (local, free)</option>}
                     <option value="openvoice">OpenVoice v2 (cloned voice)</option>
+                    <option value="sopro">Sopro (chat clone)</option>
                     <option value="cartesia">Cartesia</option>
                   </>
                 ) : (
@@ -5571,8 +5881,10 @@ export default function ChatWindow({
                     {TTS_DISABLE_KOKORO ? null : <option value="kokoro">Kokoro (local, free)</option>}
                     <option value="piper">Piper (local)</option>
                     <option value="openvoice">OpenVoice v2 (cloned voice)</option>
+                    <option value="sopro">Sopro (chat clone)</option>
                     <option value="elevenlabs">ElevenLabs</option>
                     <option value="cartesia">Cartesia</option>
+                    <option value="fish">Fish Audio</option>
                   </>
                 )}
               </select>
@@ -5581,8 +5893,18 @@ export default function ChatWindow({
                   Uses the Clone Voice clip from Voice Lab. The first line can take a few minutes on this machine.
                 </p>
               ) : null}
-              {voiceProfile.engine === "openvoice" ? null : <label htmlFor="voice-quick-select">Voice:</label>}
-              {voiceProfile.engine === "openvoice" ? null : voiceProfile.engine === "kokoro" ? (
+              {voiceProfile.engine === "sopro" ? (
+                <p id="voice-quick-select" style={{ margin: "4px 0 0", fontSize: "0.78rem", lineHeight: 1.45, color: "#88ecff" }}>
+                  Chat replies clone the WAV already stored in Voice Lab. Live call keeps its current voice. A failed line falls back to Piper.
+                </p>
+              ) : null}
+              {voiceProfile.engine === "fish" ? (
+                <p style={{ margin: "4px 0 0", fontSize: "0.78rem", lineHeight: 1.45, color: "#88ecff" }}>
+                  Uses the Fish Audio key from Settings. Leave the voice blank to keep the saved voice. The model stays s2.1-pro-free.
+                </p>
+              ) : null}
+              {voiceProfile.engine === "openvoice" || voiceProfile.engine === "sopro" ? null : <label htmlFor="voice-quick-select">Voice:</label>}
+              {voiceProfile.engine === "openvoice" || voiceProfile.engine === "sopro" ? null : voiceProfile.engine === "kokoro" ? (
                 <select
                   id="voice-quick-select"
                   value={voiceProfile.kokoroVoice || "af_heart"}
@@ -5733,6 +6055,27 @@ export default function ChatWindow({
                     />
                   ) : null}
                 </>
+              ) : voiceProfile.engine === "fish" ? (
+                <>
+                  <input
+                    id="voice-quick-select"
+                    type="text"
+                    placeholder="109e27449de94aa5bcc1e44857d0563b"
+                    value={voiceProfile.fishReferenceId || ""}
+                    onChange={(event) => updateVoiceField("fishReferenceId", event.target.value)}
+                    onBlur={(event) => attachFishReferenceId(event.currentTarget.value)}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter") {
+                        event.preventDefault();
+                        event.currentTarget.blur();
+                      }
+                    }}
+                    style={{ fontFamily: "monospace", fontSize: "0.78rem", padding: "4px 8px", borderRadius: "6px", background: "rgba(0,0,0,0.4)", border: "1px solid rgba(0,234,255,0.2)", color: "#88ecff", width: "100%", boxSizing: "border-box" }}
+                  />
+                  <small style={{ display: "block", marginTop: 6, opacity: 0.75 }}>
+                    Saved on this character. Leave blank to use the Settings voice.
+                  </small>
+                </>
               ) : (
                 <select
                   id="voice-quick-select"
@@ -5824,13 +6167,13 @@ export default function ChatWindow({
               </div>
             ) : null}
 
-            {audioUrl ? (
-              <audio
+            <audio
                 id="voxis-audio-player"
                 ref={audioRef}
                 className="audio-player"
-                controls
-                src={audioUrl}
+                controls={Boolean(audioUrl)}
+                hidden={!audioUrl}
+                src={audioUrl || undefined}
                 onPlay={() => {
                   const ticket = playbackTicketRef.current;
                   if (ticket) {
@@ -5864,10 +6207,22 @@ export default function ChatWindow({
                     sweepArmedSfx(el);
                   }
                 }}
-                onPause={() => setIsAudioPlaying(false)}
+                onPause={() => {
+                  if (phonePlaybackAdapterRef.current?.isPlaying()) {
+                    return;
+                  }
+                  setIsAudioPlaying(false);
+                }}
                 onEnded={handleAudioEnded}
+                onError={() => {
+                  const current = String(audioUrlRef.current || "");
+                  const el = audioRef.current;
+                  if (!current || !(el instanceof HTMLAudioElement)) return;
+                  const loaded = String(el.currentSrc || el.src || "");
+                  if (!loaded || loaded !== current) return;
+                  handleAudioEnded();
+                }}
               />
-            ) : null}
 
             {audioUrl ? (
               <div className="speed-control">
@@ -6038,6 +6393,7 @@ export default function ChatWindow({
                     {message.live ? (
                       <>
                         <span className="live-phase">{message.phase || "processing"}</span>
+                        <DriveReadList reads={message.driveReads} live />
                         {activeMode === "scientist"
                           ? message.content || "Thinking..."
                           : stripSfxCues(message.displayContent || message.content || "")
@@ -6051,6 +6407,7 @@ export default function ChatWindow({
                         const canPerform = !message.live && Boolean(message.isPerformanceOutput || isEPF(message.content));
                         return (
                           <>
+                            <DriveReadList reads={message.driveReads} />
                             <div className="assistant-normal-main">{formatted.main}</div>
                             {formatted.nextQuestions ? (
                               <div className="assistant-next-questions">

@@ -31,6 +31,7 @@ function profileVoiceId(engine, voiceProfile = {}) {
   const eng = normalizeEngine(engine);
   if (eng === "cartesia") return String(voiceProfile?.cartesiaVoiceId || "").trim();
   if (eng === "elevenlabs") return String(voiceProfile?.elevenLabsVoiceId || "").trim();
+  if (eng === "fish") return String(voiceProfile?.fishReferenceId || "").trim();
   return String(voiceProfile?.providerVoice || voiceProfile?.preferredVoice || "").trim();
 }
 
@@ -38,6 +39,7 @@ function profileVoiceModel(engine, voiceProfile = {}) {
   const eng = normalizeEngine(engine);
   if (eng === "cartesia") return String(voiceProfile?.cartesiaModel || "").trim();
   if (eng === "elevenlabs") return String(voiceProfile?.elevenLabsModel || "").trim();
+  if (eng === "fish") return String(voiceProfile?.fishModel || "").trim();
   return String(voiceProfile?.providerModel || "").trim();
 }
 
@@ -61,6 +63,8 @@ export function buildTtsCacheKey(personalityId, text, voiceProfile = {}) {
     String(vp.elevenLabsModel || ""),
     String(vp.piperModelPath || ""),
     String(vp.piperSpeaker ?? ""),
+    String(vp.fishReferenceId || ""),
+    String(vp.fishModel || ""),
     String(Number(vp.pitch || 1).toFixed(2)),
     String(Number(vp.rate || 1).toFixed(2)),
     text.trim(),
@@ -80,8 +84,8 @@ export function buildTtsAliasKey(personalityId, engine, voiceId, model, text) {
 }
 
 /**
- * Explicit Cartesia and Piper never accept another engine's clip. An
- * ElevenLabs quota fallback to Cartesia still replays for that request.
+ * Explicit Cartesia, Piper, Sopro, and Fish never accept another engine's clip.
+ * An ElevenLabs quota fallback to Cartesia still replays for that request.
  * @param {object|null|undefined} entry
  * @param {string} requestedEngine
  * @returns {boolean}
@@ -95,7 +99,7 @@ export function cachedClipMatchesEngine(entry, requestedEngine) {
   if (!chosen || chosen === requested) {
     return true;
   }
-  if (requested === "cartesia" || requested === "piper") {
+  if (requested === "cartesia" || requested === "piper" || requested === "sopro" || requested === "fish") {
     return false;
   }
   return Boolean(entry?.telemetry?.fallbackUsed);

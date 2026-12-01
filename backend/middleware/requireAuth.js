@@ -88,6 +88,12 @@ console.info("[Auth] Clerk env", {
   localMode: isVoxisLocal(),
 });
 
+if (!clerkSecretKey && process.env.NODE_ENV !== "test") {
+  console.warn(
+    "[Auth] CLERK_SECRET_KEY is unset. Optional-auth routes continue without a verified session. Protected routes return 401 unless VOXIS_LOCAL or ALLOW_MISSING_CLERK_KEYS is set.",
+  );
+}
+
 if (isVoxisLocal()) {
   console.info("[Auth] VOXIS_LOCAL is set; Clerk session checks are skipped.");
 }

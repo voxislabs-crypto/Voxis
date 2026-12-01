@@ -18,13 +18,13 @@ function isAllowedVoiceEngine(engine) {
   const normalized = String(engine || "").trim().toLowerCase();
   if (!isTtsLockEnabled()) {
     const openEngines = isKokoroDisabledByEnv()
-      ? ["auto", "cloud", "openai", "piper", "elevenlabs", "cartesia", "openvoice"]
-      : ["auto", "cloud", "openai", "piper", "kokoro", "elevenlabs", "cartesia", "openvoice"];
+      ? ["auto", "cloud", "openai", "piper", "elevenlabs", "cartesia", "openvoice", "sopro", "fish"]
+      : ["auto", "cloud", "openai", "piper", "kokoro", "elevenlabs", "cartesia", "openvoice", "sopro", "fish"];
     return openEngines.includes(normalized);
   }
   return isKokoroDisabledByEnv()
-    ? ["auto", "cartesia", "openvoice"].includes(normalized)
-    : ["auto", "kokoro", "cartesia", "openvoice"].includes(normalized);
+    ? ["auto", "cartesia", "openvoice", "sopro"].includes(normalized)
+    : ["auto", "kokoro", "cartesia", "openvoice", "sopro"].includes(normalized);
 }
 
 function readOptionalSpeaker(value) {
@@ -43,6 +43,16 @@ function normalizeRealismPreset(value, fallback = "conversational") {
   return ["cinematic", "conversational", "intimate", "energetic"].includes(normalized)
     ? normalized
     : fallback;
+}
+
+// An entered Fish voice id belongs to this persona. A blank value is a real
+// clear (use the Settings voice). A payload that never mentioned the field
+// keeps the id already stored on the persona.
+function readPersonaFishField(source, fallback, key) {
+  if (source && Object.prototype.hasOwnProperty.call(source, key)) {
+    return String(source[key] ?? "").trim();
+  }
+  return String(fallback?.[key] || "").trim();
 }
 
 export function sanitizeVoiceProfile(input, fallbackProfile = {}) {
@@ -76,6 +86,8 @@ export function sanitizeVoiceProfile(input, fallbackProfile = {}) {
     style: clampNumber(source.style ?? fallback.style, 0, 1, 0.5),
     cartesiaVoiceId: String(source.cartesiaVoiceId || fallback.cartesiaVoiceId || "").trim(),
     cartesiaModel: String(source.cartesiaModel || fallback.cartesiaModel || "sonic-3").trim(),
+    fishReferenceId: readPersonaFishField(source, fallback, "fishReferenceId"),
+    fishModel: readPersonaFishField(source, fallback, "fishModel"),
     sfxVolume: clampNumber(source.sfxVolume ?? fallback.sfxVolume, 0, 1, 0.85),
     realismEnabled: Boolean(source.realismEnabled ?? fallback.realismEnabled),
     realismPreset: normalizeRealismPreset(source.realismPreset, normalizeRealismPreset(fallback.realismPreset, "conversational")),

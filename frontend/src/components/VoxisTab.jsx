@@ -1,8 +1,19 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import { useAuthFetch } from "../hooks/useAuthFetch.js";
+import DriveReadList from "./DriveReadList.jsx";
 
 const SHIFT_MAGNITUDES = ["slight", "moderate", "strong"];
+
+function guideSpeechText(text) {
+  return String(text || "")
+    .replace(/```json[\s\S]*?```/gi, " ")
+    .replace(/```[\s\S]*?```/g, " ")
+    .replace(/\{\s*"action"\s*:\s*"(?:create_persona|update_persona)"[\s\S]*$/i, " ")
+    .replace(/[*_#>`]/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
 
 function collectShiftInput(action) {
   if (!action) return [];
@@ -970,6 +981,25 @@ const forgeStyles = `
     cursor: not-allowed;
   }
 
+  .echo-stop {
+    display: inline-flex;
+    align-items: center;
+    padding: 4px 10px;
+    border-radius: 999px;
+    background: rgba(255, 64, 96, 0.14);
+    border: 1px solid rgba(255, 64, 96, 0.7);
+    color: #ff8090;
+    font-size: 0.7rem;
+    letter-spacing: 0.18em;
+    text-transform: uppercase;
+    font-weight: 700;
+    cursor: pointer;
+  }
+
+  .echo-stop:hover {
+    background: rgba(255, 64, 96, 0.28);
+  }
+
   @media (max-width: 1100px) {
     .forge-body {
       grid-template-columns: 1fr;
@@ -1845,6 +1875,8 @@ export default function VoxisTab({
   const traitKeywordsRef = useRef([]);
   const replyTextRef = useRef("");
   const lastSpokenIndexRef = useRef(0);
+  const speechTokenRef = useRef(0);
+  const speechPulseRef = useRef(0);
 
   const effectivePersonalityForOrbs = isCreatingPersona 
     ? (previewCreationSpec ? { traits: previewCreationSpec.traits || [], coreValues: [] } : null) 
@@ -1970,7 +2002,7 @@ export default function VoxisTab({
       const names = toAdd.map((r) => r.label).join(", ");
       clearRefinements();
       sendForgeMessage(
-        `The forge just welded these traits into you: ${names}. React in character — embody them.`
+        `Added ${names} to ${personality.name}. Confirm that in the Voxis voice. Do not speak as ${personality.name}.`
       );
     }
   };
@@ -2087,6 +2119,24 @@ export default function VoxisTab({
   };
 
   const stopSpeaking = () => {
+    speechTokenRef.current += 1;
+    if (speechPulseRef.current) {
+      clearInterval(speechPulseRef.current);
+      speechPulseRef.current = 0;
+    }
+    if (typeof window !== "undefined" && window.speechSynthesis) {
+      const synth = window.speechSynthesis;
+      if (synth.speaking || synth.pending || synth.paused) {
+        try {
+          synth.pause();
+          synth.cancel();
+          // Chrome leaves the synth paused after cancel, and the next reply never starts.
+          if (synth.paused) synth.resume();
+        } catch {
+          /* ignore */
+        }
+      }
+    }
     if (ttsAbortRef.current) {
       try {
         ttsAbortRef.current.abort();
@@ -2099,6 +2149,8 @@ export default function VoxisTab({
       try {
         audioRef.current.pause();
         audioRef.current.currentTime = 0;
+        audioRef.current.removeAttribute("src");
+        audioRef.current.load();
       } catch {
         /* ignore */
       }
@@ -2114,74 +2166,79 @@ export default function VoxisTab({
     setTtsBusy(false);
   };
 
-  const speakText = async (text) => {
-    const cleaned = (text || "").trim();
-    if (!cleaned) return;
-
-    stopSpeaking();
-
-    // Force cheap browser system voice for the entire guide tab (tinkering area)
-    // Later can pivot to Piper/Kokoro via /tts with a system profile
-    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-      const utterance = new SpeechSynthesisUtterance(cleaned);
-      utterance.rate = 1.05;
-      utterance.pitch = 1.0;
-      utterance.volume = 0.85;
-      setIsSpeaking(true);
-      // ensure level pulses for the waveform visual during browser speech
-      const pulse = setInterval(() => {
-        audioLevelRef.current = 0.25 + Math.random() * 0.6;
-      }, 90);
-      utterance.onend = () => {
-        clearInterval(pulse);
-        setIsSpeaking(false);
-        stopLevelLoop();
-      };
-      utterance.onerror = () => {
-        clearInterval(pulse);
-        setIsSpeaking(false);
-        stopLevelLoop();
-      };
-      startLevelLoop();
-      window.speechSynthesis.speak(utterance);
+  const speakWithBrowser = (cleaned, speechToken, hadSpeech) => {
+    const synth = typeof window !== "undefined" ? window.speechSynthesis : null;
+    if (!synth) {
+      showToast("Guide voice is unavailable.", true);
       return;
     }
+    const utterance = new SpeechSynthesisUtterance(cleaned);
+    utterance.rate = 1.05;
+    utterance.pitch = 1.0;
+    utterance.volume = 0.85;
+    const finish = () => {
+      if (speechTokenRef.current !== speechToken) return;
+      if (speechPulseRef.current) {
+        clearInterval(speechPulseRef.current);
+        speechPulseRef.current = 0;
+      }
+      setIsSpeaking(false);
+      stopLevelLoop();
+    };
+    utterance.onend = finish;
+    utterance.onerror = finish;
+    setIsSpeaking(true);
+    speechPulseRef.current = window.setInterval(() => {
+      if (speechTokenRef.current !== speechToken) return;
+      audioLevelRef.current = 0.25 + Math.random() * 0.6;
+    }, 90);
+    startLevelLoop();
+    const start = () => {
+      if (speechTokenRef.current !== speechToken) return;
+      synth.speak(utterance);
+    };
+    if (hadSpeech) window.setTimeout(start, 40);
+    else start();
+  };
 
-    if (!personality?.id) return;
+  const speakText = async (text) => {
+    const cleaned = guideSpeechText(text);
+    if (!cleaned) return;
+
+    const synth = typeof window !== "undefined" ? window.speechSynthesis : null;
+    const hadSpeech = Boolean(synth && (synth.speaking || synth.pending));
+    stopSpeaking();
+    const speechToken = speechTokenRef.current;
 
     const controller = new AbortController();
     ttsAbortRef.current = controller;
     setTtsBusy(true);
-
     replyTextRef.current = cleaned.toLowerCase();
     lastSpokenIndexRef.current = 0;
     flaresRef.current = {};
 
-    const voiceProfile = personality.voiceProfile || {};
-
     try {
-      const response = await authFetch(`/personality/${personality.id}/tts`, {
+      const response = await authFetch("/tts/guide", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ text: cleaned, voiceProfile }),
+        body: JSON.stringify({ text: cleaned }),
         signal: controller.signal,
       });
 
+      if (speechTokenRef.current !== speechToken) return;
+
       if (!response.ok) {
-        let errMsg = `TTS failed (${response.status})`;
-        try {
-          const errBody = await response.json();
-          errMsg = errBody.error || errMsg;
-        } catch {
-          /* ignore */
-        }
-        showToast(errMsg, true);
-        setTtsBusy(false);
-        ttsAbortRef.current = null;
+        speakWithBrowser(cleaned, speechToken, hadSpeech);
         return;
       }
 
       const blob = await response.blob();
+      if (speechTokenRef.current !== speechToken) return;
+      if (!blob.size) {
+        speakWithBrowser(cleaned, speechToken, hadSpeech);
+        return;
+      }
+
       const url = URL.createObjectURL(blob);
       audioUrlRef.current = url;
 
@@ -2201,6 +2258,7 @@ export default function VoxisTab({
         }
       }
       audio.onplay = () => {
+        if (speechTokenRef.current !== speechToken) return;
         setIsSpeaking(true);
         startLevelLoop();
       };
@@ -2208,6 +2266,7 @@ export default function VoxisTab({
         stopLevelLoop();
       };
       audio.onended = () => {
+        if (speechTokenRef.current !== speechToken) return;
         setIsSpeaking(false);
         stopLevelLoop();
         if (audioUrlRef.current) {
@@ -2216,20 +2275,23 @@ export default function VoxisTab({
         }
       };
       audio.onerror = () => {
+        if (speechTokenRef.current !== speechToken) return;
         setIsSpeaking(false);
         stopLevelLoop();
+        speakWithBrowser(cleaned, speechToken, false);
       };
-
-      await audio.play().catch((err) => {
-        showToast(err.message || "Browser blocked playback.", true);
+      await audio.play().catch(() => {
+        if (speechTokenRef.current !== speechToken) return;
+        speakWithBrowser(cleaned, speechToken, false);
       });
     } catch (err) {
-      if (err.name !== "AbortError") {
-        showToast(err.message || "TTS failed.", true);
-      }
+      if (err.name === "AbortError" || speechTokenRef.current !== speechToken) return;
+      speakWithBrowser(cleaned, speechToken, hadSpeech);
     } finally {
-      setTtsBusy(false);
-      ttsAbortRef.current = null;
+      if (ttsAbortRef.current === controller) {
+        setTtsBusy(false);
+        ttsAbortRef.current = null;
+      }
     }
   };
 
@@ -2280,8 +2342,13 @@ export default function VoxisTab({
           currentPersonaContext: personality ? {
             id: personality.id,
             name: personality.name,
+            description: personality.description || "",
             traits: personality.traits || [],
             behaviorRules: personality.behaviorRules || [],
+            quirks: personality.quirks || [],
+            speechStyle: personality.speechStyle || "",
+            creativeContext: personality.creativeContext || "default",
+            mood: personality.mood || "",
           } : null,
         }),
         signal: controller.signal,
@@ -2307,6 +2374,15 @@ export default function VoxisTab({
         const decoder = new TextDecoder();
         let buffer = "";
         let accumulated = "";
+        const driveReads = [];
+        const showEcho = (body, error = false) => {
+          setEcho({
+            name: "Voxis",
+            body,
+            error,
+            driveReads: driveReads.slice(),
+          });
+        };
         while (true) {
           const { value, done } = await reader.read();
           if (done) break;
@@ -2328,22 +2404,24 @@ export default function VoxisTab({
             } catch {
               continue;
             }
-            if (eventName === "token" && typeof payload.delta === "string") {
+            if (eventName === "drive" && payload.access) {
+              driveReads.push(payload.access);
+              showEcho(accumulated || "Looking through the drive...");
+            } else if (eventName === "token" && typeof payload.delta === "string") {
               accumulated += payload.delta;
-              setEcho({ name: "Voxis", body: accumulated, error: false });
+              showEcho(accumulated);
             } else if (eventName === "final" && typeof payload.reply === "string") {
               accumulated = payload.reply;
               finalReply = payload.reply;
+              if (Array.isArray(payload.driveReads) && payload.driveReads.length) {
+                driveReads.splice(0, driveReads.length, ...payload.driveReads);
+              }
               if (Array.isArray(payload.refinementSuggestions)) {
                 finalRefinementSuggestions = payload.refinementSuggestions;
               }
-              setEcho({ name: "Voxis", body: accumulated, error: false });
+              showEcho(accumulated);
             } else if (eventName === "error") {
-              setEcho({
-                name: "Voxis",
-                body: payload.error || "Forge link failed.",
-                error: true,
-              });
+              showEcho(payload.error || "Forge link failed.", true);
             }
           }
         }
@@ -2358,6 +2436,7 @@ export default function VoxisTab({
           name: "Voxis",
           body: data.reply || "(silence from the forge)",
           error: false,
+          driveReads: Array.isArray(data.driveReads) ? data.driveReads : [],
         });
       }
 
@@ -2408,7 +2487,7 @@ export default function VoxisTab({
     if (ok) {
       clearRefinements();
       sendForgeMessage(
-        `The forge just welded a new trait into you: "${refinement.label}". React in character — embody it.`,
+        `Added "${refinement.label}" to ${personality.name}. Confirm that in the Voxis voice. Do not speak as ${personality.name}.`,
       );
     }
   };
@@ -2606,6 +2685,18 @@ export default function VoxisTab({
           /* ignore */
         }
       }
+      if (typeof window !== "undefined" && window.speechSynthesis) {
+        try {
+          window.speechSynthesis.pause();
+          window.speechSynthesis.cancel();
+        } catch {
+          /* ignore */
+        }
+      }
+      if (speechPulseRef.current) {
+        clearInterval(speechPulseRef.current);
+        speechPulseRef.current = 0;
+      }
       if (audioRef.current) {
         try {
           audioRef.current.pause();
@@ -2685,12 +2776,26 @@ export default function VoxisTab({
             <span className="echo-name">{echo.name}</span>
             <span>{echo.error ? "Forge link error" : "responds in character"}</span>
             <div className="persona-echo-controls">
+              {(isSpeaking || ttsBusy) && (
+                <button
+                  type="button"
+                  className="echo-stop"
+                  onClick={stopSpeaking}
+                  aria-label="Stop voice playback"
+                >
+                  Stop
+                </button>
+              )}
               <button
                 type="button"
                 className={`echo-speak-toggle ${autoSpeak ? "is-on" : ""} ${
                   isSpeaking ? "is-speaking" : ""
                 }`}
                 onClick={() => {
+                  if (isSpeaking || ttsBusy) {
+                    stopSpeaking();
+                    return;
+                  }
                   const next = !autoSpeak;
                   setAutoSpeak(next);
                   if (!next) stopSpeaking();
@@ -2698,7 +2803,6 @@ export default function VoxisTab({
                     void speakText(echo.body);
                   }
                 }}
-                disabled={ttsBusy && autoSpeak}
                 aria-pressed={autoSpeak}
               >
                 {isSpeaking ? "◉ Speaking" : ttsBusy ? "◌ Synth" : autoSpeak ? "◉ Voice" : "○ Muted"}
@@ -2708,6 +2812,7 @@ export default function VoxisTab({
           <div
             className={`persona-echo-body ${echoStreaming && !echo.error ? "is-thinking" : ""}`}
           >
+            <DriveReadList reads={echo.driveReads} live={echoStreaming} />
             {echo.body || (echoStreaming ? "" : "(no reply)")}
           </div>
         </div>

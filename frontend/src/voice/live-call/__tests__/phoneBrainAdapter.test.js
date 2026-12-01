@@ -29,6 +29,7 @@ test("posts transcript and messages, returns payload when no audio is present", 
     personalityId: "persona-1",
     transcript: "  Hi there  ",
     messages: [{ role: "user", content: "Hi" }],
+    stream: true,
   });
   assert.deepEqual(onUserTurnCalls, [{ personalityId: "persona-1", userText: "Hi there" }]);
 });
@@ -71,4 +72,186 @@ test("throws when audio retrieval fails", async () => {
 
 test("requires an authenticated-fetch function", () => {
   assert.throws(() => createPhoneBrainAdapter({}), /requires authFetch/);
+});
+
+test("emits brain turn and audio retrieval stages with the turn correlation id", async () => {
+  const originalCreateObjectURL = URL.createObjectURL;
+  URL.createObjectURL = () => "blob:test-audio";
+  const events = [];
+  const adapter = createPhoneBrainAdapter({
+    authFetch: async (url) => {
+      if (url === "/voice-turn") {
+        return response({ audioUrl: "/voice-audio/clip" });
+      }
+      return response({}, true);
+    },
+    getPersonalityId: () => "persona-1",
+    onUserTurn: () => {},
+    emitStage: (event) => events.push(event),
+  });
+
+  const result = await adapter({ transcript: "Speak", messages: [], turnId: "turn-abc-123" });
+
+  URL.createObjectURL = originalCreateObjectURL;
+  assert.equal(result.audioUrl, "blob:test-audio");
+  assert.deepEqual(
+    events.map((event) => ({ stage: event.stage, outcome: event.outcome, turnId: event.turnId })),
+    [
+      { stage: "brain_turn.start", outcome: "success", turnId: "turn-abc-123" },
+      { stage: "audio_retrieval", outcome: "success", turnId: "turn-abc-123" },
+      { stage: "brain_turn.end", outcome: "success", turnId: "turn-abc-123" },
+    ],
+  );
+  for (const event of events) {
+    assert.equal(event.event, "voice.stage");
+    assert.equal(typeof event.durationMs, "number");
+    assert.equal(typeof event.turnId, "string");
+  }
+});
+
+test("emits a failure brain turn stage when the brain endpoint fails", async () => {
+  const events = [];
+  const adapter = createPhoneBrainAdapter({
+    authFetch: async () => response({ error: "Brain unavailable" }, false),
+    getPersonalityId: () => "persona-1",
+    onUserTurn: () => {},
+    emitStage: (event) => events.push(event),
+  });
+
+  await assert.rejects(adapter({ transcript: "Hello", turnId: "turn-fail-1" }), /Brain unavailable/);
+
+  const endEvent = events.at(-1);
+  assert.equal(endEvent.stage, "brain_turn.end");
+  assert.equal(endEvent.outcome, "failure");
+  assert.equal(endEvent.turnId, "turn-fail-1");
+});
+
+function streamEvent(sequence, event, payload, extra = {}) {
+  return {
+    turnId: "turn-stream",
+    segmentId: Number.isInteger(payload?.index) ? `turn-stream:s${payload.index}` : null,
+    sequence,
+    event,
+    timestamp: 1,
+    payload,
+    ...extra,
+  };
+}
+
+test("plays the first audio segment before the rest of the stream arrives", async () => {
+  const originalCreateObjectURL = URL.createObjectURL;
+  URL.createObjectURL = (blob) => `blob:${blob.size}`;
+  const segments = [];
+  let releaseRest;
+  let speaking = 0;
+  const encoder = new TextEncoder();
+  const responseBody = new ReadableStream({
+    async start(controller) {
+      const send = (event) => controller.enqueue(encoder.encode(`${JSON.stringify(event)}\n`));
+      send(streamEvent(1, "turn_started", { queueCapacity: 2 }));
+      send(streamEvent(2, "text_segment", { index: 0, text: "Hello." }));
+      send(streamEvent(3, "audio_segment", {
+        index: 0,
+        contentType: "audio/wav",
+        encoding: "base64",
+        audioBase64: btoa("one"),
+        byteLength: 3,
+        independentlyPlayable: true,
+        headerIncluded: true,
+      }));
+      send(streamEvent(4, "segment_complete", { index: 0 }));
+      await new Promise((resolve) => {
+        releaseRest = resolve;
+      });
+      send(streamEvent(5, "text_segment", { index: 1, text: "There." }));
+      send(streamEvent(6, "audio_segment", {
+        index: 1,
+        contentType: "audio/wav",
+        encoding: "base64",
+        audioBase64: btoa("two"),
+        byteLength: 3,
+        independentlyPlayable: true,
+        headerIncluded: true,
+      }));
+      send(streamEvent(7, "segment_complete", { index: 1 }));
+      send(streamEvent(8, "turn_complete", {
+        text: "Hello. There.",
+        segmentCount: 2,
+        moodLabel: "calm",
+      }));
+      controller.close();
+    },
+  });
+  const adapter = createPhoneBrainAdapter({
+    authFetch: async () => ({
+      ok: true,
+      headers: { get: () => "application/x-ndjson; charset=utf-8" },
+      body: responseBody,
+    }),
+    onAudioSegment: (segment) => {
+      segments.push(segment);
+      return true;
+    },
+  });
+
+  const pending = adapter({
+    transcript: "Hi",
+    turnId: "turn-stream",
+    beginSpeaking: () => {
+      speaking += 1;
+      return true;
+    },
+  });
+  await new Promise((resolve, reject) => {
+    const started = Date.now();
+    const check = () => {
+      if (segments.length > 0) {
+        resolve();
+        return;
+      }
+      if (Date.now() - started > 1000) {
+        reject(new Error("first segment did not arrive"));
+        return;
+      }
+      setTimeout(check, 5);
+    };
+    check();
+  });
+  assert.equal(segments.length, 1);
+  assert.equal(segments[0].index, 0);
+  assert.equal(speaking, 1);
+  releaseRest();
+  const result = await pending;
+  URL.createObjectURL = originalCreateObjectURL;
+  assert.equal(result.streamed, true);
+  assert.equal(result.text, "Hello. There.");
+  assert.equal(result.audioUrl, undefined);
+  assert.equal(segments.length, 2);
+  assert.equal(speaking, 1);
+});
+
+test("aborts an in-flight stream without returning a completed reply", async () => {
+  let releaseRest;
+  const encoder = new TextEncoder();
+  const responseBody = new ReadableStream({
+    async start(controller) {
+      controller.enqueue(encoder.encode(`${JSON.stringify(streamEvent(1, "turn_started", { queueCapacity: 2 }))}\n`));
+      await new Promise((resolve) => {
+        releaseRest = resolve;
+      });
+      controller.close();
+    },
+  });
+  const adapter = createPhoneBrainAdapter({
+    authFetch: async () => ({
+      ok: true,
+      headers: { get: () => "application/x-ndjson" },
+      body: responseBody,
+    }),
+  });
+  const pending = adapter({ transcript: "Hi", turnId: "turn-stream" });
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  adapter.abort();
+  releaseRest();
+  await assert.rejects(pending, /aborted/i);
 });

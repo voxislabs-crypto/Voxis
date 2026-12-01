@@ -472,4 +472,59 @@ describe("internalChatHandler", () => {
       expect.any(Object),
     );
   });
+
+  it("reports the LLM stage duration and outcome through the optional llmTiming callback", async () => {
+    mockGenerateChatCompletionWithMeta.mockResolvedValue({
+      reply: "The other two seats missed the constraint.",
+      model: "llama3.1",
+      usage: { total_tokens: 42 },
+    });
+    const llmTiming = vi.fn();
+    const res = mockRes();
+    await internalChatHandler({
+      body: {
+        personalityId: 7,
+        messages: [{ role: "user", content: "Hello" }],
+      },
+      llmTiming,
+    }, res, vi.fn());
+
+    expect(res.statusCode).toBe(200);
+    expect(llmTiming).toHaveBeenCalledTimes(1);
+    expect(llmTiming.mock.calls[0][0]).toEqual(
+      expect.objectContaining({
+        event: "voice.stage",
+        stage: "llm",
+        outcome: "success",
+        turnId: null,
+      }),
+    );
+    expect(typeof llmTiming.mock.calls[0][0].durationMs).toBe("number");
+  });
+
+  it("reports an LLM failure through the optional llmTiming callback and propagates it", async () => {
+    mockGenerateChatCompletionWithMeta.mockRejectedValue(new Error("LLM request failed"));
+    const llmTiming = vi.fn();
+    const res = mockRes();
+    const next = vi.fn();
+
+    await internalChatHandler({
+      body: {
+        personalityId: 7,
+        messages: [{ role: "user", content: "Hello" }],
+      },
+      llmTiming,
+    }, res, next);
+
+    expect(llmTiming).toHaveBeenCalledTimes(1);
+    expect(llmTiming.mock.calls[0][0]).toEqual(
+      expect.objectContaining({
+        event: "voice.stage",
+        stage: "llm",
+        outcome: "failure",
+        turnId: null,
+      }),
+    );
+    expect(next).toHaveBeenCalledTimes(1);
+  });
 });

@@ -104,15 +104,18 @@ function runCommand(command, args, options = {}) {
 
 function getProsodyYtDlpArgs(url, outputPattern) {
   const args = [
+    "--no-update",
     "--no-playlist",
     "--extract-audio",
     "--audio-format",
     "wav",
     "--audio-quality",
     "0",
+    "--user-agent",
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
   ];
 
-  const jsRuntimes = String(process.env.PROSODY_YTDLP_JS_RUNTIMES || "node,deno").trim();
+  const jsRuntimes = String(process.env.PROSODY_YTDLP_JS_RUNTIMES || "node").trim();
   if (jsRuntimes) {
     args.push("--js-runtimes", jsRuntimes);
   }
@@ -139,15 +142,15 @@ function getProsodyYtDlpArgs(url, outputPattern) {
 function mapProsodyExtractionError(error) {
   const raw = `${String(error?.message || "")}\n${String(error?.stderr || "")}`;
 
-  if (/sign in to confirm you(?:'|’)re not a bot/i.test(raw)) {
+  if (/sign in to confirm you(?:'|’)re not a bot/i.test(raw) || /HTTP Error 403/i.test(raw) || /unable to download video data/i.test(raw)) {
     const mapped = new Error(
-      "Prosody extraction failed: YouTube blocked automated download for this video. Try another source URL, or configure yt-dlp cookies with PROSODY_YTDLP_COOKIES_FROM_BROWSER / PROSODY_YTDLP_COOKIES_FILE.",
+      "Prosody extraction failed: YouTube blocked the download (403 or bot check). Update yt-dlp (pip install -U yt-dlp), try another URL, or set PROSODY_YTDLP_COOKIES_FROM_BROWSER / PROSODY_YTDLP_COOKIES_FILE.",
     );
     mapped.statusCode = 422;
     return mapped;
   }
 
-  if (/no supported javascript runtime could be found/i.test(raw)) {
+  if (/no supported javascript runtime could be found/i.test(raw) || /Ignoring unsupported JavaScript runtime/i.test(raw)) {
     const mapped = new Error(
       "Prosody extraction failed: yt-dlp could not find a JavaScript runtime. Install Node.js or Deno, then retry. Optionally set PROSODY_YTDLP_JS_RUNTIMES.",
     );

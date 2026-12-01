@@ -26,7 +26,7 @@ function defaultChannel() {
   return {
     enabled: false,
     level: 0,
-    decayPerTurn: 0.02,
+    decayPerTurn: 0.008,
     triggerGain: 0.12,
     triggerKeywords: [],
   };
@@ -47,7 +47,7 @@ function normalizeChannel(input, defaults = {}) {
   return {
     enabled: typeof source.enabled === "boolean" ? source.enabled : Boolean(defaults.enabled),
     level: clamp01(source.level, clamp01(defaults.level ?? 0, 0)),
-    decayPerTurn: clamp01(source.decayPerTurn, clamp01(defaults.decayPerTurn ?? 0.02, 0.02)),
+    decayPerTurn: clamp01(source.decayPerTurn, clamp01(defaults.decayPerTurn ?? 0.008, 0.008)),
     triggerGain: clamp01(source.triggerGain, clamp01(defaults.triggerGain ?? 0.12, 0.12)),
     triggerKeywords: normalizeKeywords(source.triggerKeywords, defaults.triggerKeywords || []),
     triggerProfile: normalizeTriggerProfile(source.triggerProfile, defaults.triggerProfile || {}),
@@ -64,12 +64,12 @@ export function normalizeStateFlaws(input) {
       ...defaultChannel(),
       enabled: false,
       level: 0,
-      decayPerTurn: 0.02,
+      decayPerTurn: 0.008,
       triggerGain: 0.12,
-      triggerKeywords: ["drink", "drunk", "alcohol", "whiskey", "vodka", "beer", "wine", "buzzed", "bar"],
+      triggerKeywords: ["drink", "drunk", "alcohol", "whiskey", "vodka", "beer", "wine", "buzzed", "bar", "flask", "liquor"],
       triggerProfile: {
         keywordWeight: 1,
-        longConversationWeight: 0.2,
+        longConversationWeight: 0.35,
         messageLengthWeight: 0.35,
         punctuationWeight: 0.25,
       },

@@ -26,6 +26,15 @@ function createTestWav(sampleCount = 8, sampleRate = 16000) {
   return Buffer.concat([header, pcm]);
 }
 
+describe("normalizeEspeakPauses", () => {
+  it("turns an ellipsis into a comma so Piper does not glue the words", async () => {
+    const { normalizeEspeakPauses } = await import("../services/ttsService.js");
+    expect(normalizeEspeakPauses("I\u2019m going to be fine... Kai.")).toBe("I'm going to be fine, Kai.");
+    expect(normalizeEspeakPauses("further... you're not just losing a friend.")).toBe("further, you're not just losing a friend.");
+    expect(normalizeEspeakPauses("Now... are you going to let me fix the protocol... or keep hovering?")).toBe("Now, are you going to let me fix the protocol, or keep hovering?");
+  });
+});
+
 describe("selectPiperSpeakerId", () => {
   it("drops speaker ids for a single-speaker voice", async () => {
     const { selectPiperSpeakerId } = await import("../services/ttsService.js");
@@ -846,6 +855,7 @@ describe("resolveSpeechEngine cloned voice", () => {
       TTS_ENGINE: process.env.TTS_ENGINE,
       TTS_DEBUG_PROVIDER_LOCK: process.env.TTS_DEBUG_PROVIDER_LOCK,
       TTS_DISABLE_KOKORO: process.env.TTS_DISABLE_KOKORO,
+      SOPRO_CHAT: process.env.SOPRO_CHAT,
     };
     process.env.TTS_ENGINE = "auto";
     process.env.TTS_DEBUG_PROVIDER_LOCK = "false";
@@ -864,6 +874,53 @@ describe("resolveSpeechEngine cloned voice", () => {
       expect(resolveSpeechEngine({ engine: "kokoro" }, { id })).toBe("openvoice");
       expect(resolveSpeechEngine({ engine: "cartesia" }, { id })).toBe("cartesia");
       expect(resolveSpeechEngine({ engine: "auto" }, { id: 990124 })).not.toBe("openvoice");
+      process.env.SOPRO_CHAT = "true";
+      expect(resolveSpeechEngine({ engine: "auto" }, { id })).toBe("openvoice");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+      restoreEnv(previous);
+    }
+  });
+});
+
+describe("resolveSpeechEngine sopro chat", () => {
+  function restoreEnv(previous) {
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+
+  it("selects sopro only for a chat reply that already has a reference clip", async () => {
+    const previous = {
+      TTS_ENGINE: process.env.TTS_ENGINE,
+      TTS_DEBUG_PROVIDER_LOCK: process.env.TTS_DEBUG_PROVIDER_LOCK,
+      TTS_DISABLE_KOKORO: process.env.TTS_DISABLE_KOKORO,
+      SOPRO_CHAT: process.env.SOPRO_CHAT,
+    };
+    process.env.TTS_ENGINE = "auto";
+    process.env.TTS_DEBUG_PROVIDER_LOCK = "false";
+    process.env.TTS_DISABLE_KOKORO = "true";
+    delete process.env.SOPRO_CHAT;
+
+    const { getVoiceCloneDir } = await import("../services/voiceCloneService.js");
+    const { resolveSpeechEngine } = await import("../services/ttsService.js");
+    const id = 990125;
+    const dir = getVoiceCloneDir(id);
+    await mkdir(dir, { recursive: true });
+    await writeFile(path.join(dir, "openvoice-reference.wav"), createTestWav());
+    const piperProfile = { engine: "piper", piperModelPath: "piper-test.onnx" };
+
+    try {
+      expect(resolveSpeechEngine(piperProfile, { id }, { surface: "chat" })).toBe("piper");
+      process.env.SOPRO_CHAT = "true";
+      expect(resolveSpeechEngine(piperProfile, { id }, { surface: "chat" })).toBe("sopro");
+      expect(resolveSpeechEngine({ engine: "sopro", piperModelPath: "piper-test.onnx" }, { id }, { surface: "chat" })).toBe("sopro");
+      expect(resolveSpeechEngine(piperProfile, { id })).toBe("piper");
+      expect(resolveSpeechEngine({ engine: "sopro", piperModelPath: "piper-test.onnx" }, { id })).toBe("piper");
+      await rm(dir, { recursive: true, force: true });
+      expect(resolveSpeechEngine(piperProfile, { id }, { surface: "chat" })).toBe("piper");
+      expect(resolveSpeechEngine({ engine: "sopro", piperModelPath: "piper-test.onnx" }, { id }, { surface: "chat" })).toBe("piper");
     } finally {
       await rm(dir, { recursive: true, force: true });
       restoreEnv(previous);

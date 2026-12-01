@@ -1110,8 +1110,8 @@ function normalizeVoiceEngineForDebug(engine) {
     return normalized || "auto";
   }
   const locked = TTS_DISABLE_KOKORO
-    ? ["auto", "cartesia", "openvoice"]
-    : ["auto", "kokoro", "cartesia", "openvoice"];
+    ? ["auto", "cartesia", "openvoice", "sopro"]
+    : ["auto", "kokoro", "cartesia", "openvoice", "sopro"];
   return locked.includes(normalized) ? normalized : "auto";
 }
 
@@ -1182,6 +1182,8 @@ export default function VoiceLab({
     style: 0.5,
     cartesiaVoiceId: "",
     cartesiaModel: "sonic-3",
+    fishReferenceId: "",
+    fishModel: "",
     sfxVolume: 0.85,
     realismEnabled: false,
     realismPreset: "conversational",
@@ -1439,18 +1441,20 @@ export default function VoiceLab({
     return /(401|unauthorized|invalid api key|auth)/i.test(message) ? message : "";
   }, [activeProviderOptions?.error]);
 
-  const supportsCloudModelCatalog = !selectedProviderId;
+  const supportsCloudModelCatalog = !selectedProviderId && voiceProfile.engine !== "fish";
   const selectedCloudModelOption = cloudModels.some((model) => model.id === voiceProfile.providerModel)
     ? voiceProfile.providerModel
     : CUSTOM_OPTION;
   const selectedCloudVoiceOption = CLOUD_VOICE_PRESETS.some((voice) => voice.id === (voiceProfile.providerVoice || voiceProfile.preferredVoice || ""))
     ? (voiceProfile.providerVoice || voiceProfile.preferredVoice || "")
     : CUSTOM_OPTION;
-  const modelFieldLabel = selectedProviderId
-    ? "TTS Model"
-    : voiceProfile.engine === "kokoro" || voiceProfile.engine === "piper"
-      ? "Cloud Fallback Model"
-      : "TTS Model";
+  const modelFieldLabel = voiceProfile.engine === "fish"
+    ? "Fish Model"
+    : selectedProviderId
+      ? "TTS Model"
+      : voiceProfile.engine === "kokoro" || voiceProfile.engine === "piper"
+        ? "Cloud Fallback Model"
+        : "TTS Model";
   const voiceFieldLabel = voiceProfile.engine === "piper"
     ? "Piper Voice"
     : voiceProfile.engine === "kokoro"
@@ -1459,9 +1463,11 @@ export default function VoiceLab({
         ? "ElevenLabs Voice"
         : voiceProfile.engine === "cartesia"
           ? "Cartesia Voice"
-          : voiceProfile.engine === "cloud"
-            ? "Cloud Voice"
-            : "Cloud/Fallback Voice";
+          : voiceProfile.engine === "fish"
+            ? "Fish Voice ID"
+            : voiceProfile.engine === "cloud"
+              ? "Cloud Voice"
+              : "Cloud/Fallback Voice";
   const hasProsodyFile = Boolean(prosodyFile && typeof prosodyFile.name === "string" && prosodyFile.name.trim());
 
   const recommendedVoiceMapId = useMemo(() => {
@@ -1561,6 +1567,8 @@ export default function VoiceLab({
       style: Number(personality.voiceProfile?.style ?? 0.5),
       cartesiaVoiceId: personality.voiceProfile?.cartesiaVoiceId || "",
       cartesiaModel: personality.voiceProfile?.cartesiaModel || "sonic-3",
+      fishReferenceId: String(personality.voiceProfile?.fishReferenceId || "").trim(),
+      fishModel: String(personality.voiceProfile?.fishModel || "").trim(),
       sfxVolume: Number(personality.voiceProfile?.sfxVolume ?? 0.85),
       realismEnabled: Boolean(personality.voiceProfile?.realismEnabled),
       realismPreset: String(personality.voiceProfile?.realismPreset || "conversational"),
@@ -2006,6 +2014,22 @@ export default function VoiceLab({
     setVoiceProfile((cur) => ({ ...cur, [name]: value }));
   }
 
+  function attachFishReferenceId(rawValue) {
+    const nextId = String(rawValue ?? "").trim();
+    const savedId = String(personality?.voiceProfile?.fishReferenceId || "").trim();
+    if (nextId === savedId || !personality) {
+      return;
+    }
+    const stored = personality.voiceProfile && typeof personality.voiceProfile === "object"
+      ? personality.voiceProfile
+      : {};
+    void onSaveVoiceProfile({
+      ...stored,
+      fishReferenceId: nextId,
+      fishModel: String(stored.fishModel || "").trim(),
+    });
+  }
+
   function handlePiperVoiceChange(nextPath) {
     const nextVoice = piperVoices.find((v) => v.path === nextPath);
     if (!nextVoice) { updateVoiceField("piperModelPath", nextPath); return; }
@@ -2214,6 +2238,8 @@ export default function VoiceLab({
         style: Number(voiceProfile.style),
         cartesiaVoiceId: voiceProfile.cartesiaVoiceId,
         cartesiaModel: voiceProfile.cartesiaModel,
+        fishReferenceId: String(voiceProfile.fishReferenceId || "").trim(),
+        fishModel: String(voiceProfile.fishModel || "").trim(),
         sfxVolume: Number(voiceProfile.sfxVolume ?? 0.85),
         realismEnabled: Boolean(voiceProfile.realismEnabled),
         realismPreset: String(voiceProfile.realismPreset || "conversational"),
@@ -2628,6 +2654,7 @@ export default function VoiceLab({
                       <option value="auto">auto (cartesia -&gt; kokoro)</option>
                       <option value="kokoro">kokoro (free local)</option>
                       <option value="openvoice">openvoice (voice clone)</option>
+                      <option value="sopro">sopro (chat clone)</option>
                       <option value="kokoro-rvc">kokoro + rvc (voice pack)</option>
                       <option value="cartesia">cartesia (saved key)</option>
                     </>
@@ -2638,15 +2665,27 @@ export default function VoiceLab({
                       <option value="piper">piper</option>
                       <option value="kokoro">kokoro (free local)</option>
                       <option value="openvoice">openvoice (voice clone)</option>
+                      <option value="sopro">sopro (chat clone)</option>
                       <option value="kokoro-rvc">kokoro + rvc (voice pack)</option>
                       <option value="elevenlabs">elevenlabs (saved key)</option>
                       <option value="cartesia">cartesia (saved key)</option>
+                      <option value="fish">fish (saved key)</option>
                     </>
                   )}
                 </select>
+                {voiceProfile.engine === "sopro" ? (
+                  <small className="vlab-small">
+                    Sopro runs on chat replies and uses the stored clone clip. This lab preview does not start Sopro.
+                  </small>
+                ) : null}
                 {voiceProfile.engine === "cartesia" ? (
                   <small className="vlab-small">
                     Note: Cartesia on this path does not expose native numeric pitch control. Pitch slider is kept for cross-engine consistency.
+                  </small>
+                ) : null}
+                {voiceProfile.engine === "fish" ? (
+                  <small className="vlab-small">
+                    The key and voice come from Settings. A voice ID here overrides that voice for this character. The model stays s2.1-pro-free.
                   </small>
                 ) : null}
               </div>
@@ -2665,7 +2704,7 @@ export default function VoiceLab({
                       </p>
                       <ul style={{ margin: "8px 0 0 0", paddingLeft: 18, fontSize: "0.78rem", lineHeight: 1.65, color: "#87a8b9" }}>
                         <li><strong style={{ color: "#fcd34d" }}>Kokoro (recommended):</strong> Switch the engine to <em>kokoro</em> above — free, runs locally, no key needed.</li>
-                        <li><strong style={{ color: "#fcd34d" }}>ElevenLabs / Cartesia:</strong> Switch to one of those engines and paste your API key below.</li>
+                        <li><strong style={{ color: "#fcd34d" }}>ElevenLabs / Cartesia / Fish Audio:</strong> Switch to one of those engines and paste the API key in Settings.</li>
                         <li><strong style={{ color: "#fcd34d" }}>OpenAI TTS key:</strong> Add <code style={{ background: "rgba(255,255,255,0.07)", padding: "1px 4px", borderRadius: 4 }}>TTS_API_KEY=sk-…</code> to <em>backend/.env</em> (requires server restart).</li>
                       </ul>
                     </div>
@@ -2674,15 +2713,15 @@ export default function VoiceLab({
               ) : null}
 
               {/* ── Info: dedicated TTS providers are independent of LLM ── */}
-              {(voiceProfile.engine === "elevenlabs" || voiceProfile.engine === "cartesia") ? (
+              {(voiceProfile.engine === "elevenlabs" || voiceProfile.engine === "cartesia" || voiceProfile.engine === "fish") ? (
                 <div className="vlab-callout ok">
                   <div className="vlab-callout-head">
                     <div>
                       <p className="vlab-callout-title">✓ Fully independent of your LLM provider</p>
                       <p className="vlab-callout-copy">
-                        <strong>{voiceProfile.engine === "elevenlabs" ? "ElevenLabs" : "Cartesia"}</strong> uses its own API key and speaks directly to the provider&apos;s audio endpoint.
+                        <strong>{voiceProfile.engine === "elevenlabs" ? "ElevenLabs" : voiceProfile.engine === "fish" ? "Fish Audio" : "Cartesia"}</strong> uses its own API key and speaks directly to the provider&apos;s audio endpoint.
                         Your LLM provider ({llmProvider || "current LLM"}) is never contacted for voice — the two services operate in separate lanes.
-                        Manage your {voiceProfile.engine === "elevenlabs" ? "ElevenLabs" : "Cartesia"} key in <em>Settings</em>, not inside Voice Lab.
+                        Manage your {voiceProfile.engine === "elevenlabs" ? "ElevenLabs" : voiceProfile.engine === "fish" ? "Fish Audio" : "Cartesia"} key in <em>Settings</em>, not inside Voice Lab.
                       </p>
                     </div>
                   </div>
@@ -3035,6 +3074,27 @@ export default function VoiceLab({
                       The ▶ sample button plays Cartesia's provider demo clip for that voice id only. Use GENERATE SAMPLE below to test your saved rate/prosody path.
                     </small>
                   </>
+                ) : voiceProfile.engine === "fish" ? (
+                  <>
+                    <input
+                      id="vlab-voice"
+                      name="vlabFishReferenceId"
+                      className="vlab-input"
+                      value={voiceProfile.fishReferenceId || ""}
+                      onChange={(e) => updateVoiceField("fishReferenceId", e.target.value)}
+                      onBlur={(e) => attachFishReferenceId(e.currentTarget.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") {
+                          e.preventDefault();
+                          e.currentTarget.blur();
+                        }
+                      }}
+                      placeholder="109e27449de94aa5bcc1e44857d0563b"
+                    />
+                    <small className="vlab-small">
+                      Saved on this character and restored when you select them. Leave this blank to use the voice saved in Settings.
+                    </small>
+                  </>
                 ) : (
                   <>
                     <select
@@ -3223,6 +3283,10 @@ export default function VoiceLab({
                         : "Auto-loaded from Runtime LLM provider model list.")}
                     </small>
                   </>
+                ) : voiceProfile.engine === "fish" ? (
+                  <small className="vlab-small">
+                    Fish stays on s2.1-pro-free. A paid model is sent only when FISH_ALLOW_PAID_MODEL is set on the server.
+                  </small>
                 ) : (
                   <input
                     id="vlab-model"
@@ -3363,6 +3427,11 @@ export default function VoiceLab({
                 {voiceProfile.engine === "cartesia" ? (
                   <small className="vlab-small">
                     Cartesia currently does not expose native numeric pitch control in this path. Use voice selection, model, prosody shaping, and rate changes for audible tuning.
+                  </small>
+                ) : null}
+                {voiceProfile.engine === "fish" ? (
+                  <small className="vlab-small">
+                    Fish uses the rate slider as speaking speed. Pitch is kept for other engines and is not sent.
                   </small>
                 ) : null}
               </div>

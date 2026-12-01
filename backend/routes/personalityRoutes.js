@@ -23,6 +23,7 @@ import { researchProfileHandler } from "../controllers/researchController.js";
 import { chatHistoryHandler, personaOpenerHandler } from "../controllers/chatController.js";
 import {
   generateSpeechHandler,
+  generateGuideSpeechHandler,
   listPiperVoicesHandler,
   listKokoroVoicesHandler,
   listProviderStatusHandler,
@@ -90,6 +91,7 @@ router.get("/personality/:id/preferences", requireAuth, listPersonaPreferencesHa
 router.post("/personality/:id/preferences", requireAuth, createPersonaPreferenceHandler);
 router.put("/personality-preference/:prefId", requireAuth, updatePersonaPreferenceHandler);
 router.delete("/personality-preference/:prefId", requireAuth, deletePersonaPreferenceHandler);
+router.post("/tts/guide", requireAuth, generateGuideSpeechHandler);
 router.get("/tts/piper-voices", requireAuth, listPiperVoicesHandler);
 router.get("/tts/kokoro-voices", requireAuth, listKokoroVoicesHandler);
 router.get("/tts/providers", requireAuth, listProviderStatusHandler);

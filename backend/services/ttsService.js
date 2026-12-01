@@ -19,10 +19,20 @@ import { splitIntoChunks } from "./chunkSpeech.js";
 import { getKokoroHfToken, getKokoroLocalPath, getTtsCredential, getVoiceDefaults } from "../models/settingsModel.js";
 import { cleanLyricsForTts } from "./singingEngine.js";
 import { synthesizeOpenVoice } from "./openVoiceAdapter.js";
+import { soproChatEnabled, synthesizeSoproOrPiper } from "./soproAdapter.js";
+import {
+  FISH_DEFAULT_REFERENCE_ID,
+  FISH_FREE_MODEL,
+  resolveFishLatency,
+  resolveFishModel,
+  synthesizeFishSpeech,
+} from "./fishAudioAdapter.js";
 import { synthesizePiperLine } from "./piperWorker.js";
+import { claimElevenLabsFlight } from "./elevenLabsDedupe.js";
 import { convertWithRvc, getRvcServiceUrl, isRvcInstalled } from "./rvcAdapter.js";
 import { getVoiceCloneDir } from "./voiceCloneService.js";
 import { getPersonalityCloneMeta } from "../models/voiceCloneModel.js";
+import { emitVoiceStage, voiceMonotonicNow } from "../../frontend/src/voice/live-call/voiceTelemetry.js";
 
 const require = createRequire(import.meta.url);
 
@@ -99,6 +109,20 @@ export const TTS_ENGINE_CAPABILITIES = Object.freeze({
     emphasis: true,
     identityFallback: true,
   }),
+  sopro: Object.freeze({
+    label: "Sopro",
+    nativeControls: [],
+    textShaping: false,
+    emphasis: false,
+    identityFallback: true,
+  }),
+  fish: Object.freeze({
+    label: "Fish Audio",
+    nativeControls: ["speed"],
+    textShaping: false,
+    emphasis: false,
+    identityFallback: false,
+  }),
 });
 
 function getAllowedTtsEngines() {
@@ -110,8 +134,8 @@ function getAllowedTtsEngines() {
   }
 
   return isTtsDisableKokoroEnabled()
-    ? ["cartesia", "elevenlabs", "cloud", "piper", "openvoice", "kokoro-rvc"]
-    : ["kokoro", "cartesia", "elevenlabs", "cloud", "piper", "openvoice", "kokoro-rvc"];
+    ? ["cartesia", "elevenlabs", "cloud", "piper", "openvoice", "kokoro-rvc", "fish"]
+    : ["kokoro", "cartesia", "elevenlabs", "cloud", "piper", "openvoice", "kokoro-rvc", "fish"];
 }
 
 function isTtsDebugProviderLockEnabled() {
@@ -126,9 +150,10 @@ function isAllowedTtsEngine(engine) {
   return getAllowedTtsEngines().includes(String(engine || "").trim().toLowerCase());
 }
 
-function buildTtsResponseCacheKey({ personality, text, voiceProfile, speechHint, directedText, adjustedVoiceProfile }) {
+function buildTtsResponseCacheKey({ personality, text, voiceProfile, speechHint, directedText, adjustedVoiceProfile, surface = "" }) {
   return JSON.stringify({
     personalityId: Number(personality?.id || 0),
+    soproChat: surface === "chat" && (getRequestedEngine(voiceProfile) === "sopro" || soproChatEnabled()) ? 1 : 0,
     moodState: personality?.moodState ?? null,
     expressionStyle: personality?.expressionStyle ?? null,
     vocalMannerisms: personality?.vocalMannerisms ?? null,
@@ -161,6 +186,12 @@ function setCachedTtsResponse(cacheKey, value) {
 async function fetchWithTimeout(url, options = {}, timeoutMs = DEFAULT_FETCH_TIMEOUT_MS) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const outer = options.signal;
+  const onOuterAbort = () => controller.abort();
+  if (outer) {
+    if (outer.aborted) controller.abort();
+    else outer.addEventListener("abort", onOuterAbort, { once: true });
+  }
 
   try {
     return await fetch(url, {
@@ -168,12 +199,19 @@ async function fetchWithTimeout(url, options = {}, timeoutMs = DEFAULT_FETCH_TIM
       signal: controller.signal,
     });
   } catch (error) {
+    if (outer?.aborted) {
+      const cancelled = new Error("Request cancelled.");
+      cancelled.name = "AbortError";
+      cancelled.statusCode = 499;
+      throw cancelled;
+    }
     if (error?.name === "AbortError") {
       throw new Error(`Request timed out after ${timeoutMs}ms`);
     }
     throw error;
   } finally {
     clearTimeout(timer);
+    if (outer) outer.removeEventListener("abort", onOuterAbort);
   }
 }
 
@@ -185,7 +223,7 @@ async function fetchWithTimeoutRetry(url, options = {}, { timeoutMs = DEFAULT_FE
       return await fetchWithTimeout(url, options, timeoutMs);
     } catch (error) {
       lastError = error;
-      if (attempt >= retries) {
+      if (error?.name === "AbortError" || attempt >= retries) {
         break;
       }
     }
@@ -927,8 +965,30 @@ export function personaHasOpenVoiceReference(personality) {
   return existsSync(path.join(getVoiceCloneDir(id), "openvoice-reference.wav"));
 }
 
-export function resolveSpeechEngine(voiceProfile, personality) {
+export function chatUsesSopro(voiceProfile, personality, surface) {
+  return String(surface || "") === "chat"
+    && personaHasOpenVoiceReference(personality)
+    && (getRequestedEngine(voiceProfile) === "sopro" || soproChatEnabled());
+}
+
+let notedSoproChatOnly = false;
+
+export function resolveSpeechEngine(voiceProfile, personality, options = {}) {
   const requested = getRequestedEngine(voiceProfile);
+  const surface = String(options?.surface || "");
+  if (chatUsesSopro(voiceProfile, personality, surface)) {
+    return "sopro";
+  }
+  // Sopro is chat-only. A saved sopro engine on any other path speaks with Piper.
+  if (requested === "sopro") {
+    if (!notedSoproChatOnly) {
+      notedSoproChatOnly = true;
+      console.warn("[TTS] Sopro is chat-only. This request uses Piper.");
+    }
+    if (isPiperConfigured(voiceProfile)) {
+      return "piper";
+    }
+  }
 
   if (requested === "kokoro" && isAllowedTtsEngine("kokoro")) return "kokoro";
   if (requested === "openvoice" && isAllowedTtsEngine("openvoice")) return "openvoice";
@@ -936,6 +996,7 @@ export function resolveSpeechEngine(voiceProfile, personality) {
   if (requested === "elevenlabs" && isAllowedTtsEngine("elevenlabs")) return "elevenlabs";
   if (requested === "cartesia" && isAllowedTtsEngine("cartesia")) return "cartesia";
   if (requested === "piper" && isAllowedTtsEngine("piper")) return "piper";
+  if (requested === "fish" && isAllowedTtsEngine("fish")) return "fish";
   if ((requested === "cloud" || requested === "openai") && isAllowedTtsEngine("cloud")) return "cloud";
 
   // Auto, and a Kokoro pick while Kokoro is disabled, used to land on Cartesia's
@@ -1014,7 +1075,11 @@ export function getAutoEngineOrder(voiceProfile) {
 }
 
 export function isTtsConfigured(voiceProfile = null) {
-  return getAutoEngineOrder(voiceProfile).length > 0;
+  if (getAutoEngineOrder(voiceProfile).length > 0) {
+    return true;
+  }
+  const requested = getRequestedEngine(voiceProfile);
+  return requested === "fish" && isAllowedTtsEngine("fish") && isFishConfigured();
 }
 
 function stripInlineMetadataTokens(text) {
@@ -1180,6 +1245,19 @@ export function prepareSpeechSynthesis({ personality, text, voiceProfile, speech
   };
 }
 
+// eSpeak drops "..." and joins the words on either side: "fine... Kai" becomes
+// "fineKai", and "further... you're" becomes "furtheryour". A comma keeps the pause.
+export function normalizeEspeakPauses(text) {
+  return String(text || "")
+    .replace(/[\u2018\u2019\u2032]/g, "'")
+    .replace(/[\u201C\u201D]/g, "\"")
+    .replace(/\.{3,}/g, ",")
+    .replace(/\s+,/g, ",")
+    .replace(/,{2,}/g, ",")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+}
+
 function prepareEngineInput({ engine, text, voiceProfile, prosodyEnvelope }) {
   const capabilities = getEngineCapabilities(engine) || {};
   const profile = { ...voiceProfile };
@@ -1225,6 +1303,11 @@ function prepareEngineInput({ engine, text, voiceProfile, prosodyEnvelope }) {
     profile.lengthScale = Number(provider.lengthScale ?? profile.lengthScale ?? 1);
     profile.noiseScale = Number(provider.noiseScale ?? profile.noiseScale ?? 0.5);
     profile.noiseW = Number(provider.noiseW ?? profile.noiseW ?? 0.6);
+    synthesisText = normalizeEspeakPauses(synthesisText);
+  }
+
+  if (engine === "fish") {
+    profile.rate = Number(prosodyEnvelope?.targetRate ?? profile.rate ?? 1);
   }
 
   return {
@@ -1620,42 +1703,129 @@ async function generateSinglePiperSpeechAudio({ text, voiceProfile, config }) {
   }
 }
 
-async function generatePiperSpeechAudio({ text, voiceProfile }) {
+async function generatePiperSpeechAudio({ text, voiceProfile, turnId = null }) {
   const config = getPiperConfig();
-  const chunkPlan = planPiperChunkSynthesis(text, voiceProfile);
+  const sourceText = String(text || "");
+  const sourceCharCount = sourceText.trim().length;
+  const piperStartedAt = voiceMonotonicNow();
+  const chunkPlan = planPiperChunkSynthesis(sourceText, voiceProfile);
+  const chunkCount = Array.isArray(chunkPlan) ? chunkPlan.length : 0;
+
+  const emitPiperStage = (stage, durationMs, outcome, extra = {}) => {
+    try {
+      emitVoiceStage({
+        event: "voice.stage",
+        turnId: turnId ?? null,
+        stage,
+        durationMs,
+        outcome,
+        sourceCharCount,
+        ...extra,
+      });
+    } catch {
+      /* telemetry must never break the turn */
+    }
+  };
+
+  emitPiperStage("piper.chunk_plan", voiceMonotonicNow() - piperStartedAt, "success", {
+    chunkCount,
+    sourceCharCount,
+  });
 
   if (chunkPlan.length <= 1) {
-    return generateSinglePiperSpeechAudio({
-      text: chunkPlan[0]?.text || text,
-      voiceProfile,
-      config,
-    });
+    const singleStartedAt = voiceMonotonicNow();
+    try {
+      const single = await generateSinglePiperSpeechAudio({
+        text: chunkPlan[0]?.text || text,
+        voiceProfile,
+        config,
+      });
+      emitPiperStage("piper.synthesis_complete", voiceMonotonicNow() - singleStartedAt, "success", {
+        chunkCount: 1,
+        sourceCharCount,
+        timeoutMs: Number(single.timeoutMs) || 0,
+      });
+      return single;
+    } catch (error) {
+      emitPiperStage("piper.synthesis_complete", voiceMonotonicNow() - singleStartedAt, "failure", {
+        chunkCount: 1,
+        sourceCharCount,
+      });
+      throw error;
+    }
   }
 
   const chunkBuffers = [];
   const pauseDurationsMs = [];
   let maxTimeoutMs = 0;
+  const assemblyStartedAt = voiceMonotonicNow();
+  let chunkSequenceStartedAt = voiceMonotonicNow();
 
-  for (const chunk of chunkPlan) {
-    const chunkAudio = await generateSinglePiperSpeechAudio({
-      text: chunk.text,
-      voiceProfile,
-      config,
+  try {
+    for (let chunkIndex = 0; chunkIndex < chunkPlan.length; chunkIndex += 1) {
+      const chunk = chunkPlan[chunkIndex];
+      const chunkNumber = chunkIndex + 1;
+      const chunkChars = String(chunk?.text || "").trim().length;
+      const chunkStartedAt = voiceMonotonicNow();
+      emitPiperStage("piper.chunk_start", voiceMonotonicNow() - chunkSequenceStartedAt, "success", {
+        chunkIndex: chunkNumber,
+        chunkTotal: chunkPlan.length,
+        chunkChars,
+      });
+      chunkSequenceStartedAt = voiceMonotonicNow();
+
+      try {
+        const chunkAudio = await generateSinglePiperSpeechAudio({
+          text: chunk.text,
+          voiceProfile,
+          config,
+        });
+        emitPiperStage("piper.chunk_complete", voiceMonotonicNow() - chunkStartedAt, "success", {
+          chunkIndex: chunkNumber,
+          chunkTotal: chunkPlan.length,
+          chunkChars,
+          timeoutMs: Number(chunkAudio.timeoutMs) || 0,
+        });
+        chunkBuffers.push(chunkAudio.buffer);
+        pauseDurationsMs.push(chunk.pauseMs || 0);
+        maxTimeoutMs = Math.max(maxTimeoutMs, Number(chunkAudio.timeoutMs) || 0);
+      } catch (error) {
+        emitPiperStage("piper.chunk_error", voiceMonotonicNow() - chunkStartedAt, "failure", {
+          chunkIndex: chunkNumber,
+          chunkTotal: chunkPlan.length,
+          chunkChars,
+        });
+        throw error;
+      }
+    }
+
+    emitPiperStage("piper.assembly_complete", voiceMonotonicNow() - assemblyStartedAt, "success", {
+      chunkCount: chunkPlan.length,
+      pauseMsTotal: pauseDurationsMs.reduce((sum, pauseMs) => sum + Number(pauseMs || 0), 0),
     });
-    chunkBuffers.push(chunkAudio.buffer);
-    pauseDurationsMs.push(chunk.pauseMs || 0);
-    maxTimeoutMs = Math.max(maxTimeoutMs, Number(chunkAudio.timeoutMs) || 0);
-  }
 
-  return {
-    buffer: concatenateWavBuffers(chunkBuffers, pauseDurationsMs),
-    contentType: "audio/wav",
-    engine: "piper",
-    chunked: true,
-    chunkCount: chunkPlan.length,
-    pauseMsTotal: pauseDurationsMs.reduce((sum, pauseMs) => sum + Number(pauseMs || 0), 0),
-    timeoutMs: maxTimeoutMs,
-  };
+    emitPiperStage("piper.synthesis_complete", voiceMonotonicNow() - piperStartedAt, "success", {
+      chunkCount: chunkPlan.length,
+      sourceCharCount,
+      timeoutMs: maxTimeoutMs,
+    });
+
+    return {
+      buffer: concatenateWavBuffers(chunkBuffers, pauseDurationsMs),
+      contentType: "audio/wav",
+      engine: "piper",
+      chunked: true,
+      chunkCount: chunkPlan.length,
+      pauseMsTotal: pauseDurationsMs.reduce((sum, pauseMs) => sum + Number(pauseMs || 0), 0),
+      timeoutMs: maxTimeoutMs,
+    };
+  } catch (error) {
+    emitPiperStage("piper.synthesis_complete", voiceMonotonicNow() - piperStartedAt, "failure", {
+      chunkCount: chunkPlan.length,
+      sourceCharCount,
+    });
+    throw error;
+  }
 }
 
 // === KOKORO TTS ===
@@ -1909,7 +2079,7 @@ function isElevenLabsConfigured() {
   return Boolean(getElevenLabsConfig().apiKey);
 }
 
-async function generateElevenLabsSpeechAudio({ text, voiceProfile }) {
+async function generateElevenLabsSpeechAudio({ text, voiceProfile, signal = null }) {
   const config = getElevenLabsConfig();
   const voiceId = String(voiceProfile?.elevenLabsVoiceId || config.voiceId).trim();
   const model = String(voiceProfile?.elevenLabsModel || config.model).trim();
@@ -1946,10 +2116,17 @@ async function generateElevenLabsSpeechAudio({ text, voiceProfile }) {
             use_speaker_boost: true,
           },
         }),
+        signal,
       },
       { retries: 1, timeoutMs },
     );
   } catch (error) {
+    if (error?.name === "AbortError") {
+      error.statusCode = Number(error.statusCode || 499);
+      error.ttsProvider = "elevenlabs";
+      error.ttsProviderCode = "superseded";
+      throw error;
+    }
     if (/timed out/i.test(String(error?.message || ""))) {
       error.statusCode = 504;
       error.providerStatus = 504;
@@ -2213,6 +2390,9 @@ function resolveRequestedVoiceId(engine, voiceProfile = {}) {
   if (eng === "elevenlabs") {
     return String(voiceProfile?.elevenLabsVoiceId || getElevenLabsConfig().voiceId || "").trim();
   }
+  if (eng === "fish") {
+    return String(getFishConfig(voiceProfile).voiceId || "").trim();
+  }
   return String(voiceProfile?.providerVoice || voiceProfile?.preferredVoice || voiceProfile?.kokoroVoice || "").trim();
 }
 
@@ -2223,6 +2403,9 @@ function resolveRequestedVoiceModel(engine, voiceProfile = {}) {
   }
   if (eng === "elevenlabs") {
     return String(voiceProfile?.elevenLabsModel || getElevenLabsConfig().model || "").trim();
+  }
+  if (eng === "fish") {
+    return resolveFishModel(getFishConfig(voiceProfile).model).model;
   }
   return String(voiceProfile?.providerModel || "").trim();
 }
@@ -2239,11 +2422,19 @@ function buildSpeechAliasCacheKey({ personality, text, engine, voiceId, model })
 }
 
 function cachedEngineMatches(engine, cached) {
-  if (engine !== "openvoice") {
+  if (engine !== "openvoice" && engine !== "sopro") {
     return true;
   }
   const chosen = String(cached?.telemetry?.chosenEngine || cached?.engine || "").trim().toLowerCase();
-  return chosen === "openvoice";
+  return chosen === engine;
+}
+
+function cacheHitMatches(requested, engine, cached) {
+  if (engine === "sopro") {
+    const chosen = String(cached?.telemetry?.chosenEngine || cached?.engine || "").trim().toLowerCase();
+    return Boolean(cached?.buffer) && chosen === "sopro";
+  }
+  return cachedSpeechMatchesRequest(requested, cached) && cachedEngineMatches(engine, cached);
 }
 
 function cachedSpeechMatchesRequest(requested, cached) {
@@ -2258,8 +2449,8 @@ function cachedSpeechMatchesRequest(requested, cached) {
   if (chosen === asked) {
     return true;
   }
-  // Explicit Cartesia and Piper must not replay another provider's audio.
-  if (asked === "cartesia" || asked === "piper") {
+  // Explicit Cartesia, Piper, and Fish must not replay another provider's audio.
+  if (asked === "cartesia" || asked === "piper" || asked === "fish") {
     return false;
   }
   // ElevenLabs quota → Cartesia stays replayable for that same request.
@@ -2267,7 +2458,10 @@ function cachedSpeechMatchesRequest(requested, cached) {
 }
 
 function rememberServerSpeech(cacheKey, requested, response, personality, text) {
-  if (cachedSpeechMatchesRequest(requested, response)) {
+  const chosenEngine = String(response?.telemetry?.chosenEngine || response?.engine || "").trim().toLowerCase();
+  if (chosenEngine === "sopro" && response?.buffer) {
+    setCachedTtsResponse(cacheKey, response);
+  } else if (cachedSpeechMatchesRequest(requested, response)) {
     setCachedTtsResponse(cacheKey, response);
   } else if (cacheKey && ttsResponseCache.has(cacheKey)) {
     ttsResponseCache.delete(cacheKey);
@@ -2313,6 +2507,75 @@ function responseWithEmotionFrame(response, personality) {
   };
 }
 
+const DEFAULT_FISH_TIMEOUT_MS = 20_000;
+
+function cleanFishValue(value) {
+  return String(value || "").trim();
+}
+
+function getFishTimeoutMs() {
+  const configured = Number(process.env.FISH_TIMEOUT_MS || DEFAULT_FISH_TIMEOUT_MS);
+  if (!Number.isFinite(configured)) return DEFAULT_FISH_TIMEOUT_MS;
+  return Math.max(5_000, Math.min(120_000, Math.round(configured)));
+}
+
+function getFishConfig(voiceProfile = null) {
+  let dbCred = null;
+  try { dbCred = getTtsCredential("fish"); } catch { /* db may not be ready */ }
+  const profileVoice = cleanFishValue(voiceProfile?.fishReferenceId);
+  const profileModel = cleanFishValue(voiceProfile?.fishModel);
+  const dbVoice = cleanFishValue(dbCred?.voiceId);
+  const envVoice = cleanFishValue(process.env.FISH_REFERENCE_ID);
+  const dbModel = cleanFishValue(dbCred?.model);
+  const envModel = cleanFishValue(process.env.FISH_MODEL);
+  return {
+    apiKey: cleanFishValue(dbCred?.apiKey) || cleanFishValue(process.env.FISH_API_KEY),
+    voiceId: profileVoice || dbVoice || envVoice || FISH_DEFAULT_REFERENCE_ID,
+    model: profileModel || dbModel || envModel || FISH_FREE_MODEL,
+    latency: resolveFishLatency(process.env.FISH_LATENCY),
+    timeoutMs: getFishTimeoutMs(),
+  };
+}
+
+function isFishConfigured() {
+  return Boolean(getFishConfig().apiKey);
+}
+
+async function generateFishSpeechAudio({ text, voiceProfile, signal }) {
+  const config = getFishConfig(voiceProfile);
+  return synthesizeFishSpeech({
+    text,
+    apiKey: config.apiKey,
+    referenceId: config.voiceId,
+    model: config.model,
+    speed: voiceProfile?.rate,
+    latency: config.latency,
+    signal,
+    timeoutMs: config.timeoutMs,
+  });
+}
+
+function fishStaticOptions() {
+  const config = getFishConfig();
+  const voices = [{ id: FISH_DEFAULT_REFERENCE_ID, label: "Starting voice" }];
+  if (config.voiceId && config.voiceId !== FISH_DEFAULT_REFERENCE_ID) {
+    voices.unshift({ id: config.voiceId, label: "Saved voice" });
+  }
+  return {
+    provider: "fish",
+    connected: Boolean(config.apiKey),
+    voices,
+    builtinVoices: voices,
+    customVoices: [],
+    models: [{ id: FISH_FREE_MODEL, label: "s2.1-pro-free ($0)" }],
+    defaults: {
+      voiceId: config.voiceId || FISH_DEFAULT_REFERENCE_ID,
+      model: FISH_FREE_MODEL,
+    },
+    error: config.apiKey ? "" : "No Fish Audio API key is configured.",
+  };
+}
+
 function isElevenLabsQuotaFailure(error) {
   const provider = String(error?.ttsProvider || "").toLowerCase();
   if (provider !== "elevenlabs") {
@@ -2332,22 +2595,27 @@ function isElevenLabsQuotaFailure(error) {
   );
 }
 
-export async function generateSpeechAudio({ personality, text, voiceProfile, speechHint, userId = null }) {
+export async function generateSpeechAudio({ personality, text, voiceProfile, speechHint, userId = null, surface = null, signal = null }) {
   personality = withSpeechMood(personality, userId);
   if (!isTtsConfigured(voiceProfile)) {
+    const wanted = getRequestedEngine(voiceProfile);
     const error = new Error(
-      "No TTS engine is configured. Set TTS_API_KEY (cloud), PIPER_MODEL_PATH (piper), ELEVENLABS_API_KEY, or CARTESIA_API_KEY. Kokoro is always available as a built-in fallback.",
+      wanted === "fish"
+        ? "Fish Audio needs an API key. Save it under Settings, LLM / Providers, Voice, Voice Provider Credentials, or set FISH_API_KEY."
+        : "No TTS engine is configured. Set TTS_API_KEY (cloud), PIPER_MODEL_PATH (piper), ELEVENLABS_API_KEY, or CARTESIA_API_KEY. Kokoro is always available as a built-in fallback.",
     );
     error.statusCode = 500;
     throw error;
   }
 
   const requestedRaw = getRequestedEngine(voiceProfile);
-  const requested = requestedRaw !== "auto" && !isAllowedTtsEngine(requestedRaw)
+  // "sopro" stays explicit so a Piper miss on that selection does not spend Cartesia.
+  // It is still absent from the auto order.
+  const requested = requestedRaw !== "auto" && requestedRaw !== "sopro" && !isAllowedTtsEngine(requestedRaw)
     ? "auto"
     : requestedRaw;
 
-  const engine = resolveSpeechEngine(voiceProfile, personality);
+  const engine = resolveSpeechEngine(voiceProfile, personality, { surface });
   const { directedText, adjustedVoiceProfile, prosodyEnvelope, speechContext, speechPacket, sfx } = prepareSpeechSynthesis({
     personality,
     text,
@@ -2361,15 +2629,16 @@ export async function generateSpeechAudio({ personality, text, voiceProfile, spe
     speechHint,
     directedText,
     adjustedVoiceProfile,
+    surface,
   });
   const cachedResponse = getCachedTtsResponse(cacheKey);
-  if (cachedSpeechMatchesRequest(requested, cachedResponse) && cachedEngineMatches(engine, cachedResponse)) {
+  if (cacheHitMatches(requested, engine, cachedResponse)) {
     return responseWithEmotionFrame({
       ...cachedResponse,
       cached: true,
     }, personality);
   }
-  if (cachedResponse?.buffer && requested === "cartesia") {
+  if (cachedResponse?.buffer && (requested === "cartesia" || requested === "fish")) {
     ttsResponseCache.delete(cacheKey);
   }
   if (requested && requested !== "auto") {
@@ -2381,7 +2650,7 @@ export async function generateSpeechAudio({ personality, text, voiceProfile, spe
       model: resolveRequestedVoiceModel(requested, adjustedVoiceProfile || voiceProfile),
     });
     const aliasHit = getCachedTtsResponse(aliasKey);
-    if (cachedSpeechMatchesRequest(requested, aliasHit) && cachedEngineMatches(engine, aliasHit)) {
+    if (cacheHitMatches(requested, engine, aliasHit)) {
       return responseWithEmotionFrame({
         ...aliasHit,
         cached: true,
@@ -2423,9 +2692,9 @@ export async function generateSpeechAudio({ personality, text, voiceProfile, spe
       );
     }
 
-    // Explicit Cartesia and Piper stay on the engine the user saved.
+    // Explicit Cartesia, Piper, and Fish stay on the engine the user saved.
     // A miss surfaces and is not cached. Auto mode can still move on.
-    if (requested === "cartesia" || requested === "piper") {
+    if (requested === "cartesia" || requested === "piper" || requested === "fish") {
       return false;
     }
 
@@ -2440,7 +2709,7 @@ export async function generateSpeechAudio({ personality, text, voiceProfile, spe
 
   async function runEngine(eng, profileOverride = adjustedVoiceProfile) {
     attemptedEngines.push(eng);
-    const { synthesisText, effectiveVoiceProfile } = prepareEngineInput({
+    let { synthesisText, effectiveVoiceProfile } = prepareEngineInput({
       engine: eng,
       text: directedText,
       voiceProfile: profileOverride,
@@ -2528,14 +2797,45 @@ export async function generateSpeechAudio({ personality, text, voiceProfile, spe
         }
         break;
       }
-      case "elevenlabs":
-        audio = await generateElevenLabsSpeechAudio({ text: synthesisText, voiceProfile: effectiveVoiceProfile });
+      case "elevenlabs": {
+        const flight = claimElevenLabsFlight(personality?.id, Date.now(), signal);
+        try {
+          audio = await generateElevenLabsSpeechAudio({
+            text: synthesisText,
+            voiceProfile: effectiveVoiceProfile,
+            signal: flight.signal,
+          });
+        } finally {
+          flight.release();
+        }
         break;
+      }
       case "cartesia":
         audio = await generateCartesiaSpeechAudio({ text: synthesisText, voiceProfile: effectiveVoiceProfile });
         break;
       case "piper":
         audio = await generatePiperSpeechAudio({ text: synthesisText, voiceProfile: effectiveVoiceProfile });
+        break;
+      case "fish":
+        audio = await generateFishSpeechAudio({
+          text: synthesisText,
+          voiceProfile: effectiveVoiceProfile,
+          signal,
+        });
+        break;
+      case "sopro":
+        audio = await synthesizeSoproOrPiper({
+          text: synthesisText,
+          personalityId: personality?.id,
+          voiceProfile: effectiveVoiceProfile,
+          synthesizePiper: (piperText, profile) => generatePiperSpeechAudio({
+            text: piperText,
+            voiceProfile: profile,
+          }),
+        });
+        if (audio?.engine === "sopro" && audio.synthesisText) {
+          synthesisText = audio.synthesisText;
+        }
         break;
       default:
         audio = await generateCloudSpeechAudio({
@@ -2571,11 +2871,13 @@ export async function generateSpeechAudio({ personality, text, voiceProfile, spe
         chosenEngine: audio.engine || engine,
         chosenVoiceId: String(audio?.voiceId || resolveRequestedVoiceId(audio.engine || engine, audio.effectiveVoiceProfile) || ""),
         attemptedEngines,
-        fallbackUsed: audio.rvcSkipReason === "service-down",
-        fallbackFrom: audio.rvcSkipReason === "service-down" ? engine : undefined,
-        fallbackReason: audio.rvcSkipReason === "service-down"
-          ? "RVC service is not running."
-          : undefined,
+        fallbackUsed: audio.rvcSkipReason === "service-down" || Boolean(audio.soproFallback),
+        fallbackFrom: audio.soproFallback
+          ? "sopro"
+          : (audio.rvcSkipReason === "service-down" ? engine : undefined),
+        fallbackReason: audio.soproFallback
+          ? audio.soproFallbackReason
+          : (audio.rvcSkipReason === "service-down" ? "RVC service is not running." : undefined),
         synthesisText: String(audio?.synthesisText || directedText),
         synthesisTextChanged: String(audio?.synthesisText || directedText) !== String(directedText),
         engineControls: audio?.engineControls || null,
@@ -2602,6 +2904,8 @@ export async function generateSpeechAudio({ personality, text, voiceProfile, spe
         chunked: Boolean(audio.chunked),
         chunkCount: Number(audio.chunkCount || 0),
         pauseMsTotal: Number(audio.pauseMsTotal || 0),
+        fishModel: (audio.engine || engine) === "fish" ? String(audio.model || "") : undefined,
+        fishModelCoerced: (audio.engine || engine) === "fish" ? Boolean(audio.modelCoerced) : undefined,
       },
       realism: audio?.realism || null,
       sfx,
@@ -2614,7 +2918,8 @@ export async function generateSpeechAudio({ personality, text, voiceProfile, spe
     // Exception: provider-level limits (quota/concurrency) on ElevenLabs can
     // degrade to another configured engine so voice playback still works.
     // A cloned voice must not quietly become Cartesia when synthesis fails.
-    if (engine === "openvoice" || (requested !== "auto" && !shouldFallbackFromExplicitRequest(primaryError))) {
+    // Sopro already tried Piper inside the adapter. Do not continue into Cartesia.
+    if (engine === "sopro" || engine === "openvoice" || (requested !== "auto" && !shouldFallbackFromExplicitRequest(primaryError))) {
       throw primaryError;
     }
 
@@ -2772,6 +3077,12 @@ export function listProviderStatus() {
       disabledByDebugLock: !allowed.has("cloud"),
       requiresEnv: "TTS_API_KEY or LLM_API_KEY",
       capabilities: getEngineCapabilities("cloud"),
+    },
+    fish: {
+      available: allowed.has("fish") && isFishConfigured(),
+      disabledByDebugLock: !allowed.has("fish"),
+      requiresEnv: "FISH_API_KEY or Settings -> Voice",
+      capabilities: getEngineCapabilities("fish"),
     },
   };
 }
@@ -3075,6 +3386,10 @@ export async function listProviderOptions(provider) {
 
   if (id === "cartesia") {
     return fetchCartesiaOptions();
+  }
+
+  if (id === "fish") {
+    return fishStaticOptions();
   }
 
   return {

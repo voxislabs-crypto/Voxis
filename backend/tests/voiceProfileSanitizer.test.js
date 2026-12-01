@@ -38,12 +38,58 @@ describe("sanitizeVoiceProfile engine allow list", () => {
     });
   });
 
+  it("keeps sopro with the debug lock off and on", () => {
+    withEnv({ TTS_DEBUG_PROVIDER_LOCK: "false", TTS_DISABLE_KOKORO: "true" }, () => {
+      expect(sanitizeVoiceProfile({ engine: "sopro" }).engine).toBe("sopro");
+    });
+    withEnv({ TTS_DEBUG_PROVIDER_LOCK: "true", TTS_DISABLE_KOKORO: "true" }, () => {
+      expect(sanitizeVoiceProfile({ engine: "sopro" }).engine).toBe("sopro");
+    });
+    withEnv({ TTS_DEBUG_PROVIDER_LOCK: "true", TTS_DISABLE_KOKORO: "false" }, () => {
+      expect(sanitizeVoiceProfile({ engine: "sopro" }).engine).toBe("sopro");
+    });
+  });
+
   it("keeps a blank Piper speaker blank", () => {
     withEnv({ TTS_DEBUG_PROVIDER_LOCK: "false", TTS_DISABLE_KOKORO: "true" }, () => {
       expect(sanitizeVoiceProfile({ piperSpeaker: null }).piperSpeaker).toBeNull();
       expect(sanitizeVoiceProfile({ piperSpeaker: "" }).piperSpeaker).toBeNull();
       expect(sanitizeVoiceProfile({ piperSpeaker: 0 }).piperSpeaker).toBe(0);
       expect(sanitizeVoiceProfile({ piperSpeaker: 1 }).piperSpeaker).toBe(1);
+    });
+  });
+
+  it("keeps fish when the debug lock is off and drops it when the lock is on", () => {
+    withEnv({ TTS_DEBUG_PROVIDER_LOCK: "false", TTS_DISABLE_KOKORO: "true" }, () => {
+      const open = sanitizeVoiceProfile({
+        engine: "fish",
+        fishReferenceId: "  abc123  ",
+        fishModel: " s2.1-pro ",
+      });
+      expect(open.engine).toBe("fish");
+      expect(open.fishReferenceId).toBe("abc123");
+      expect(open.fishModel).toBe("s2.1-pro");
+      expect(sanitizeVoiceProfile({ engine: "piper" }).fishReferenceId).toBe("");
+      const kept = sanitizeVoiceProfile(
+        { engine: "piper" },
+        { fishReferenceId: "persona-voice", fishModel: "s2.1-pro-free" },
+      );
+      expect(kept.fishReferenceId).toBe("persona-voice");
+      expect(kept.fishModel).toBe("s2.1-pro-free");
+      const cleared = sanitizeVoiceProfile(
+        { fishReferenceId: "  ", fishModel: "" },
+        { fishReferenceId: "persona-voice", fishModel: "s2.1-pro-free" },
+      );
+      expect(cleared.fishReferenceId).toBe("");
+      expect(cleared.fishModel).toBe("");
+      const replaced = sanitizeVoiceProfile(
+        { fishReferenceId: " next-voice " },
+        { fishReferenceId: "persona-voice" },
+      );
+      expect(replaced.fishReferenceId).toBe("next-voice");
+    });
+    withEnv({ TTS_DEBUG_PROVIDER_LOCK: "true", TTS_DISABLE_KOKORO: "true" }, () => {
+      expect(sanitizeVoiceProfile({ engine: "fish" }).engine).toBe("auto");
     });
   });
 

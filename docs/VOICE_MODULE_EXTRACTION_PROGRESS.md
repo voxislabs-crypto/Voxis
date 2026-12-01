@@ -39,6 +39,33 @@
 - Adapter receives injected dependencies: shared audio element getter, `setAudioUrl`, playback-rate getter, `onPlaybackEnded`, `onPlaybackError`, frame scheduler. It does not own the shared HTMLAudioElement, ordinary queue, SFX scheduling, TTS generation, brain-turn execution, or coordinator policy.
 - `ChatWindow.jsx` now constructs the playback adapter per live-call session and delegates playback control to it; the shared `<audio id="voxis-audio-player">` element JSX/ref, playback ticket/generation validation, SFX scheduling, UI state, and cleanup ordering remain in ChatWindow.
 
+## Step 6 — Live-call latency instrumentation (2026-11-19)
+
+- Added `frontend/src/voice/live-call/voiceTelemetry.js`: minimal in-memory stage emitter (inert by default, failure-isolated, monotonic clock helper).
+- Instrumented frontend stages: `turn.accepted` (coordinator commit boundary), `brain_turn.start` / `audio_retrieval` / `brain_turn.end` (phone brain adapter), `playback.start` / `playback.play` / `playback.end` (playback adapter).
+- Instrumented backend stages: `llm` (via optional `llmTiming` callback), `internal_chat`, `tts`, `audio_store`, `voice_turn` (voice turn controller).
+- Correlation: opaque turn id created per committed turn, propagated coordinator → brain adapter → backend request metadata → stage events; playback stages receive turn id at start.
+- Added `docs/VOICE_LATENCY_BASELINE.md` documenting event contract, correlation, clock domains, privacy boundaries, enablement, known gaps.
+- Tests added/updated: voiceTelemetry (3), coordinator turn.accepted (1), brain adapter stages (2), playback adapter stages (3), backend internalChat llmTiming (2), backend voiceTurn stages (1).
+- Regression state: frontend live-call suite 34/34, backend internalChat + session-compare pass, backend voiceTurn suite blocked by pre-existing better-sqlite3 native-module environment issue, frontend build success, `git diff --check` clean.
+- No behavioral changes made in this phase.
+
+## Step 7 — Live-call latency measurement & analysis (2026-11-19)
+
+- Measurement collection reviewed against Phase D-6 instrumentation.
+- Live-call turn measurement was not executable in the current environment (requires live mic + backend LLM/TTS pipeline).
+- Actual measured sample count: **0** valid live turns.
+- Created `docs/VOICE_LATENCY_MEASUREMENT_REPORT.md` documenting collection method, sample status, instrumentation gaps, and limitations.
+- No measurements fabricated or extrapolated; no optimization implemented.
+- Recommended next step: real live-turn latency data collection (frontend listener wiring + backend listener wiring) before streaming work.
+
+## Step 8 — Live-call trace collector (D-7.1)
+
+- Added `frontend/src/voice/live-call/liveCallTraceCollector.js` (bounded collector: start/stop/clear/exportJsonl/size/dispose) on top of the Phase D-6 emitter.
+- Added focused collector tests (capture, stop, bound, export, clear, disabled/not-collecting, failure isolation).
+- Frontend suite now 38/38 pass; build, diff-check previously green; no behavioral changes.
+- Created `docs/VOICE_LATENCY_COLLECTION_GUIDE.md` documenting activation/export steps and backend separation.
+
 ## Next step — Phase D-5: remaining capture/playback adapter layer (planned, not yet implemented)
 
 - Do not expand adapter boundaries or re-architect playback/silence timing in this phase.

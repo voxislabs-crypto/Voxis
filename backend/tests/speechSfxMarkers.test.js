@@ -27,6 +27,28 @@ describe("Rick burp markers", () => {
     expect(packet.sfx.map((event) => event.tag)).toEqual(["long_burp", "braap"]);
   });
 
+  it("finishes when two throughout picks land on the same sentence", () => {
+    const started = Date.now();
+    const packet = buildSpeechPacket(
+      "Alpha goes first. Bravo follows. Charlie waits. Delta closes. 0.",
+      {
+        name: "Rick Sanchez",
+        vocalMannerisms: {
+          sfxTags: ["burp"],
+          sfxFrequency: 1,
+          sfxPlacement: "throughout",
+        },
+      },
+      null,
+      { styleMode: "performance", channel: "tts", ttsEngine: "piper", appendInjectedPhrase: false },
+    );
+
+    expect(Date.now() - started).toBeLessThan(1000);
+    expect(packet.speech).toContain("[SFX:burp]");
+    expect((packet.speech.match(/\[SFX:burp\]/g) || []).length).toBeGreaterThan(0);
+    expect((packet.speech.match(/\[SFX:burp\]/g) || []).length).toBeLessThanOrEqual(3);
+  });
+
   it("schedules each explicit burp once", () => {
     const prepared = prepareSpeechSynthesis({
       personality: rick,

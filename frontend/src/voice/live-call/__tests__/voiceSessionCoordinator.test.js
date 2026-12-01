@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import {
   LIVEKIT_TURN_POLICY,
   containsWake,
+  createLiveCallHearing,
   createLiveKitVoiceSession,
   endpointCommitDelayMs,
   shouldInterrupt,
@@ -166,6 +167,443 @@ test("does not commit a turn after stop", async () => {
   assert.equal(calls, 1);
 
   assert.equal(session.getPhase(), "idle");
+});
+
+test("emits a turn.accepted stage with an opaque turn id and propagates it to the brain", async () => {
+  const timers = createFakeTimers();
+  const accepted = [];
+  const turns = [];
+  const turn = async ({ transcript, messages, turnId }) => {
+    turns.push({ transcript, messages, turnId });
+    return { text: `echo ${transcript}`, audioUrl: "/api/internal/voice-audio/scripted" };
+  };
+
+  const session = createLiveKitVoiceSession({
+    turn,
+    onDraft: () => {},
+    onPhase: () => {},
+    onPlayback: () => {},
+    setTimer: timers.setTimer,
+    clearTimer: timers.clearTimer,
+    now: timers.now,
+    emitStage: (event) => accepted.push(event),
+  });
+
+  session.noteTranscript({ text: "hey voxis what is the harbor plan", final: true });
+  timers.advance(500);
+  await flushMicrotasks();
+
+  assert.equal(turns.length, 1);
+  assert.equal(typeof turns[0].turnId, "string");
+  assert.ok(turns[0].turnId.length > 0);
+  assert.equal(accepted.length, 1);
+  assert.equal(accepted[0].event, "voice.stage");
+  assert.equal(accepted[0].stage, "turn.accepted");
+  assert.equal(accepted[0].outcome, "success");
+  assert.equal(accepted[0].turnId, turns[0].turnId);
+  assert.equal(typeof accepted[0].durationMs, "number");
+
+  session.stop();
+});
+
+test("keeps silence already accumulated across a recognizer restart and commits when that window ends", async () => {
+  const timers = createFakeTimers();
+  let calls = 0;
+  const session = createLiveKitVoiceSession({
+    turn: async () => {
+      calls += 1;
+      return { text: "ok", audioUrl: "/a" };
+    },
+    setTimer: timers.setTimer,
+    clearTimer: timers.clearTimer,
+    now: timers.now,
+  });
+  const hearing = createLiveCallHearing({
+    now: timers.now,
+    setTimer: timers.setTimer,
+    clearTimer: timers.clearTimer,
+    onTranscript: (utterance) => session.noteTranscript(utterance),
+  });
+
+  hearing.pushResults([{ 0: { transcript: "hey voxis the lamp is blue" } }]);
+  timers.advance(900);
+  hearing.finishSegment();
+  timers.advance(1000);
+  assert.equal(calls, 0);
+  hearing.resumeListening();
+  timers.advance(99);
+  assert.equal(calls, 0);
+  timers.advance(1);
+  await flushMicrotasks();
+  assert.equal(calls, 1);
+
+  session.stop();
+});
+
+test("holds the mic when the first streamed segment is ready and records one reply", async () => {
+  const timers = createFakeTimers();
+  const phases = [];
+  const playback = [];
+  let releaseTurn;
+  const session = createLiveKitVoiceSession({
+    turn: async ({ beginSpeaking }) => {
+      assert.equal(beginSpeaking(), true);
+      await new Promise((resolve) => {
+        releaseTurn = resolve;
+      });
+      return { text: "Hello. There.", streamed: true, moodLabel: "calm" };
+    },
+    onPhase: (phase) => phases.push(phase),
+    onPlayback: (event) => playback.push(event),
+    setTimer: timers.setTimer,
+    clearTimer: timers.clearTimer,
+    now: timers.now,
+  });
+
+  session.noteTranscript({ text: "hey voxis hello", final: true, endpointed: true });
+  timers.advance(0);
+  await flushMicrotasks();
+  assert.equal(session.getPhase(), "speaking");
+  assert.equal(playback.length, 0);
+  releaseTurn();
+  await flushMicrotasks();
+  assert.equal(playback.length, 1);
+  assert.equal(playback[0].text, "Hello. There.");
+  assert.equal(playback[0].audioUrl, "");
+  assert.equal(session.getPhase(), "speaking");
+  session.notifyPlaybackEnded();
+  assert.equal(session.getPhase(), "listening");
+  assert.deepEqual(phases.filter((phase) => phase === "speaking"), ["speaking"]);
+  session.stop();
+});
+
+test("rejects beginSpeaking after the turn was interrupted", async () => {
+  const timers = createFakeTimers();
+  const playback = [];
+  let beginSpeaking = null;
+  const session = createLiveKitVoiceSession({
+    turn: ({ beginSpeaking: startSpeaking }) => {
+      beginSpeaking = startSpeaking;
+      return new Promise(() => {});
+    },
+    onPlayback: (event) => playback.push(event),
+    setTimer: timers.setTimer,
+    clearTimer: timers.clearTimer,
+    now: timers.now,
+  });
+
+  session.noteTranscript({ text: "hey voxis hello", final: true, endpointed: true });
+  timers.advance(0);
+  await flushMicrotasks();
+  assert.equal(typeof beginSpeaking, "function");
+  session.noteTranscript({ text: "hey voxis hello there friend", final: true, endpointed: true });
+  assert.equal(beginSpeaking(), false);
+  assert.equal(playback.length, 0);
+  session.stop();
+});
+
+test("speech_start interrupts speaking and thinking, and a partial does not commit", async () => {
+  const timers = createFakeTimers();
+  const drafts = [];
+  let interrupts = 0;
+  let calls = 0;
+  const transcripts = [];
+  let releaseFirst = null;
+  const first = new Promise((resolve) => {
+    releaseFirst = resolve;
+  });
+  const session = createLiveKitVoiceSession({
+    turn: async ({ transcript }) => {
+      calls += 1;
+      transcripts.push(transcript);
+      if (calls === 1) {
+        return first;
+      }
+      return { text: "ok", audioUrl: "/a", streamed: true };
+    },
+    onDraft: ({ text }) => drafts.push(text),
+    onInterrupt: () => {
+      interrupts += 1;
+    },
+    setTimer: timers.setTimer,
+    clearTimer: timers.clearTimer,
+    now: timers.now,
+  });
+
+  assert.equal(session.noteSpeechStart(), false);
+
+  session.noteLiveDraft("hello there");
+  assert.equal(drafts.at(-1), "");
+  session.noteLiveDraft("hey voxis open the door");
+  assert.equal(drafts.at(-1), "open the door");
+  timers.advance(5000);
+  await flushMicrotasks();
+  assert.equal(calls, 0);
+
+  session.noteTranscript({ text: "hey voxis hello", final: true, endpointed: true });
+  timers.advance(0);
+  await flushMicrotasks();
+  assert.equal(session.getPhase(), "thinking");
+  assert.equal(calls, 1);
+
+  assert.equal(session.noteSpeechStart(), true);
+  assert.equal(interrupts, 1);
+  assert.equal(session.getPhase(), "listening");
+
+  session.noteLiveDraft("hey voxis what is the harbor plan");
+  timers.advance(5000);
+  await flushMicrotasks();
+  assert.equal(calls, 1);
+  assert.equal(drafts.at(-1), "what is the harbor plan");
+
+  session.noteTranscript({
+    text: "hey voxis what is the harbor plan",
+    final: true,
+    endpointed: true,
+  });
+  timers.advance(0);
+  await flushMicrotasks();
+  assert.equal(calls, 2);
+  assert.equal(transcripts[1], "what is the harbor plan");
+  assert.equal(session.getPhase(), "listening");
+
+  releaseFirst({ text: "late", audioUrl: "/late" });
+  await flushMicrotasks();
+  assert.equal(session.getPhase(), "listening");
+  assert.equal(transcripts.length, 2);
+
+  session.stop();
+});
+
+test("speech_start during playback runs onInterrupt once", async () => {
+  const timers = createFakeTimers();
+  let interrupts = 0;
+  const session = createLiveKitVoiceSession({
+    turn: async () => ({ text: "reply", audioUrl: "/a" }),
+    onInterrupt: () => {
+      interrupts += 1;
+    },
+    policy: { wakePhrase: "" },
+    setTimer: timers.setTimer,
+    clearTimer: timers.clearTimer,
+    now: timers.now,
+  });
+
+  assert.equal(session.getPhase(), "listening");
+  assert.equal(session.noteSpeechStart(), false);
+  session.noteTranscript({ text: "hello", final: true, endpointed: true });
+  timers.advance(0);
+  await flushMicrotasks();
+  assert.equal(session.getPhase(), "speaking");
+  assert.equal(session.noteSpeechStart(), true);
+  assert.equal(interrupts, 1);
+  assert.equal(session.getPhase(), "listening");
+  assert.equal(session.noteSpeechStart(), false);
+  session.stop();
+});
+
+test("appends speech segments across a short pause and submits one aggregated turn", async () => {
+  const timers = createFakeTimers();
+  const drafts = [];
+  const transcripts = [];
+  let calls = 0;
+  const session = createLiveKitVoiceSession({
+    turn: async ({ transcript }) => {
+      calls += 1;
+      transcripts.push(transcript);
+      return { text: "ok", audioUrl: "/a" };
+    },
+    onDraft: ({ text }) => drafts.push(text),
+    setTimer: timers.setTimer,
+    clearTimer: timers.clearTimer,
+    now: timers.now,
+  });
+
+  session.noteSpeechStart({ utteranceId: 1 });
+  session.notePartial("hey voxis open the", { utteranceId: 1 });
+  assert.equal(drafts.at(-1), "open the");
+  session.noteSegment({ text: "hey voxis open the door", utteranceId: 1, final: true });
+  assert.equal(drafts.at(-1), "open the door");
+  timers.advance(400);
+  await flushMicrotasks();
+  assert.equal(calls, 0);
+
+  session.noteSpeechStart({ utteranceId: 2 });
+  assert.equal(drafts.at(-1), "open the door");
+  session.notePartial("and the", { utteranceId: 2 });
+  assert.equal(drafts.at(-1), "open the door and the");
+  timers.advance(5000);
+  await flushMicrotasks();
+  assert.equal(calls, 0);
+
+  session.noteSegment({ text: "and the lamp", utteranceId: 2, final: true });
+  timers.advance(499);
+  await flushMicrotasks();
+  assert.equal(calls, 0);
+  timers.advance(1);
+  await flushMicrotasks();
+  assert.equal(calls, 1);
+  assert.equal(transcripts[0], "open the door and the lamp");
+
+  session.stop();
+});
+
+test("keeps the first phrase when a pause already started a turn and speech resumes", async () => {
+  const timers = createFakeTimers();
+  const transcripts = [];
+  let calls = 0;
+  let releaseFirst = null;
+  const first = new Promise((resolve) => {
+    releaseFirst = resolve;
+  });
+  const session = createLiveKitVoiceSession({
+    turn: async ({ transcript }) => {
+      calls += 1;
+      transcripts.push(transcript);
+      if (calls === 1) {
+        return first;
+      }
+      return { text: "ok", audioUrl: "/a", streamed: true };
+    },
+    setTimer: timers.setTimer,
+    clearTimer: timers.clearTimer,
+    now: timers.now,
+  });
+
+  session.noteSegment({ text: "hey voxis open the door", utteranceId: 1, final: true });
+  timers.advance(500);
+  await flushMicrotasks();
+  assert.equal(calls, 1);
+  assert.equal(transcripts[0], "open the door");
+  assert.equal(session.getPhase(), "thinking");
+
+  assert.equal(session.noteSpeechStart({ utteranceId: 2 }), true);
+  assert.equal(session.getPhase(), "listening");
+  session.noteSegment({ text: "and the lamp", utteranceId: 2, final: true });
+  timers.advance(499);
+  await flushMicrotasks();
+  assert.equal(calls, 1);
+  timers.advance(1);
+  await flushMicrotasks();
+  assert.equal(calls, 2);
+  assert.equal(transcripts[1], "open the door and the lamp");
+
+  releaseFirst({ text: "late", audioUrl: "/late" });
+  await flushMicrotasks();
+  assert.equal(session.getPhase(), "listening");
+  session.stop();
+});
+
+test("updates a segment in place for corrections and ignores a duplicate endpoint", async () => {
+  const timers = createFakeTimers();
+  const transcripts = [];
+  const session = createLiveKitVoiceSession({
+    turn: async ({ transcript }) => {
+      transcripts.push(transcript);
+      return { text: "ok", audioUrl: "/a" };
+    },
+    setTimer: timers.setTimer,
+    clearTimer: timers.clearTimer,
+    now: timers.now,
+  });
+
+  session.noteSpeechStart({ utteranceId: 1 });
+  session.notePartial("hey voxis open the door", { utteranceId: 1 });
+  session.noteSegment({ text: "hey voxis open the doors", utteranceId: 1, final: true });
+  session.noteSegment({ text: "hey voxis open the doors", utteranceId: 1, final: true });
+  timers.advance(500);
+  await flushMicrotasks();
+  assert.deepEqual(transcripts, ["open the doors"]);
+
+  session.stop();
+});
+
+test("a late endpoint corrects its own phrase and keeps the newer one", async () => {
+  const timers = createFakeTimers();
+  const drafts = [];
+  const transcripts = [];
+  const session = createLiveKitVoiceSession({
+    turn: async ({ transcript }) => {
+      transcripts.push(transcript);
+      return { text: "ok", audioUrl: "/a" };
+    },
+    onDraft: ({ text }) => drafts.push(text),
+    setTimer: timers.setTimer,
+    clearTimer: timers.clearTimer,
+    now: timers.now,
+  });
+
+  session.noteSpeechStart({ utteranceId: 1 });
+  session.notePartial("hey voxis open the", { utteranceId: 1 });
+  session.noteSpeechStart({ utteranceId: 2 });
+  session.notePartial("and the lamp", { utteranceId: 2 });
+  session.noteSegment({ text: "hey voxis open the doors", utteranceId: 1, final: true });
+  assert.equal(drafts.at(-1), "open the doors and the lamp");
+  timers.advance(5000);
+  await flushMicrotasks();
+  assert.equal(transcripts.length, 0);
+
+  session.noteSegment({ text: "and the lamp", utteranceId: 2, final: true });
+  timers.advance(500);
+  await flushMicrotasks();
+  assert.deepEqual(transcripts, ["open the doors and the lamp"]);
+
+  session.stop();
+});
+
+test("holding input and stopping clear the pending transcript", async () => {
+  const timers = createFakeTimers();
+  const transcripts = [];
+  const session = createLiveKitVoiceSession({
+    turn: async ({ transcript }) => {
+      transcripts.push(transcript);
+      return { text: "ok", audioUrl: "/a" };
+    },
+    setTimer: timers.setTimer,
+    clearTimer: timers.clearTimer,
+    now: timers.now,
+  });
+
+  session.noteSegment({ text: "hey voxis open the door", utteranceId: 1, final: true });
+  session.holdInput();
+  session.releaseInput();
+  session.noteSegment({ text: "hey voxis just this", utteranceId: 2, final: true });
+  timers.advance(500);
+  await flushMicrotasks();
+  assert.deepEqual(transcripts, ["just this"]);
+
+  session.noteSegment({ text: "hey voxis again", utteranceId: 3, final: true });
+  session.stop();
+  timers.advance(5000);
+  await flushMicrotasks();
+  assert.deepEqual(transcripts, ["just this"]);
+});
+
+test("barge-in while the reply is playing starts a fresh line", async () => {
+  const timers = createFakeTimers();
+  const transcripts = [];
+  const session = createLiveKitVoiceSession({
+    turn: async ({ transcript }) => {
+      transcripts.push(transcript);
+      return { text: "ok", audioUrl: "/a" };
+    },
+    setTimer: timers.setTimer,
+    clearTimer: timers.clearTimer,
+    now: timers.now,
+  });
+
+  session.noteSegment({ text: "hey voxis what is the harbor plan", utteranceId: 1, final: true });
+  timers.advance(500);
+  await flushMicrotasks();
+  assert.equal(session.getPhase(), "speaking");
+
+  assert.equal(session.noteSpeechStart({ utteranceId: 2 }), true);
+  session.noteSegment({ text: "stop now", utteranceId: 2, final: true, speechMs: 900 });
+  timers.advance(500);
+  await flushMicrotasks();
+  assert.deepEqual(transcripts, ["what is the harbor plan", "stop now"]);
+
+  session.stop();
 });
 
 test("keeps the wake alias and interruption policy contract intact", () => {

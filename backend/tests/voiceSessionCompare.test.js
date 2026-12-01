@@ -309,7 +309,7 @@ describe("phone session comparison", () => {
     hearing.pushResults([
       { 0: { transcript: "hey voxis tell" }, isFinal: true },
     ]);
-    expect(emitted).toEqual([{ text: "hey voxis tell", final: false }]);
+    expect(emitted).toEqual([{ text: "hey voxis tell", final: false, endpointed: false }]);
     await vi.advanceTimersByTimeAsync(LIVE_CALL_ENDPOINT_SILENCE_MS - 1);
     expect(emitted).toHaveLength(1);
 
@@ -319,11 +319,13 @@ describe("phone session comparison", () => {
     expect(emitted.at(-1)).toEqual({
       text: "hey voxis tell me the harbor plan",
       final: false,
+      endpointed: false,
     });
     await vi.advanceTimersByTimeAsync(LIVE_CALL_ENDPOINT_SILENCE_MS);
     expect(emitted.at(-1)).toEqual({
       text: "hey voxis tell me the harbor plan",
       final: true,
+      endpointed: true,
     });
 
     hearing.finishSegment();
@@ -333,6 +335,7 @@ describe("phone session comparison", () => {
     expect(emitted.at(-1)).toEqual({
       text: "hey voxis tell me the harbor plan and the dock",
       final: false,
+      endpointed: false,
     });
     hearing.reset();
     await vi.advanceTimersByTimeAsync(LIVE_CALL_ENDPOINT_SILENCE_MS);
@@ -345,15 +348,17 @@ describe("phone session comparison", () => {
     gapped.pushResults([
       { 0: { transcript: "focus tell me about" }, isFinal: true },
     ]);
-    await vi.advanceTimersByTimeAsync(400);
+    const elapsedBeforeGap = 400;
+    await vi.advanceTimersByTimeAsync(elapsedBeforeGap);
     gapped.finishSegment();
     await vi.advanceTimersByTimeAsync(LIVE_CALL_ENDPOINT_SILENCE_MS);
     expect(gap.every((item) => item.final === false)).toBe(true);
     gapped.resumeListening();
-    await vi.advanceTimersByTimeAsync(LIVE_CALL_ENDPOINT_SILENCE_MS - 1);
+    const remainingSilence = LIVE_CALL_ENDPOINT_SILENCE_MS - elapsedBeforeGap;
+    await vi.advanceTimersByTimeAsync(remainingSilence - 1);
     expect(gap.at(-1).final).toBe(false);
     await vi.advanceTimersByTimeAsync(1);
-    expect(gap.at(-1)).toEqual({ text: "focus tell me about", final: true });
+    expect(gap.at(-1)).toEqual({ text: "focus tell me about", final: true, endpointed: true });
     gapped.resumeListening();
     await vi.advanceTimersByTimeAsync(LIVE_CALL_ENDPOINT_SILENCE_MS);
     expect(gap.filter((item) => item.final)).toHaveLength(1);

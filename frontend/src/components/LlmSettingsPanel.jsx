@@ -34,6 +34,26 @@ const CARTESIA_MODEL_PRESETS = [
 
 const CARTESIA_MODEL_QUICK_PICKS = ["sonic-3", "sonic-3-latest", "sonic-turbo"];
 
+const FISH_VOICE_PRESETS = [
+  { id: "109e27449de94aa5bcc1e44857d0563b", label: "Starting voice" },
+];
+
+const FISH_MODEL_PRESETS = [
+  { id: "s2.1-pro-free", label: "s2.1-pro-free ($0)" },
+];
+
+function ttsVoicePresets(providerId) {
+  if (providerId === "elevenlabs") return ELEVENLABS_VOICE_PRESETS;
+  if (providerId === "fish") return FISH_VOICE_PRESETS;
+  return CARTESIA_VOICE_PRESETS;
+}
+
+function ttsModelPresets(providerId) {
+  if (providerId === "elevenlabs") return ELEVENLABS_MODEL_PRESETS;
+  if (providerId === "fish") return FISH_MODEL_PRESETS;
+  return CARTESIA_MODEL_PRESETS;
+}
+
 const settingsStyles = `
   .llm-settings {
     display: grid;
@@ -299,6 +319,10 @@ function getTtsVoiceHelpText(providerId, options, providerName) {
     return "Cartesia voice discovery is unavailable right now. Use a saved voice or enter a Custom voice id.";
   }
 
+  if (providerId === "fish") {
+    return "This is the account voice. Leave it on the starting voice, or paste another Fish voice ID. A character can override it in Voice Lab.";
+  }
+
   return options?.error || `Auto-loaded from your ${providerName || "provider"} key when available.`;
 }
 
@@ -312,6 +336,10 @@ function getTtsModelHelpText(providerId, options, providerName) {
       return `Loaded ${catalog.models.count || 0} Cartesia models from live discovery.`;
     }
     return "Showing fallback Cartesia models because live discovery returned no model catalog. Use Custom model id for snapshots or newly released IDs.";
+  }
+
+  if (providerId === "fish") {
+    return "Keep s2.1-pro-free. A blank or unknown model stays on that free model. A paid model is sent only when FISH_ALLOW_PAID_MODEL is set on the server.";
   }
 
   return options?.error || `Auto-loaded from your ${providerName || "provider"} key when available.`;
@@ -379,6 +407,13 @@ export default function LlmSettingsPanel({ onStatus }) {
         voices: { source: "fallback", count: CARTESIA_VOICE_PRESETS.length },
         models: { source: "fallback", count: CARTESIA_MODEL_PRESETS.length },
       },
+      error: "",
+    },
+    fish: {
+      voices: FISH_VOICE_PRESETS,
+      builtinVoices: FISH_VOICE_PRESETS,
+      customVoices: [],
+      models: FISH_MODEL_PRESETS,
       error: "",
     },
   });
@@ -564,7 +599,7 @@ export default function LlmSettingsPanel({ onStatus }) {
       return;
     }
 
-    if (!["elevenlabs", "cartesia"].includes(ttsProvider)) {
+    if (!["elevenlabs", "cartesia", "fish"].includes(ttsProvider)) {
       return;
     }
 
@@ -582,12 +617,8 @@ export default function LlmSettingsPanel({ onStatus }) {
           return;
         }
 
-        const fallbackVoices = ttsProvider === "elevenlabs"
-          ? ELEVENLABS_VOICE_PRESETS
-          : CARTESIA_VOICE_PRESETS;
-        const fallbackModels = ttsProvider === "elevenlabs"
-          ? ELEVENLABS_MODEL_PRESETS
-          : CARTESIA_MODEL_PRESETS;
+        const fallbackVoices = ttsVoicePresets(ttsProvider);
+        const fallbackModels = ttsModelPresets(ttsProvider);
 
         const voices = Array.isArray(data.voices) && data.voices.length
           ? data.voices
@@ -624,8 +655,8 @@ export default function LlmSettingsPanel({ onStatus }) {
                 current[ttsProvider]?.catalog && typeof current[ttsProvider].catalog === "object"
                   ? current[ttsProvider].catalog
                   : {
-                      voices: { source: "fallback", count: (ttsProvider === "elevenlabs" ? ELEVENLABS_VOICE_PRESETS : CARTESIA_VOICE_PRESETS).length },
-                      models: { source: ttsProvider === "cartesia" ? "fallback" : "unavailable", count: (ttsProvider === "elevenlabs" ? ELEVENLABS_MODEL_PRESETS : CARTESIA_MODEL_PRESETS).length },
+                      voices: { source: "fallback", count: ttsVoicePresets(ttsProvider).length },
+                      models: { source: ttsProvider === "cartesia" ? "fallback" : "unavailable", count: ttsModelPresets(ttsProvider).length },
                     },
               error: error.message || "Failed to load provider options.",
             },
@@ -1941,7 +1972,7 @@ export default function LlmSettingsPanel({ onStatus }) {
           <p className="settings-section-copy">
             {ttsDebugLockEnabled
               ? "Debug lock is active: only Cartesia credentials are enabled here."
-              : "Save ElevenLabs or Cartesia credentials once and reuse them across Voice Lab and chat playback."}
+              : "Save ElevenLabs, Cartesia, or Fish Audio credentials once and reuse them across Voice Lab and chat playback."}
           </p>
         </div>
 

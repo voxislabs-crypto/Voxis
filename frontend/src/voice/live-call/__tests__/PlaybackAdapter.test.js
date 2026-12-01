@@ -3,20 +3,49 @@ import assert from "node:assert/strict";
 
 import { createLiveCallPlaybackAdapter } from "../PlaybackAdapter.js";
 
-class MockAudioElement {
+function flush() {
+  return new Promise((resolve) => setImmediate(resolve));
+}
+
+class MockAudio {
   constructor() {
     this.src = "";
-    this.muted = false;
     this.volume = 1;
     this.playbackRate = 1;
-    this.paused = true;
+    this.muted = false;
+    this.currentTime = 0;
+    this.preload = "";
+    this.onended = null;
+    this.onplaying = null;
     this.playCalls = 0;
     this.pauseCalls = 0;
-    this.playShouldFail = false;
+    this.paused = true;
+    this.failPlay = false;
+    this.ended = false;
+    this.hidden = false;
+    this.isConnected = false;
+    this.attributes = {};
+    this.style = {};
+  }
+  getAttribute(name) {
+    return name === "src" ? this.src : this.attributes[name] ?? null;
+  }
+  setAttribute(name, value) {
+    this.attributes[name] = value;
+  }
+  removeAttribute(name) {
+    if (name === "src") {
+      this.src = "";
+    }
+    delete this.attributes[name];
+  }
+  load() {
+    this.ended = false;
+    this.currentTime = 0;
   }
   play() {
     this.playCalls += 1;
-    if (this.playShouldFail) {
+    if (this.failPlay) {
       return Promise.reject(new Error("play failed"));
     }
     this.paused = false;
@@ -28,91 +57,310 @@ class MockAudioElement {
   }
 }
 
-function installAudioMock() {
-  globalThis.HTMLAudioElement = MockAudioElement;
-}
-
 function createPlaybackAdapter(overrides = {}) {
-  const state = { urls: [], ended: [], errors: [] };
+  const element = new MockAudio();
+  let created = 0;
+  const state = { ended: [], errors: [], audible: 0, element, created: () => created };
   const adapter = createLiveCallPlaybackAdapter({
-    audioElement: () => audioElement,
-    setAudioUrl: (url) => state.urls.push(url),
+    createAudioElement: () => {
+      created += 1;
+      return element;
+    },
     getPlaybackRate: () => 1.25,
     onPlaybackEnded: () => state.ended.push(true),
     onPlaybackError: (error) => state.errors.push(error),
-    scheduleFrame: (fn) => fn(),
+    onAudibleStart: () => {
+      state.audible += 1;
+    },
+    scheduleRetry: (fn) => fn(),
     ...overrides,
   });
-  const audioElement = new MockAudioElement();
-  return { adapter, audioElement, state };
+  return { adapter, state, element };
 }
 
-test("starts phone playback through the injected shared audio element and hands off the audio URL", () => {
-  installAudioMock();
-  const { adapter, audioElement, state } = createPlaybackAdapter();
+test("plays a call clip on the owned element and leaves any shared element alone", async () => {
+  const shared = { src: "", playCalls: 0 };
+  const { adapter, state, element } = createPlaybackAdapter({
+    audioElement: () => shared,
+    setAudioUrl: () => {
+      throw new Error("call playback must not write the chat audio url");
+    },
+  });
 
-  adapter.start("/voice-audio/abc");
+  adapter.unlock();
+  adapter.start("blob:clip");
+  await flush();
 
-  assert.deepEqual(state.urls, ["/voice-audio/abc"]);
-  assert.equal(audioElement.src, "/voice-audio/abc");
-  assert.equal(audioElement.muted, false);
-  assert.equal(audioElement.volume, 1);
-  assert.equal(audioElement.playbackRate, 1.25);
-  assert.equal(audioElement.playCalls, 1);
+  assert.equal(state.created(), 1);
+  assert.equal(element.src, "blob:clip");
+  assert.equal(element.playbackRate, 1.25);
+  assert.equal(element.volume, 1);
+  assert.equal(element.playCalls, 2);
+  assert.equal(shared.src, "");
+  assert.equal(shared.playCalls, 0);
   assert.equal(state.ended.length, 0);
+  assert.equal(state.audible, 1);
 });
 
-test("notifies the coordinator when phone playback ends and stops notifying", () => {
-  installAudioMock();
-  const { adapter, state } = createPlaybackAdapter();
+test("unlocks the owned element during the call-start click", async () => {
+  const { adapter, element, state } = createPlaybackAdapter();
+
+  adapter.unlock();
+  await flush();
+
+  assert.equal(state.created(), 1);
+  assert.equal(element.playCalls, 1);
+  assert.equal(element.pauseCalls, 1);
+  assert.match(element.src, /^data:audio\/wav/);
+});
+
+test("notifies the coordinator when the owned clip ends and stops notifying", async () => {
+  const { adapter, element, state } = createPlaybackAdapter();
 
   adapter.start("/voice-audio/abc");
-  adapter.endOfPlayback();
+  await flush();
+  element.onended();
   assert.equal(state.ended.length, 1);
 
-  adapter.endOfPlayback();
+  element.onended();
   assert.equal(state.ended.length, 1);
 });
 
-test("does not notify playback end when playback was interrupted", () => {
-  installAudioMock();
-  const { adapter, state } = createPlaybackAdapter();
+test("does not notify playback end when playback was interrupted", async () => {
+  const { adapter, element, state } = createPlaybackAdapter();
 
   adapter.start("/voice-audio/abc");
+  await flush();
+  const ended = element.onended;
   adapter.interrupt();
+  ended?.();
   adapter.endOfPlayback();
+  assert.equal(state.ended.length, 0);
+  assert.ok(element.pauseCalls >= 1);
+});
+
+test("plays sentence blobs in index order and drops the queue on barge-in", async () => {
+  const { adapter, element, state } = createPlaybackAdapter();
+
+  assert.equal(adapter.enqueueSegment({ url: "blob:second", turnId: "turn-a", index: 1 }), true);
+  await flush();
+  assert.equal(element.playCalls, 0);
+
+  assert.equal(adapter.enqueueSegment({ url: "blob:first", turnId: "turn-a", index: 0 }), true);
+  await flush();
+  assert.equal(element.src, "blob:first");
+
+  element.onended();
+  await flush();
+  assert.equal(element.src, "blob:second");
+  assert.equal(state.ended.length, 0);
+
+  adapter.completeTurn("turn-a");
+  element.onended();
+  assert.equal(state.ended.length, 1);
+
+  adapter.interrupt();
+  assert.equal(adapter.queuedCount(), 0);
+  assert.equal(adapter.enqueueSegment({ url: "blob:late", turnId: "turn-a", index: 0 }), false);
+  assert.equal(adapter.enqueueSegment({ url: "blob:next", turnId: "turn-b", index: 0 }), true);
+  await flush();
+  assert.equal(element.src, "blob:next");
+});
+
+test("stops playback and drops a queued sentence on barge-in", async () => {
+  const { adapter, element, state } = createPlaybackAdapter();
+
+  adapter.enqueueSegment({ url: "blob:first", turnId: "turn-a", index: 0 });
+  adapter.enqueueSegment({ url: "blob:second", turnId: "turn-a", index: 1 });
+  await flush();
+  assert.equal(adapter.isPlaying(), true);
+  assert.equal(adapter.queuedCount(), 2);
+
+  adapter.interrupt();
+  assert.equal(adapter.isPlaying(), false);
+  assert.equal(adapter.queuedCount(), 0);
+  assert.ok(element.pauseCalls >= 1);
   assert.equal(state.ended.length, 0);
 });
 
 test("reports play failures and clears the phone playback token", async () => {
-  installAudioMock();
-  const { adapter, audioElement, state } = createPlaybackAdapter();
+  const { adapter, element, state } = createPlaybackAdapter();
+  element.failPlay = true;
 
-  audioElement.playShouldFail = true;
   adapter.start("/voice-audio/abc");
-  await new Promise((resolve) => setImmediate(resolve));
+  await flush();
 
   assert.equal(state.errors.length, 1);
   assert.equal(state.ended.length, 0);
+  assert.equal(adapter.isPlaying(), false);
 });
 
-test("stops phone playback and pauses the shared element", () => {
-  installAudioMock();
-  const { adapter, audioElement, state } = createPlaybackAdapter();
+test("stops phone playback and pauses the owned element", async () => {
+  const { adapter, element, state } = createPlaybackAdapter();
 
   adapter.start("/voice-audio/abc");
+  await flush();
   adapter.stop();
-  assert.equal(audioElement.pauseCalls, 1);
   adapter.endOfPlayback();
+  assert.ok(element.pauseCalls >= 1);
   assert.equal(state.ended.length, 0);
 });
 
-test("disposes the adapter so playback cannot start again", () => {
-  installAudioMock();
-  const { adapter, audioElement } = createPlaybackAdapter();
+test("disposes the adapter so playback cannot start again", async () => {
+  const { adapter, element } = createPlaybackAdapter();
 
   adapter.start("/voice-audio/abc");
   adapter.dispose();
   adapter.start("/voice-audio/abc");
-  assert.equal(audioElement.playCalls, 1);
+  await flush();
+  assert.equal(element.playCalls, 1);
+});
+
+test("emits playback start, play, and end stages with the turn correlation id", async () => {
+  const events = [];
+  const { adapter } = createPlaybackAdapter({
+    emitStage: (event) => events.push(event),
+  });
+
+  adapter.start("/voice-audio/abc", "turn-play-77");
+  await flush();
+  adapter.endOfPlayback("turn-play-77");
+
+  assert.deepEqual(
+    events.map((event) => ({ stage: event.stage, outcome: event.outcome, turnId: event.turnId })),
+    [
+      { stage: "playback.start", outcome: "success", turnId: "turn-play-77" },
+      { stage: "playback.play", outcome: "success", turnId: "turn-play-77" },
+      { stage: "playback.end", outcome: "success", turnId: "turn-play-77" },
+    ],
+  );
+  for (const event of events) {
+    assert.equal(typeof event.durationMs, "number");
+  }
+});
+
+test("does not emit playback end stage when playback was interrupted", () => {
+  const events = [];
+  const { adapter } = createPlaybackAdapter({
+    emitStage: (event) => events.push(event),
+  });
+
+  adapter.start("/voice-audio/abc", "turn-play-88");
+  adapter.interrupt();
+  adapter.endOfPlayback("turn-play-88");
+
+  assert.equal(events.length, 1);
+  assert.equal(events[0].stage, "playback.start");
+});
+
+test("plays the next reply after the first clip ended and ignores a leftover ended event", async () => {
+  const { adapter, element, state } = createPlaybackAdapter();
+
+  adapter.enqueueSegment({ url: "blob:first", turnId: "turn-a", index: 0 });
+  adapter.completeTurn("turn-a");
+  await flush();
+  element.onended();
+  assert.equal(state.ended.length, 1);
+  assert.equal(adapter.isPlaying(), false);
+
+  assert.equal(adapter.enqueueSegment({ url: "blob:second", turnId: "turn-b", index: 0 }), true);
+  element.ended = true;
+  element.currentTime = 1.2;
+  element.onended?.();
+  element.ended = false;
+  element.currentTime = 0;
+  assert.equal(state.ended.length, 1);
+  assert.equal(adapter.isPlaying(), true);
+  assert.equal(element.src, "blob:second");
+
+  await flush();
+  element.onended();
+  adapter.completeTurn("turn-b");
+  assert.equal(state.ended.length, 2);
+  assert.equal(adapter.isPlaying(), false);
+  assert.ok(element.playCalls >= 2);
+});
+
+test("releases the call when the element stays ended and never starts the next file", async () => {
+  const { adapter, element, state } = createPlaybackAdapter();
+  element.ended = true;
+  element.currentTime = 0;
+  const originalPlay = element.play.bind(element);
+  element.play = () => {
+    element.ended = true;
+    element.currentTime = 0;
+    return originalPlay();
+  };
+  element.load = () => {
+    element.ended = true;
+    element.currentTime = 0;
+  };
+
+  adapter.enqueueSegment({ url: "blob:stuck", turnId: "turn-b", index: 0 });
+  adapter.completeTurn("turn-b");
+  await flush();
+
+  assert.equal(state.errors.length, 1);
+  assert.equal(state.ended.length, 0);
+  assert.equal(adapter.isPlaying(), false);
+});
+
+test("a missing ended event still releases the call after the clip duration", async () => {
+  const pending = [];
+  const { adapter, element, state } = createPlaybackAdapter({
+    scheduleStall: (fn) => {
+      const id = pending.length;
+      pending.push(fn);
+      return id;
+    },
+    clearStall: (id) => {
+      pending[id] = null;
+    },
+  });
+  element.duration = 1.5;
+
+  adapter.enqueueSegment({ url: "blob:reply", turnId: "turn-b", index: 0 });
+  adapter.completeTurn("turn-b");
+  await flush();
+  assert.equal(adapter.isPlaying(), true);
+  assert.equal(state.ended.length, 0);
+
+  const live = pending.filter((fn) => typeof fn === "function");
+  assert.equal(live.length, 1);
+  live[0]();
+  assert.equal(state.ended.length, 1);
+  assert.equal(adapter.isPlaying(), false);
+});
+
+test("mounts the call element in the document without the hidden attribute", async () => {
+  const parent = {
+    children: [],
+    appendChild(node) {
+      this.children.push(node);
+      node.isConnected = true;
+      return node;
+    },
+  };
+  const { adapter, element } = createPlaybackAdapter({ mountTarget: parent });
+
+  adapter.unlock();
+
+  assert.equal(parent.children.length, 1);
+  assert.equal(parent.children[0], element);
+  assert.equal(element.hidden, false);
+  assert.equal(element.attributes["data-voxis-call-audio"], "true");
+  assert.equal(element.style.position, "fixed");
+  assert.notEqual(element.style.display, "none");
+});
+
+test("keeps playback running when the injected stage emitter throws", () => {
+  const { adapter } = createPlaybackAdapter({
+    emitStage: () => {
+      throw new Error("emitter boom");
+    },
+  });
+
+  adapter.start("/voice-audio/abc", "turn-play-99");
+  adapter.endOfPlayback("turn-play-99");
+  assert.equal(typeof adapter.isPlaying(), "boolean");
 });

@@ -1,0 +1,407 @@
+// Fish Audio HTTP speech. One prepared piece in, one WAV buffer out.
+// A long reply is split into paragraphs before this runs, so one ramble does
+// not have to finish inside a single request.
+// The model is a request header. A missing or unknown model stays on the free
+// model so a typo cannot fall through to paid s2.1-pro.
+
+import { splitIntoChunks } from "./chunkSpeech.js";
+
+export const FISH_TTS_URL = "https://api.fish.audio/v1/tts";
+export const FISH_FREE_MODEL = "s2.1-pro-free";
+export const FISH_DEFAULT_REFERENCE_ID = "109e27449de94aa5bcc1e44857d0563b";
+
+const FISH_LATENCY_MODES = new Set(["low", "normal", "balanced"]);
+// A paragraph around this size is one Fish call. Longer blocks are grouped
+// from whole sentences so a ramble does not sit in one 20s request.
+export const FISH_PARAGRAPH_CHAR_BUDGET = 480;
+const FISH_PARAGRAPH_PAUSE_MS = 360;
+
+export function resolveFishModel(requested, env = process.env) {
+  const raw = String(requested || "").trim();
+  const allowPaid = /^(1|true|on|yes)$/i.test(String(env?.FISH_ALLOW_PAID_MODEL || "").trim());
+  if (!raw || raw === FISH_FREE_MODEL) {
+    return { model: FISH_FREE_MODEL, modelCoerced: false };
+  }
+  if (allowPaid) {
+    return { model: raw, modelCoerced: false };
+  }
+  return { model: FISH_FREE_MODEL, modelCoerced: true };
+}
+
+export function resolveFishReferenceId(...candidates) {
+  for (const candidate of candidates) {
+    const id = String(candidate || "").trim();
+    if (id) return id;
+  }
+  return FISH_DEFAULT_REFERENCE_ID;
+}
+
+export function resolveFishLatency(value) {
+  const latency = String(value || "").trim().toLowerCase();
+  return FISH_LATENCY_MODES.has(latency) ? latency : "balanced";
+}
+
+function splitOversizedFishPiece(text, budget) {
+  const parts = [];
+  let remaining = String(text || "").trim();
+  while (remaining.length > budget) {
+    let splitAt = remaining.lastIndexOf(",", budget);
+    if (splitAt < Math.floor(budget * 0.45)) {
+      splitAt = remaining.lastIndexOf(" ", budget);
+    }
+    if (splitAt <= 0) splitAt = budget;
+    const part = remaining.slice(0, splitAt).replace(/^[,\s]+/, "").trim();
+    if (part) parts.push(part);
+    remaining = remaining.slice(splitAt).replace(/^[,\s]+/, "").trim();
+  }
+  if (remaining) parts.push(remaining);
+  return parts;
+}
+
+export function splitFishSpeech(text, { budget = FISH_PARAGRAPH_CHAR_BUDGET } = {}) {
+  const source = String(text || "").replace(/\r\n/g, "\n").trim();
+  const limit = Number.isFinite(Number(budget)) && Number(budget) >= 80
+    ? Math.round(Number(budget))
+    : FISH_PARAGRAPH_CHAR_BUDGET;
+  if (!source) return [];
+
+  const blocks = source
+    .split(/\n{2,}/)
+    .map((block) => block.replace(/[ \t]*\n[ \t]*/g, " ").trim())
+    .filter(Boolean);
+  const pieces = [];
+
+  for (const block of blocks) {
+    if (block.length <= limit) {
+      pieces.push(block);
+      continue;
+    }
+
+    const sentences = splitIntoChunks(block);
+    if (sentences.length <= 1) {
+      pieces.push(...splitOversizedFishPiece(block, limit));
+      continue;
+    }
+
+    let group = "";
+    const flush = () => {
+      if (!group) return;
+      pieces.push(group);
+      group = "";
+    };
+
+    for (const sentence of sentences) {
+      const sentenceText = String(sentence?.text || "").trim();
+      if (!sentenceText) continue;
+      if (sentenceText.length > limit) {
+        flush();
+        pieces.push(...splitOversizedFishPiece(sentenceText, limit));
+        continue;
+      }
+      const next = group ? `${group} ${sentenceText}` : sentenceText;
+      if (group && next.length > limit) {
+        flush();
+        group = sentenceText;
+      } else {
+        group = next;
+      }
+    }
+    flush();
+  }
+
+  return pieces.map((piece, index, all) => ({
+    text: piece,
+    pauseMs: index === all.length - 1 ? 0 : FISH_PARAGRAPH_PAUSE_MS,
+  }));
+}
+
+export async function speakFishParagraphs({ text, synthesize, onParagraph } = {}) {
+  const chunks = splitFishSpeech(text);
+  const speak = typeof synthesize === "function" ? synthesize : null;
+  if (!speak) {
+    throw fishError("Fish Audio has no speech function.", 500, "missing_synth");
+  }
+
+  const results = [];
+  const failures = [];
+  for (let index = 0; index < chunks.length; index += 1) {
+    const chunk = chunks[index];
+    try {
+      const audio = await speak({ text: chunk.text });
+      const paragraph = {
+        ...audio,
+        text: chunk.text,
+        index,
+        sentenceCount: chunks.length,
+        pauseMs: chunk.pauseMs,
+      };
+      results.push(paragraph);
+      if (typeof onParagraph === "function") {
+        await onParagraph(paragraph);
+      }
+    } catch (error) {
+      if (error?.name === "AbortError" || error?.ttsProviderCode === "aborted") {
+        throw error;
+      }
+      failures.push({
+        index,
+        message: String(error?.message || "Fish Audio paragraph failed."),
+        statusCode: Number(error?.statusCode || 502),
+        code: String(error?.ttsProviderCode || "paragraph_failed"),
+      });
+    }
+  }
+
+  if (!results.length) {
+    const first = failures[0] || {};
+    const error = fishError(
+      first.message || "Fish Audio returned no audio.",
+      first.statusCode || 502,
+      first.code || "paragraph_failed",
+    );
+    error.fishFailures = failures;
+    throw error;
+  }
+
+  return { results, failures };
+}
+
+export function encodeFishParagraphEvent(paragraph = {}) {
+  const buffer = Buffer.isBuffer(paragraph.buffer)
+    ? paragraph.buffer
+    : Buffer.from(paragraph.buffer || []);
+  const telemetry = paragraph.telemetry && typeof paragraph.telemetry === "object"
+    ? paragraph.telemetry
+    : {};
+
+  return {
+    event: "sentence",
+    index: Number(paragraph.index || 0),
+    sentenceCount: Number(paragraph.sentenceCount || 0),
+    pauseMs: Number(paragraph.pauseMs || 0),
+    text: String(paragraph.text || ""),
+    contentType: String(paragraph.contentType || "audio/wav"),
+    engine: String(paragraph.engine || telemetry.chosenEngine || "fish"),
+    sfxTimeline: Array.isArray(paragraph.sfx) ? paragraph.sfx : [],
+    telemetry: {
+      requested: telemetry.requested,
+      chosenEngine: telemetry.chosenEngine || paragraph.engine || "fish",
+      fallbackUsed: Boolean(telemetry.fallbackUsed),
+      fallbackFrom: telemetry.fallbackFrom,
+      fallbackReason: telemetry.fallbackReason,
+    },
+    audioBase64: buffer.toString("base64"),
+  };
+}
+
+export function clampFishSpeed(rate) {
+  const parsed = Number(rate);
+  const value = Number.isFinite(parsed) ? parsed : 1;
+  return Number(Math.min(2, Math.max(0.5, value)).toFixed(3));
+}
+
+function redactSecrets(text, secrets) {
+  let out = String(text || "");
+  for (const secret of secrets) {
+    const key = String(secret || "").trim();
+    if (key.length < 8) continue;
+    out = out.split(key).join("[redacted]");
+    out = out.split(`Bearer ${key}`).join("Bearer [redacted]");
+  }
+  return out;
+}
+
+function fishStatusCode(status) {
+  if (status === 400 || status === 401 || status === 402 || status === 429 || status === 503) {
+    return status;
+  }
+  return 502;
+}
+
+function fishProviderCode(status) {
+  if (status === 400) return "bad_request";
+  if (status === 401) return "unauthorized";
+  if (status === 402) return "payment_required";
+  if (status === 429) return "rate_limited";
+  if (status === 503) return "unavailable";
+  return "http_error";
+}
+
+function fishErrorMessage(status, safeBody) {
+  const detail = safeBody ? `: ${safeBody.slice(0, 300)}` : "";
+  if (status === 401) return `Fish Audio rejected the API key${detail}`;
+  if (status === 402) {
+    return `Fish Audio returned 402. Voxis did not switch to a paid model${detail}`;
+  }
+  if (status === 400) return `Fish Audio rejected the speech request${detail}`;
+  if (status === 429) return `Fish Audio rate limit reached${detail}`;
+  if (status === 503) return `Fish Audio is unavailable${detail}`;
+  return `Fish Audio failed with ${status}${detail}`;
+}
+
+function fishError(message, statusCode, code) {
+  const error = new Error(message);
+  error.statusCode = statusCode;
+  error.ttsProvider = "fish";
+  error.ttsProviderCode = code;
+  return error;
+}
+
+async function readAudioBody(response, markFirstByte) {
+  const body = response?.body;
+  if (body && typeof body.getReader === "function") {
+    const reader = body.getReader();
+    const chunks = [];
+    while (true) {
+      const next = await reader.read();
+      if (next.done) break;
+      const value = next.value;
+      if (value && value.byteLength) {
+        markFirstByte();
+        chunks.push(Buffer.from(value));
+      }
+    }
+    return Buffer.concat(chunks);
+  }
+
+  if (typeof response?.arrayBuffer === "function") {
+    const bytes = Buffer.from(await response.arrayBuffer());
+    if (bytes.length) markFirstByte();
+    return bytes;
+  }
+
+  throw fishError("Fish Audio response had no audio body.", 502, "empty_audio");
+}
+
+export async function synthesizeFishSpeech({
+  text,
+  apiKey,
+  referenceId,
+  model,
+  speed,
+  latency,
+  signal,
+  timeoutMs,
+  fetchImpl,
+} = {}) {
+  const key = String(apiKey || "").trim();
+  if (!key) {
+    throw fishError(
+      "Fish Audio needs an API key. Save it under Settings, LLM / Providers, Voice, Voice Provider Credentials, or set FISH_API_KEY.",
+      500,
+      "missing_key",
+    );
+  }
+
+  const spoken = String(text || "").trim();
+  if (!spoken) {
+    throw fishError("Fish Audio received empty text.", 400, "empty_text");
+  }
+
+  const resolved = resolveFishModel(model);
+  const voiceId = resolveFishReferenceId(referenceId);
+  const latencyMode = resolveFishLatency(latency);
+  const prosodySpeed = clampFishSpeed(speed);
+  const limitMs = Number.isFinite(Number(timeoutMs)) && Number(timeoutMs) > 0
+    ? Math.round(Number(timeoutMs))
+    : 20_000;
+
+  const controller = new AbortController();
+  let abortReason = "";
+  const timer = setTimeout(() => {
+    abortReason = abortReason || "timeout";
+    controller.abort();
+  }, limitMs);
+  const onCallerAbort = () => {
+    abortReason = "caller";
+    controller.abort();
+  };
+  if (signal) {
+    if (signal.aborted) onCallerAbort();
+    else signal.addEventListener("abort", onCallerAbort, { once: true });
+  }
+
+  const started = Date.now();
+  let firstByteMs = null;
+  const markFirstByte = () => {
+    if (firstByteMs == null) firstByteMs = Date.now() - started;
+  };
+  const doFetch = fetchImpl || globalThis.fetch;
+
+  try {
+    if (controller.signal.aborted && abortReason === "caller") {
+      throw fishError("Fish Audio request was cancelled.", 499, "aborted");
+    }
+
+    const response = await doFetch(FISH_TTS_URL, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${key}`,
+        "Content-Type": "application/json",
+        model: resolved.model,
+      },
+      body: JSON.stringify({
+        text: spoken,
+        reference_id: voiceId,
+        format: "wav",
+        latency: latencyMode,
+        normalize: true,
+        prosody: {
+          speed: prosodySpeed,
+          volume: 0,
+        },
+      }),
+      signal: controller.signal,
+    });
+
+    if (!response.ok) {
+      const raw = typeof response.text === "function"
+        ? await response.text().catch(() => "")
+        : "";
+      const safe = redactSecrets(raw, [key]);
+      const error = fishError(
+        fishErrorMessage(response.status, safe),
+        fishStatusCode(response.status),
+        fishProviderCode(response.status),
+      );
+      error.providerStatus = response.status;
+      throw error;
+    }
+
+    const buffer = await readAudioBody(response, markFirstByte);
+    if (!buffer.length) {
+      throw fishError("Fish Audio returned an empty audio file.", 502, "empty_audio");
+    }
+
+    return {
+      buffer,
+      contentType: "audio/wav",
+      engine: "fish",
+      byteLength: buffer.length,
+      firstByteMs: firstByteMs ?? (Date.now() - started),
+      totalMs: Date.now() - started,
+      model: resolved.model,
+      voiceId,
+      modelCoerced: resolved.modelCoerced,
+      latency: latencyMode,
+      speed: prosodySpeed,
+    };
+  } catch (error) {
+    if (error?.ttsProvider === "fish") throw error;
+    const aborted = error?.name === "AbortError" || controller.signal.aborted;
+    if (aborted) {
+      if (abortReason === "timeout" && !signal?.aborted) {
+        throw fishError(`Fish Audio timed out after ${limitMs}ms.`, 504, "timeout");
+      }
+      throw fishError("Fish Audio request was cancelled.", 499, "aborted");
+    }
+    throw fishError(
+      `Fish Audio request failed: ${redactSecrets(error?.message || "network error", [key])}`,
+      502,
+      "network_error",
+    );
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener?.("abort", onCallerAbort);
+  }
+}

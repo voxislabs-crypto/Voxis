@@ -88,6 +88,7 @@ import {
   shouldUseWebSearch,
   buildWebSearchPromptSection,
 } from "../services/webSearchService.js";
+import { collectPersonaDriveContext } from "../services/driveChatService.js";
 import {
   buildRateLimitFallbackReply,
   buildRateLimitNotice,
@@ -99,7 +100,7 @@ import { detectMemoryConflicts } from "../services/memoryConflictService.js";
 import { regulateReplyCadence } from "../services/cadenceRegulator.js";
 import { buildUtterancePlan } from "../services/utterancePlanService.js";
 import { extractRefinementSuggestions } from "../services/refinementSuggestionService.js";
-import { buildVoxisPrompt } from "../prompts/voxisSystemPrompt.js";
+import { buildVoxisPrompt, resolveGuideEditTarget } from "../prompts/voxisSystemPrompt.js";
 import { runUserContextTurn } from "../services/userContextTurn.js";
 import { buildUserContextPromptSection } from "../services/userContextPrompt.js";
 import {
@@ -145,6 +146,21 @@ const RECONDITION_CADENCE = {
 
 function getReconditionEvery(creativeContext) {
   return RECONDITION_CADENCE[creativeContext] ?? RECONDITION_CADENCE.default;
+}
+
+function guideTaskContext(body, editTarget) {
+  const recentContext = body?.recentGuideActions || body?.recentActions || [];
+  let contextStr = recentContext.length
+    ? `Recent modifications: ${JSON.stringify(recentContext.slice(-4))}`
+    : "";
+  if (body?.createMode) {
+    contextStr += " Task: create a persona. Use the same Voxis voice you use when modifying one.";
+  } else if (editTarget?.name) {
+    contextStr += ` Task: modify ${editTarget.name}. Use the same Voxis voice you use when creating one. Do not speak as ${editTarget.name}.`;
+  } else {
+    contextStr += " Task: create or modify a persona. Use the same Voxis voice for both. If they name an existing persona, modify it. If they describe a new one, create it.";
+  }
+  return contextStr;
 }
 
 function listGuideContextPersonas(limit = 15) {
@@ -387,22 +403,17 @@ export async function personaOpenerHandler(req, res, next) {
     let promptPackage;
 
     if (guideMode) {
-      // Special Voxis guide mode - use the meta architect prompt + neural handshake
-      const currentForContext = personality || null;
-      // Prefer passed list for better context, fallback to DB
+      // Same platform voice for create and modify. A create turn must not
+      // treat the currently open persona as the edit target.
+      const editTarget = req.body?.createMode ? null : personality;
       const passedPersonas = Array.isArray(req.body?.allPersonas) ? req.body.allPersonas : [];
       const available = passedPersonas.length > 0
         ? passedPersonas
         : listGuideContextPersonas();
-      const recentContext = req.body?.recentGuideActions || req.body?.recentActions || [];
-      let contextStr = recentContext.length ? `Recent modifications: ${JSON.stringify(recentContext.slice(-4))}` : "";
-      if (req.body?.createMode) {
-        contextStr += " User is currently in interactive persona creation mode with you. Confirm you are in creation mode and ask engaging questions.";
-      }
+      const contextStr = guideTaskContext(req.body, editTarget);
 
-      // Run lightweight Perception → Emotion hook (first layer of neural handshake)
       const handshake = runPerceptionEmotionHook(message || seed, {
-        selectedPersona: currentForContext,
+        selectedPersona: editTarget,
         lastEmotion: {},
       });
 
@@ -412,7 +423,7 @@ export async function personaOpenerHandler(req, res, next) {
       const emotionContext = `Current emotional lens from handshake: valence=${handshake.emotion.valence}, arousal=${handshake.emotion.arousal}, dominant=${handshake.emotion.dominant.join(", ")}. Suggested cues: ${JSON.stringify(handshake.emotion.suggestedCues)}. Response layer: ${responseLayer.negotiationNote || ""}`;
 
       const voxisSys = [
-        buildVoxisPrompt(currentForContext, available, `${contextStr}\n${emotionContext}`),
+        buildVoxisPrompt(editTarget, available, `${contextStr}\n${emotionContext}`),
         buildResponseStrategyPromptSection(responseStrategy),
       ].filter(Boolean).join("\n\n");
       promptPackage = {
@@ -495,7 +506,12 @@ export async function personaOpenerHandler(req, res, next) {
     });
 
     setImmediate(() => {
-      embedChatMessageAsync(storedAssistantMsg.id, reply).catch(() => {});
+      embedChatMessageAsync(storedAssistantMsg.id, reply).catch((err) => {
+        console.warn("[Chat] message embedding failed (non-fatal)", {
+          messageId: storedAssistantMsg.id,
+          error: String(err?.message || err || "unknown"),
+        });
+      });
     });
 
     return res.json({
@@ -692,6 +708,7 @@ async function generateReplyWithRecovery({
   inputTokenEstimate,
   contextWindow,
   maxTokens = null,
+  driveSection = "",
 }) {
   try {
     if (stream.enabled) {
@@ -788,6 +805,12 @@ async function generateReplyWithRecovery({
       history,
       sanitizedUserMessage,
     });
+    if (driveSection) {
+      retryMessages.splice(Math.max(retryMessages.length - 1, 0), 0, {
+        role: "system",
+        content: driveSection,
+      });
+    }
     rateLimit.retryMessageCount = retryMessages.length;
 
     try {
@@ -1249,16 +1272,17 @@ export async function chatHandler(req, res, next) {
     );
 
     if (guideMode) {
-      const currentForContext = personality || null;
-      const available = listGuideContextPersonas();
-      const recentContext = req.body?.recentGuideActions || req.body?.recentActions || [];
-      let contextStr = recentContext.length ? `Recent modifications: ${JSON.stringify(recentContext.slice(-4))}` : "";
-      if (req.body?.createMode) {
-        contextStr += " User is currently in interactive persona creation mode with you. Confirm you are in creation mode and ask engaging questions.";
-      }
+      // The guide stub is not the persona being edited. Modify turns use the
+      // persona the client named; create turns use the same voice with no target.
+      const editTarget = req.body?.createMode ? null : resolveGuideEditTarget(req.body);
+      const passedPersonas = Array.isArray(req.body?.allPersonas) ? req.body.allPersonas : [];
+      const available = passedPersonas.length > 0
+        ? passedPersonas
+        : listGuideContextPersonas();
+      const contextStr = guideTaskContext(req.body, editTarget);
 
       const handshake = runPerceptionEmotionHook(message, {
-        selectedPersona: currentForContext,
+        selectedPersona: editTarget,
         lastEmotion: {},
       });
 
@@ -1267,7 +1291,7 @@ export async function chatHandler(req, res, next) {
       const emotionContext = `Current emotional lens from handshake: valence=${handshake.emotion.valence}, arousal=${handshake.emotion.arousal}, dominant=${handshake.emotion.dominant.join(", ")}. Suggested cues: ${JSON.stringify(handshake.emotion.suggestedCues)}.`;
 
       const voxisSys = [
-        buildVoxisPrompt(currentForContext, available, `${contextStr}\n${emotionContext}`),
+        buildVoxisPrompt(editTarget, available, `${contextStr}\n${emotionContext}`),
         buildUserContextPromptSection(userContext),
         buildResponseStrategyPromptSection(responseStrategy),
       ].filter(Boolean).join("\n\n");
@@ -1439,14 +1463,14 @@ export async function chatHandler(req, res, next) {
         });
       });
     }
-    if (shouldRecondition) {
+    if (shouldRecondition && !isVoxisGuide) {
       messages.push({ role: "system", content: buildPersonaAnchor(personality) });
     }
 
     // Mood fragment injected as a late system message for recency-bias advantage.
     // Sits just before the user turn so it's the freshest contextual signal the
     // model sees when generating the response.
-    const moodFragment = moodToPromptFragment(newMood, moodBaseline);
+    const moodFragment = isVoxisGuide ? null : moodToPromptFragment(newMood, moodBaseline);
     if (moodFragment) {
       messages.push({ role: "system", content: moodFragment });
     }
@@ -1489,7 +1513,9 @@ export async function chatHandler(req, res, next) {
 
     // Singing instruction — injected as a late system message (decision already made in code).
     // Grok architecture: code decides, LLM gets a 1-sentence directive — no heavy prompt frame.
-    const singingInstruction = buildSingingInstruction(singingProfile, moodLabel.toLowerCase(), singingActive);
+    const singingInstruction = isVoxisGuide
+      ? null
+      : buildSingingInstruction(singingProfile, moodLabel.toLowerCase(), singingActive);
     if (singingInstruction) {
       messages.push({ role: "system", content: singingInstruction });
     }
@@ -1542,6 +1568,36 @@ export async function chatHandler(req, res, next) {
     }
 
     messages.push({ role: "user", content: message });
+
+    let driveReads = [];
+    let driveSection = "";
+    try {
+      const driveContext = await collectPersonaDriveContext({
+        messages,
+        mode: policy.activeMode,
+        onAccess(access) {
+          stream.write("drive", {
+            phase: "reading the drive",
+            access,
+          });
+        },
+      });
+      if (Array.isArray(driveContext?.messages)) {
+        messages.splice(0, messages.length, ...driveContext.messages);
+      }
+      driveReads = Array.isArray(driveContext?.accesses) ? driveContext.accesses : [];
+      driveSection = String(driveContext?.section || "");
+      streamedDebugData.driveReads = driveReads;
+      if (driveReads.length) {
+        stream.write("debug", {
+          phase: "drive",
+          debug: streamedDebugData,
+        });
+      }
+    } catch (error) {
+      console.error("[VOXIS] drive reader failed:", error?.message || error);
+    }
+
     const inputTokenEstimate = estimateMessagesTokenCount(messages);
     const contextWindow = estimateModelContextWindow(process.env.LLM_MODEL || "");
 
@@ -1569,6 +1625,7 @@ export async function chatHandler(req, res, next) {
       inputTokenEstimate,
       contextWindow,
       maxTokens: responseStrategy?.maxTokensHint ?? null,
+      driveSection,
     });
     let reply = generation.reply;
     let usage = generation.usage;
@@ -1747,8 +1804,18 @@ export async function chatHandler(req, res, next) {
     // Layer 2: embed both turns asynchronously so future personal/recall queries
     // can retrieve them via searchRawChatHistory. Fire-and-forget; never blocks response.
     setImmediate(() => {
-      embedChatMessageAsync(storedUserMsg.id, message).catch(() => {});
-      embedChatMessageAsync(storedAssistantMsg.id, reply).catch(() => {});
+      embedChatMessageAsync(storedUserMsg.id, message).catch((err) => {
+        console.warn("[Chat] message embedding failed (non-fatal)", {
+          messageId: storedUserMsg.id,
+          error: String(err?.message || err || "unknown"),
+        });
+      });
+      embedChatMessageAsync(storedAssistantMsg.id, reply).catch((err) => {
+        console.warn("[Chat] message embedding failed (non-fatal)", {
+          messageId: storedAssistantMsg.id,
+          error: String(err?.message || err || "unknown"),
+        });
+      });
     });
     const debugData = {
       goal: promptPackage.activeGoal,
@@ -1819,6 +1886,7 @@ export async function chatHandler(req, res, next) {
         directives: stateFlawStep.directives,
       },
       expressionSampling: sampled,
+      driveReads,
       webSearch: webSearchResult
         ? {
             query: webSearchResult.query,
@@ -1926,6 +1994,7 @@ export async function chatHandler(req, res, next) {
       // without needing to parse the debug event stream.
       voiceAdjustments: streamedDebugData.voiceAdjustments || null,
       singingActive: singingActive || false,
+      driveReads,
       webSearch: webSearchResult
         ? {
             query: webSearchResult.query,

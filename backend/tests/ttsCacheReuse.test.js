@@ -59,6 +59,32 @@ describe("tts session cache", () => {
     expect(readReusableTtsClip(7, "Hello there", profile)).toBeNull();
   });
 
+  it("does not replay a Fish clip for a different Fish voice id", () => {
+    const first = { engine: "fish", fishReferenceId: "voice-a" };
+    const second = { engine: "fish", fishReferenceId: "voice-b" };
+    rememberTtsClip(7, "Hello there", first, clip("fish", { chosenVoiceId: "voice-a" }));
+    expect(buildTtsCacheKey(7, "Hello there", first)).not.toBe(buildTtsCacheKey(7, "Hello there", second));
+    expect(readReusableTtsClip(7, "Hello there", first)?.blob).toBeInstanceOf(Blob);
+    expect(readReusableTtsClip(7, "Hello there", second)).toBeNull();
+  });
+
+  it("does not replay another engine for an explicit Fish request", () => {
+    const profile = { engine: "fish", fishReferenceId: "109e27449de94aa5bcc1e44857d0563b" };
+    rememberTtsClip(7, "Hello there", profile, clip("piper", { fallbackUsed: true }));
+    expect(cachedClipMatchesEngine(clip("piper", { fallbackUsed: true }), "fish")).toBe(false);
+    expect(readReusableTtsClip(7, "Hello there", profile)).toBeNull();
+  });
+
+  it("does not replay a Piper fallback for an explicit Sopro request", () => {
+    const profile = { engine: "sopro" };
+    rememberTtsClip(7, "Hello there", profile, clip("piper", {
+      fallbackUsed: true,
+      fallbackFrom: "sopro",
+    }));
+    expect(cachedClipMatchesEngine(clip("piper", { fallbackUsed: true }), "sopro")).toBe(false);
+    expect(readReusableTtsClip(7, "Hello there", profile)).toBeNull();
+  });
+
   it("does not replay ElevenLabs audio for an explicit Cartesia request", () => {
     const profile = {
       engine: "cartesia",

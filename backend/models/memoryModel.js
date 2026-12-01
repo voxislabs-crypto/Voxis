@@ -4,6 +4,8 @@ import {
   getEmbeddingModelName,
   isEmbeddingConfigured,
 } from "../services/llmService.js";
+import { isMemoryLayersEnabled } from "../services/dualRegulatorFlags.js";
+import { governRetrievedMemories, recentBeforeLongTerm } from "../services/dualRegulatorRetrieval.js";
 
 function parseEmbedding(value) {
   if (!value) {
@@ -245,9 +247,11 @@ function contentSimilarity(left, right) {
   return lexicalSimilarity(left?.content, right?.content);
 }
 
-function selectWithMmr(scored, limit) {
+function selectWithMmr(scored, limit, tieBreak = null) {
   const pool = [...scored].sort(
-    (left, right) => right.score - left.score || right.memory.id - left.memory.id,
+    (left, right) => right.score - left.score
+      || (tieBreak ? tieBreak(left, right) : 0)
+      || right.memory.id - left.memory.id,
   );
   const selected = [];
   const slots = Math.max(0, Number(limit) || 0);
@@ -441,7 +445,9 @@ export async function getRelevantPersonalityMemory(personalityId, query, limit =
     return getPersonalityMemory(personalityId, limit);
   }
 
-  const memories = listPersonalityMemoryRows(personalityId).filter(isMemoryEnabled);
+  const memories = governRetrievedMemories(
+    listPersonalityMemoryRows(personalityId).filter(isMemoryEnabled),
+  );
   if (memories.length === 0) {
     return [];
   }
@@ -466,7 +472,10 @@ export async function getRelevantPersonalityMemory(personalityId, query, limit =
       memory,
       score: getScoredMemory(memory, normalizedQuery, queryEmbedding),
     }))
-    .sort((left, right) => right.score - left.score || right.memory.importance - left.memory.importance || right.memory.id - left.memory.id)
+    .sort((left, right) => right.score - left.score
+      || right.memory.importance - left.memory.importance
+      || (isMemoryLayersEnabled() ? recentBeforeLongTerm(left, right) : 0)
+      || right.memory.id - left.memory.id)
     .slice(0, limit)
     .map(({ memory, score }) => ({ ...stripEmbedding(memory), _relevanceScore: score }));
 
@@ -476,7 +485,10 @@ export async function getRelevantPersonalityMemory(personalityId, query, limit =
 export async function retrieveMemories(personalityId, query, limit = 5, options = {}) {
   const nowMs = Number.isFinite(options.nowMs) ? options.nowMs : Date.now();
   const normalizedQuery = String(query || "").trim();
-  const memories = listPersonalityMemoryRows(personalityId).filter(isMemoryEnabled);
+  const memories = governRetrievedMemories(
+    listPersonalityMemoryRows(personalityId).filter(isMemoryEnabled),
+    nowMs,
+  );
   if (!memories.length || limit <= 0) return [];
 
   const embeddingProvided = Object.prototype.hasOwnProperty.call(options, "queryEmbedding");
@@ -501,7 +513,11 @@ export async function retrieveMemories(personalityId, query, limit = 5, options 
     };
   });
 
-  const picked = selectWithMmr(scored, limit);
+  const picked = selectWithMmr(
+    scored,
+    limit,
+    isMemoryLayersEnabled() ? recentBeforeLongTerm : null,
+  );
   stampMemoryAccess(picked.map((item) => item.memory.id));
   const readAccess = db.prepare(
     `SELECT lastAccessedAt, accessCount FROM personality_memory WHERE id = ?`,

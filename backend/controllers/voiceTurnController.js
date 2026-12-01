@@ -1,9 +1,16 @@
 import { getPersonalityById } from "../models/personalityModel.js";
 import { generateSpeechAudio } from "../services/ttsService.js";
 import { sanitizeVoiceProfile } from "../services/voiceProfileSanitizer.js";
-import { internalChatHandler } from "./internalChatController.js";
+import { internalChatHandler, persistAdvancedChatTurn, prepareInternalChatTurn } from "./internalChatController.js";
+import { emitVoiceStage, voiceMonotonicNow } from "../../frontend/src/voice/live-call/voiceTelemetry.js";
+import { VOICE_TURN_STREAM_MEDIA_TYPE } from "../../frontend/src/voice/live-call/voiceTurnStreamContract.js";
 import { readVoiceAudio, storeVoiceAudio } from "../services/voiceAudioStore.js";
 import { getAuthenticatedActor, resolveOwnedPersona } from "../gatekeeper/authorization.js";
+import {
+  createNdjsonResponseWriter,
+  isVoiceTurnStreamRequested,
+  runProgressiveSpeechTurn,
+} from "../services/voiceTurnStream.js";
 
 const MAX_TRANSCRIPT_CHARS = 16000;
 
@@ -35,8 +42,15 @@ function messagesForTurn(body, transcript) {
 // The phone voice layer's only door into the brain.
 // Steps the same per-user VAD as text chat, runs the same user-context layers and reply-length strategy, then speaks with that mood.
 // The live turn stores its user line and reply in chat_messages. It does not accept a voice-profile override.
+// stream:true evolves that same turn into sentence audio. Any other request keeps the JSON body.
 export async function voiceTurnHandler(req, res, next) {
+  if (isVoiceTurnStreamRequested(req.body)) {
+    return handleStreamingVoiceTurn(req, res, next);
+  }
   try {
+    const voiceTurnStartedAt = voiceMonotonicNow();
+    const voiceTurnTurnId = req.body?.turnId ?? null;
+
     const normalized = normalizeTranscript(req.body?.transcript);
     if (normalized.error) {
       return res.status(400).json({ error: normalized.error });
@@ -67,13 +81,41 @@ export async function voiceTurnHandler(req, res, next) {
       },
     };
 
-    await internalChatHandler({
-      body: chatBody,
-      advanceMood: true,
-      moodUserId: req.voiceAudioOwnerId ?? null,
-    }, chatRes, (error) => {
-      forwarded = error;
-    });
+    const internalStartedAt = voiceMonotonicNow();
+    let internalOutcome = "success";
+    let internalDurationMs = 0;
+    try {
+      await internalChatHandler({
+        body: chatBody,
+        advanceMood: true,
+        moodUserId: req.voiceAudioOwnerId ?? null,
+        llmTiming: (payload) => {
+          try {
+            emitVoiceStage({ ...payload, turnId: voiceTurnTurnId });
+          } catch {
+            /* telemetry must never break the turn */
+          }
+        },
+      }, chatRes, (error) => {
+        forwarded = error;
+      });
+      internalDurationMs = voiceMonotonicNow() - internalStartedAt;
+    } catch (error) {
+      internalDurationMs = voiceMonotonicNow() - internalStartedAt;
+      internalOutcome = "failure";
+      throw error;
+    }
+    try {
+      emitVoiceStage({
+        event: "voice.stage",
+        turnId: voiceTurnTurnId,
+        stage: "internal_chat",
+        durationMs: internalDurationMs,
+        outcome: internalOutcome,
+      });
+    } catch {
+      /* telemetry must never break the turn */
+    }
     if (forwarded) {
       return next(forwarded);
     }
@@ -96,6 +138,9 @@ export async function voiceTurnHandler(req, res, next) {
 
     const voiceProfile = sanitizeVoiceProfile(personality.voiceProfile, personality.voiceProfile);
     let audio;
+    const ttsStartedAt = voiceMonotonicNow();
+    let ttsOutcome = "success";
+    let ttsDurationMs = 0;
     try {
       audio = await generateSpeechAudio({
         personality,
@@ -103,7 +148,10 @@ export async function voiceTurnHandler(req, res, next) {
         voiceProfile,
         userId: req.voiceAudioOwnerId ?? null,
       });
+      ttsDurationMs = voiceMonotonicNow() - ttsStartedAt;
     } catch (error) {
+      ttsOutcome = "failure";
+      ttsDurationMs = voiceMonotonicNow() - ttsStartedAt;
       const status = Number(error?.statusCode || error?.status);
       if (Number.isInteger(status) && status >= 400 && status < 600) {
         return res.status(status).json({
@@ -112,16 +160,52 @@ export async function voiceTurnHandler(req, res, next) {
       }
       throw error;
     }
+    try {
+      emitVoiceStage({
+        event: "voice.stage",
+        turnId: voiceTurnTurnId,
+        stage: "tts",
+        durationMs: ttsDurationMs,
+        outcome: ttsOutcome,
+      });
+    } catch {
+      /* telemetry must never break the turn */
+    }
 
     if (!audio?.buffer || audio.buffer.length === 0) {
       return res.status(502).json({ error: "Speech generation returned no audio." });
     }
 
+    const storeStartedAt = voiceMonotonicNow();
     const id = storeVoiceAudio({
       buffer: audio.buffer,
       contentType: audio.contentType,
       ownerId: req.voiceAudioOwnerId ?? null,
     });
+    try {
+      emitVoiceStage({
+        event: "voice.stage",
+        turnId: voiceTurnTurnId,
+        stage: "audio_store",
+        durationMs: voiceMonotonicNow() - storeStartedAt,
+        outcome: "success",
+      });
+    } catch {
+      /* telemetry must never break the turn */
+    }
+
+    const voiceTurnDurationMs = voiceMonotonicNow() - voiceTurnStartedAt;
+    try {
+      emitVoiceStage({
+        event: "voice.stage",
+        turnId: voiceTurnTurnId,
+        stage: "voice_turn",
+        durationMs: voiceTurnDurationMs,
+        outcome: "success",
+      });
+    } catch {
+      /* telemetry must never break the turn */
+    }
 
     return res.json({
       text,
@@ -135,7 +219,149 @@ export async function voiceTurnHandler(req, res, next) {
       emotionFrame: audio?.telemetry?.emotionFrame || null,
     });
   } catch (error) {
+    try {
+      emitVoiceStage({
+        event: "voice.stage",
+        turnId: voiceTurnTurnId,
+        stage: "voice_turn",
+        durationMs: voiceMonotonicNow() - voiceTurnStartedAt,
+        outcome: "failure",
+      });
+    } catch {
+      /* telemetry must never break the turn */
+    }
     return next(error);
+  }
+}
+
+async function handleStreamingVoiceTurn(req, res, next) {
+  const voiceTurnStartedAt = voiceMonotonicNow();
+  const turnId = String(req.body?.turnId || "").trim()
+    || `voice-${Date.now().toString(36)}-${Math.random().toString(16).slice(2, 10)}`;
+  let settled = false;
+  try {
+    const normalized = normalizeTranscript(req.body?.transcript);
+    if (normalized.error) {
+      return res.status(400).json({ error: normalized.error });
+    }
+
+    const chatBody = {
+      personalityId: req.body?.personalityId,
+      messages: messagesForTurn(req.body, normalized.transcript),
+      turnId,
+    };
+    if (req.body?.temperature !== undefined) {
+      chatBody.temperature = req.body.temperature;
+    }
+    if (typeof req.body?.extraContext === "string") {
+      chatBody.extraContext = req.body.extraContext;
+    }
+
+    const prepared = await prepareInternalChatTurn({
+      body: chatBody,
+      advanceMood: true,
+      moodUserId: req.voiceAudioOwnerId ?? null,
+    });
+    if (!prepared.ok) {
+      return res.status(prepared.status).json({ error: prepared.error });
+    }
+
+    const storedPersonality = req.authorizedVoicePersonality || prepared.personality;
+    const personality = prepared.moodState
+      ? {
+        ...storedPersonality,
+        moodState: prepared.moodState,
+        mood: prepared.moodLabel || storedPersonality.mood,
+      }
+      : storedPersonality;
+    const voiceProfile = sanitizeVoiceProfile(personality.voiceProfile, personality.voiceProfile);
+
+    res.status(200);
+    res.setHeader("Content-Type", VOICE_TURN_STREAM_MEDIA_TYPE);
+    res.setHeader("Cache-Control", "no-cache, no-transform");
+    res.setHeader("Connection", "keep-alive");
+    res.setHeader("X-Accel-Buffering", "no");
+    res.setHeader("X-Voxis-Voice-Stream", "1");
+    if (typeof res.flushHeaders === "function") {
+      res.flushHeaders();
+    }
+    try {
+      res.socket?.setNoDelay?.(true);
+    } catch {
+      /* a missing socket must not block the turn */
+    }
+
+    const abortController = new AbortController();
+    // req "close" already fired: Express read the JSON body before this handler.
+    // The response close is the client disconnect, and it also fires after res.end().
+    const onClientGone = () => {
+      if (!settled && !res.writableEnded) {
+        abortController.abort("client_disconnect");
+      }
+    };
+    res.on?.("close", onClientGone);
+
+    const result = await runProgressiveSpeechTurn({
+      turnId,
+      prepared,
+      signal: abortController.signal,
+      writeEvent: createNdjsonResponseWriter(res),
+      synthesize: (text, context) => generateSpeechAudio({
+        personality,
+        text,
+        voiceProfile,
+        userId: req.voiceAudioOwnerId ?? null,
+        signal: context?.signal || null,
+      }),
+      persist: persistAdvancedChatTurn,
+      emitStage: (payload) => {
+        try {
+          emitVoiceStage(payload);
+        } catch {
+          /* telemetry must never break the turn */
+        }
+      },
+    });
+    settled = true;
+    try {
+      emitVoiceStage({
+        event: "voice.stage",
+        turnId,
+        stage: "voice_turn",
+        durationMs: voiceMonotonicNow() - voiceTurnStartedAt,
+        outcome: result?.status === "complete" ? "success" : (result?.status || "failure"),
+      });
+    } catch {
+      /* telemetry must never break the turn */
+    }
+    if (!res.writableEnded && typeof res.end === "function") {
+      res.end();
+    }
+    return undefined;
+  } catch (error) {
+    settled = true;
+    try {
+      emitVoiceStage({
+        event: "voice.stage",
+        turnId,
+        stage: "voice_turn",
+        durationMs: voiceMonotonicNow() - voiceTurnStartedAt,
+        outcome: "failure",
+      });
+    } catch {
+      /* telemetry must never break the turn */
+    }
+    if (!res.headersSent) {
+      return next(error);
+    }
+    try {
+      if (!res.writableEnded && typeof res.end === "function") {
+        res.end();
+      }
+    } catch {
+      /* the client already left */
+    }
+    return undefined;
   }
 }
 

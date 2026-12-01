@@ -489,7 +489,7 @@ node server.js
 | Variable | Purpose |
 |---|---|
 | `EMBEDDING_API_KEY` | Embeddings provider key; falls back to `LLM_API_KEY` |
-| `EMBEDDING_BASE_URL` | Embeddings endpoint (e.g., Ollama or compatible provider) |
+| `EMBEDDING_BASE_URL` | Embeddings endpoint (e.g., Ollama or compatible provider). When unset, embeddings use `LLM_BASE_URL`, then the default OpenRouter base URL. |
 | `EMBEDDING_MODEL` | Model name (e.g., `nomic-embed-text-v1.5`) |
 
 **TTS Engines:**

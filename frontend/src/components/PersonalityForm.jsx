@@ -1348,6 +1348,8 @@ export default function PersonalityForm({
             providerModel: form.providerModel,
             piperModelPath: editingPersonality?.voiceProfile?.piperModelPath || "",
             piperSpeaker: editingPersonality?.voiceProfile?.piperSpeaker ?? null,
+            fishReferenceId: String(editingPersonality?.voiceProfile?.fishReferenceId || "").trim(),
+            fishModel: String(editingPersonality?.voiceProfile?.fishModel || "").trim(),
           },
           expressionProfile: {
             preset: form.expressionPreset,

@@ -26,6 +26,8 @@ import { dominanceSpeechPercent } from "./spokenShift.js";
 import { extractIdentityStatement } from "./personaFromVoxis.js";
 import { buildUserContextPromptSection } from "./userContextPrompt.js";
 import { applyMaxTokensHint, buildResponseStrategyPromptSection } from "./responseStrategy.js";
+import { resolveInfluenceSection } from "./influenceNotes.js";
+import { loadActiveInfluenceNotes } from "./dualRegulatorLiveStore.js";
 
 export function getLlmConfig() {
   const envApiKey = String(process.env.LLM_API_KEY || "").trim();
@@ -495,7 +497,7 @@ async function resolveFallbackModel(config) {
   }
 }
 
-async function recoverFromBillingBlock({ failedConfig, messages, temperature, maxTokens, onToken, stream }) {
+async function recoverFromBillingBlock({ failedConfig, messages, temperature, maxTokens, onToken, stream, tools = null }) {
   const failures = [];
   for (const candidate of listBillingFallbackConfigs(failedConfig)) {
     const resolved = await resolveFallbackModel(candidate);
@@ -524,6 +526,7 @@ async function recoverFromBillingBlock({ failedConfig, messages, temperature, ma
           temperature,
           maxTokens,
           config: attemptConfig,
+          tools,
         });
 
       try {
@@ -640,7 +643,40 @@ function persistWorkingModel(config, model, models = config?.models) {
   }
 }
 
-async function requestChatCompletionOnce({ messages, temperature = 0.85, maxTokens = null, config }) {
+function normalizeToolCalls(raw) {
+  if (!Array.isArray(raw)) return [];
+  return raw.slice(0, 8).map((call, index) => {
+    const name = String(call?.function?.name || call?.name || "").trim();
+    if (!name) return null;
+    let args = call?.function?.arguments ?? call?.arguments ?? {};
+    if (typeof args !== "string") {
+      try {
+        args = JSON.stringify(args ?? {});
+      } catch {
+        args = "{}";
+      }
+    }
+    return {
+      id: String(call?.id || `call_${index + 1}`),
+      type: "function",
+      function: { name, arguments: args },
+    };
+  }).filter(Boolean);
+}
+
+function completionHasOutput(result) {
+  return Boolean(result?.reply) || (Array.isArray(result?.toolCalls) && result.toolCalls.length > 0);
+}
+
+export function isToolsUnsupportedError(error) {
+  if (error?.toolsUnsupported) return true;
+  const status = Number(error?.providerStatus || 0);
+  if (![400, 404, 422, 501].includes(status)) return false;
+  const text = String(error?.message || "").toLowerCase();
+  return /\btools?\b/.test(text) && /not support|unsupported|invalid|unknown|unrecognized|extra inputs/.test(text);
+}
+
+async function requestChatCompletionOnce({ messages, temperature = 0.85, maxTokens = null, config, tools = null }) {
   const { baseUrl, model, apiKey, provider } = config;
   const requestMessages = normalizeMessagesForProvider(messages, config);
 
@@ -652,14 +688,20 @@ async function requestChatCompletionOnce({ messages, temperature = 0.85, maxToke
     throw error;
   }
 
+  const payload = {
+    model,
+    messages: requestMessages,
+    temperature,
+  };
+  if (Array.isArray(tools) && tools.length) {
+    payload.tools = tools;
+    payload.tool_choice = "auto";
+  }
+
   const response = await fetch(`${baseUrl}/chat/completions`, {
     method: "POST",
     headers: buildLlmHeaders({ provider, baseUrl, apiKey }),
-    body: JSON.stringify(applyMaxTokensHint({
-      model,
-      messages: requestMessages,
-      temperature,
-    }, maxTokens)),
+    body: JSON.stringify(applyMaxTokensHint(payload, maxTokens)),
   });
 
   if (!response.ok) {
@@ -667,16 +709,21 @@ async function requestChatCompletionOnce({ messages, temperature = 0.85, maxToke
   }
 
   const data = await response.json();
-  const content = data?.choices?.[0]?.message?.content;
+  const message = data?.choices?.[0]?.message || {};
+  const toolCalls = Array.isArray(tools) && tools.length
+    ? normalizeToolCalls(message.tool_calls)
+    : [];
+  const content = typeof message.content === "string" ? message.content.trim() : "";
 
-  if (!content) {
+  if (!content && toolCalls.length === 0) {
     const error = new Error("LLM response did not include any message content.");
     error.statusCode = 502;
     throw error;
   }
 
   return {
-    reply: content.trim(),
+    reply: content,
+    toolCalls,
     usage: normalizeUsage(data?.usage),
     model: String(data?.model || model || "").trim() || model,
   };
@@ -700,7 +747,7 @@ function parseStreamChunk(line) {
   }
 }
 
-async function requestChatCompletion({ messages, temperature = 0.85, maxTokens = null, includeMeta = false }) {
+async function requestChatCompletion({ messages, temperature = 0.85, maxTokens = null, includeMeta = false, tools = null }) {
   const config = getLlmConfig();
   const candidateModels = [config.model, ...getFallbackModels(config)].filter(
     (model, index, list) => model && list.indexOf(model) === index,
@@ -730,12 +777,14 @@ async function requestChatCompletion({ messages, temperature = 0.85, maxTokens =
         temperature,
         maxTokens,
         config: attemptConfig,
+        tools,
       });
 
       persistWorkingModel(config, model, attemptConfig.models);
       if (includeMeta) {
         return {
           reply: result.reply,
+          toolCalls: result.toolCalls || [],
           usage: result.usage,
           model: result.model || model,
         };
@@ -751,11 +800,13 @@ async function requestChatCompletion({ messages, temperature = 0.85, maxTokens =
           temperature,
           maxTokens,
           stream: false,
+          tools,
         });
-        if (recovered?.reply) {
+        if (completionHasOutput(recovered)) {
           if (includeMeta) {
             return {
               reply: recovered.reply,
+              toolCalls: recovered.toolCalls || [],
               usage: recovered.usage,
               model: recovered.model,
             };
@@ -790,7 +841,7 @@ async function requestChatCompletion({ messages, temperature = 0.85, maxTokens =
   throw lastError;
 }
 
-async function requestChatCompletionStreamOnce({ messages, temperature = 0.85, maxTokens = null, onToken, config }) {
+async function requestChatCompletionStreamOnce({ messages, temperature = 0.85, maxTokens = null, onToken, config, signal = null }) {
   const { baseUrl, model, apiKey, provider } = config;
   const requestMessages = normalizeMessagesForProvider(messages, config);
 
@@ -811,6 +862,7 @@ async function requestChatCompletionStreamOnce({ messages, temperature = 0.85, m
       temperature,
       stream: true,
     }, maxTokens)),
+    signal: signal || undefined,
   });
 
   if (!response.ok) {
@@ -831,6 +883,13 @@ async function requestChatCompletionStreamOnce({ messages, temperature = 0.85, m
   let responseModel = String(model || "").trim() || model;
 
   while (true) {
+    if (signal?.aborted) {
+      await reader.cancel().catch(() => {});
+      const error = new Error("LLM stream aborted.");
+      error.name = "AbortError";
+      error.isAbort = true;
+      throw error;
+    }
     const { value, done } = await reader.read();
     buffer += decoder.decode(value || new Uint8Array(), { stream: !done });
 
@@ -888,7 +947,7 @@ async function requestChatCompletionStreamOnce({ messages, temperature = 0.85, m
   };
 }
 
-async function requestChatCompletionStream({ messages, temperature = 0.85, maxTokens = null, onToken, includeMeta = false }) {
+async function requestChatCompletionStream({ messages, temperature = 0.85, maxTokens = null, onToken, includeMeta = false, signal = null }) {
   const config = getLlmConfig();
   const candidateModels = [config.model, ...getFallbackModels(config)].filter(
     (model, index, list) => model && list.indexOf(model) === index,
@@ -919,6 +978,7 @@ async function requestChatCompletionStream({ messages, temperature = 0.85, maxTo
         maxTokens,
         onToken,
         config: attemptConfig,
+        signal,
       });
 
       persistWorkingModel(config, model, attemptConfig.models);
@@ -932,6 +992,9 @@ async function requestChatCompletionStream({ messages, temperature = 0.85, maxTo
 
       return result.reply;
     } catch (error) {
+      if (error?.name === "AbortError" || error?.isAbort || signal?.aborted) {
+        throw error;
+      }
       lastError = error;
       if (error?.isBillingBlocked) {
         const recovered = await recoverFromBillingBlock({
@@ -1454,6 +1517,18 @@ export async function generateChatCompletion(messages) {
   return requestChatCompletion({ messages, temperature: 0.85 });
 }
 
+export async function generateChatCompletionWithTools(messages, options = {}) {
+  const requested = Number(options?.temperature);
+  const temperature = Number.isFinite(requested) ? requested : 0.1;
+  return requestChatCompletion({
+    messages,
+    temperature,
+    maxTokens: options?.maxTokens ?? 700,
+    includeMeta: true,
+    tools: options?.tools,
+  });
+}
+
 export async function generateChatCompletionWithMeta(messages, options = {}) {
   const requested = Number(options?.temperature);
   const temperature = Number.isFinite(requested) ? requested : 0.85;
@@ -1470,12 +1545,15 @@ export async function generateChatCompletionStream(messages, onToken) {
 }
 
 export async function generateChatCompletionStreamWithMeta(messages, onToken, options = {}) {
+  const requested = Number(options?.temperature);
+  const temperature = Number.isFinite(requested) ? requested : 0.85;
   return requestChatCompletionStream({
     messages,
-    temperature: 0.85,
+    temperature,
     maxTokens: options?.maxTokens,
     onToken,
     includeMeta: true,
+    signal: options?.signal || null,
   });
 }
 
@@ -1914,7 +1992,7 @@ function buildVoiceGuardrails({
       "Keep the persona recognizable; do not flatten its voice into a polite neutral helper tone.",
     );
     guardrails.push(
-      "Let the current conversational turn determine how much of the persona's speech style, quirks, and spontaneous emotional color is expressed.",
+      "Match the emotional register the current mood and the user's request actually call for. Default to a natural, in-character tone when neither demands heightened expression. Do not force spontaneous emotional color on every turn.",
     );
     guardrails.push(
       "When confronted or dismissed, push back with personality and attitude that fits the character, while staying inside policy boundaries.",
@@ -2281,6 +2359,10 @@ export function buildPersonaPromptPackage(personality, memoryFacts = [], queryTe
     "",
     responseLengthSection ? "" : null,
     responseLengthSection || null,
+    resolveInfluenceSection({
+      notes: options.influenceNotes,
+      loadNotes: () => loadActiveInfluenceNotes(personality?.id),
+    }),
     "== CONTINUITY ==",
     `You maintain all of the above across the entire conversation without drift. You never describe your own personality traits out loud \u2014 you embody them.`,
   ]

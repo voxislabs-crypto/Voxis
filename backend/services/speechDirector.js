@@ -444,14 +444,23 @@ function injectSfxMarkers(text, personality, inputSeed, precisionMode) {
       const injectIndices = new Set();
       const sentenceCharCounts = sentences.map((sentence) => String(sentence || "").length);
       const totalChars = sentenceCharCounts.reduce((sum, len) => sum + len, 0) || 1;
-      
-      while (injectIndices.size < Math.min(injectCount, sentences.length)) {
-        let idx = Math.floor(hashString(`${inputSeed}:sfx:throughout:${injectIndices.size}`) * sentences.length);
+      const target = Math.min(injectCount, sentences.length);
+      let attempts = 0;
+      const attemptLimit = Math.max(target * 8, target + 4);
+
+      // The hash is deterministic. If a pick lands on a sentence already chosen,
+      // the old seed stayed the same and this loop never finished.
+      while (injectIndices.size < target && attempts < attemptLimit) {
+        const attempt = attempts;
+        attempts += 1;
+        let idx = Math.floor(hashString(`${inputSeed}:sfx:throughout:${attempt}`) * sentences.length);
         // For burps, try to avoid putting the very first one at sentence 0 so it doesn't always feel "at the beginning"
         if (selectedTag === "burp" && idx === 0 && sentences.length > 2 && injectIndices.size === 0) {
-          idx = 1 + Math.floor(hashString(`${inputSeed}:sfx:throughout:shift`) * (sentences.length - 1));
+          idx = 1 + Math.floor(hashString(`${inputSeed}:sfx:throughout:shift:${attempt}`) * (sentences.length - 1));
         }
-        injectIndices.add(idx);
+        if (idx >= 0 && idx < sentences.length) {
+          injectIndices.add(idx);
+        }
       }
 
       injectIndices.forEach((idx) => {

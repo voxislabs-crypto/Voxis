@@ -186,19 +186,16 @@ Implementation prerequisites:
 
 ## Remaining Partial Items (carry-forward)
 
-### Silent catch blocks (non-fatal, low priority)
-Three `setImmediate` catch blocks in `chatController.js` now log structured `console.warn` (done). Remaining: confirm no other silent `catch {}` or `catch (e) { /* ignore */ }` patterns exist in backend services — particularly `memoryConflictService.js`, `emotionMemoryDrift.js`.
+Closed 2026-11-29:
 
-### Unused backend routes
-`/api/research` and `/api/prosody` routes exist but have no active frontend callers. Before removing: confirm no external tooling/scripts call them. If confirmed dead, delete route files + controller to reduce surface area.
+- Silent catches: `memoryConflictService.js` and `emotionMemoryDrift.js` have none. Chat and internal-chat message embedding now log a non-fatal warning instead of an empty catch. Cleanup `unlink` failures stay quiet on purpose.
+- Research and prosody are live. The frontend calls `/research-profile`, `/youtube/search`, and `/personality/:id/prosody-template`. Do not delete those controllers.
+- `EMBEDDING_BASE_URL` fallback to `LLM_BASE_URL` is documented in the README env table and `backend/.env.example`.
+- A missing `CLERK_SECRET_KEY` logs a startup warning when the process is allowed to continue. Production still refuses to boot without Clerk keys unless `VOXIS_LOCAL` or `ALLOW_MISSING_CLERK_KEYS` is set. `backend/.env.example` exists.
+- ElevenLabs cancels the previous in-flight request for the same persona when a new one starts within 200 ms (`elevenLabsDedupe.js`).
 
-### Config weak points
-- `EMBEDDING_BASE_URL` falls back to `LLM_BASE_URL` if not set — document this in README env table
-- `CLERK_SECRET_KEY` absence fails silently on optional-auth routes; consider a startup warning log
-- No `.env.example` file exists — creates friction for new contributors
-
-### ElevenLabs concurrent debounce
-Under rapid user input, multiple in-flight ElevenLabs requests can race. Add a per-persona request deduplicator in `ttsService.js` (cancel previous in-flight request if same `personalityId` triggers a new one within 200 ms).
+### ElevenLabs replay control
+Manual replay can still be clicked while autoplay synthesis is in flight. The server cancels a second ElevenLabs call inside 200 ms. The button itself is not disabled for the whole in-flight clip.
 
 ---
 
@@ -288,3 +285,23 @@ This enables dynamic attach/detach of personalities without Voxis code changes.
 Done on the Voxis side: `POST /api/internal/chat` with shared-secret or loopback auth, persona prompt assembly, `extraContext` / `systemAppend`, and a non-streaming JSON reply. Tests cover auth, context injection, missing personality, and provider 429.
 
 Still on the CoE side: a `voxisProvider` that calls this endpoint per seat and puts the other proposals into `extraContext` on the critique round.
+
+---
+
+## Dual-regulator architecture (2026-11-29)
+
+Authorized and implemented in shadow mode. Live apply is off. Phase 9 is not started.
+
+Phase 8 activation gates are now tested: a promotion does not schedule another review, a chat memory write still finishes when both councils fail, and the fast cognition loop writes working memory without calling either council.
+
+`personality_memory` rows gain `layer` default `working`. They are not mass-promoted. Turning `VOXIS_MEMORY_COUNCIL` on later can select a persona that already has 12 or more working rows. Shadow reviews store `applied = 0`. Leave `VOXIS_MEMORY_COUNCIL_APPLY` and `VOXIS_INFLUENCE_APPLY` unset until a person reviews those logs.
+
+The plan is in `docs/dual-regulator/`:
+
+- `CURRENT_STATE.md` maps the proposal onto `personality_memory`, the 15-minute cognition loop, chat memory writes, mood, and the existing persona council helper.
+- `DESIGN.md` is the architecture: Cognitive Regulation Council, Memory Consolidation Council, the lifecycle manager, the fixed rubric, circularity rules, and failure behavior.
+- `IMPLEMENTATION_PLAN.md` is the build order. Schema stays additive. Both councils start in shadow mode. Memory transitions and influence notes turn on separately.
+
+Cognition may generate. Councils may evaluate. Policy may constrain. The system applies only validated changes. A council failure must leave ordinary chat and the fast loop running.
+
+Counsel of Echoes does not implement this. The sidecar stays `POST /api/internal/context` and `POST /api/internal/round`. The boundary note is in Counsel of Echoes `NEXT_STEPS.md` under "Voxis dual-regulator boundary."

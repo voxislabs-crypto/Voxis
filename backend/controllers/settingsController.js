@@ -326,6 +326,13 @@ const TTS_PROVIDER_META = {
     pricingNote: "Free tier available. Paid ~$0.65/million chars.",
     docsUrl: "https://play.cartesia.ai/voices",
   },
+  fish: {
+    name: "Fish Audio",
+    defaultVoiceId: "109e27449de94aa5bcc1e44857d0563b",
+    defaultModel: "s2.1-pro-free",
+    pricingNote: "s2.1-pro-free is $0. A missing model header is billed as paid s2.1-pro. Voxis sends the free model unless FISH_ALLOW_PAID_MODEL is set.",
+    docsUrl: "https://docs.fish.audio/",
+  },
 };
 
 function getActiveTtsProviderMeta() {

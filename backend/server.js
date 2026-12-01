@@ -28,6 +28,7 @@ import sourceInspectorRoutes from "./routes/sourceInspectorRoutes.js";
 import { initSfxCache } from "./services/sfxCacheService.js";
 import { getTtsHealthStatus, preloadKokoro } from "./services/ttsService.js";
 import { startCognitionLoop } from "./services/cognitionLoopService.js";
+import { startDualRegulatorSchedulers } from "./services/dualRegulatorScheduler.js";
 import { clerkVerify } from "./middleware/requireAuth.js";
 import { createCorsOriginValidator } from "./gatekeeper/corsPolicy.js";
 import {
@@ -237,6 +238,8 @@ async function startServer() {
       intervalMinutes: cognitionStatus.config.intervalMinutes,
       nextRunAt: cognitionStatus.nextRunAt,
     });
+    const regulatorStatus = startDualRegulatorSchedulers();
+    console.log("[DualRegulator] schedulers", regulatorStatus);
   });
   // OpenVoice on CPU can take several minutes. The default request timeout
   // closes that socket while the clip is still synthesizing.

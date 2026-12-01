@@ -509,6 +509,114 @@ describe("stepMoodDetailed diagnostics", () => {
   });
 });
 
+describe("signal-aware mood scaling", () => {
+  const baseline = { valence: 0.2, arousal: 0.1, dominance: 0.4 };
+  const heldGrudge = {
+    id: "g-idle",
+    thought: "They still have not called.",
+    triggerKeywords: ["called"],
+    drainKeywords: ["i'm sorry"],
+    charge: 1,
+    presentation: "held",
+    addressed: false,
+    source: "idle",
+  };
+
+  it("raises kind recovery on calm signals and keeps insults on the slow curve", async () => {
+    const neutral = await stepMoodDetailed({
+      currentMood: { ...baseline },
+      baseline,
+      message: NEUTRAL_MESSAGE,
+      personality: KIND,
+    });
+    const praise = await stepMoodDetailed({
+      currentMood: { ...baseline },
+      baseline,
+      message: PRAISE_MESSAGE,
+      personality: KIND,
+    });
+    const warmth = await stepMoodDetailed({
+      currentMood: { ...baseline },
+      baseline,
+      message: "Thank you, I appreciate you.",
+      personality: KIND,
+    });
+    const easing = await stepMoodDetailed({
+      currentMood: { ...baseline },
+      baseline,
+      message: DEESCALATION_MESSAGE,
+      personality: KIND,
+    });
+    const insult = await stepMoodDetailed({
+      currentMood: { ...baseline },
+      baseline,
+      message: INSULT_MESSAGE,
+      personality: KIND,
+    });
+
+    for (const step of [neutral, praise, warmth, easing]) {
+      expect(step.diagnostics.decayRate).toBeGreaterThanOrEqual(0.12);
+      expect(step.diagnostics.decayRate).toBeLessThanOrEqual(0.15);
+    }
+    expect(insult.diagnostics.decayRate).toBeLessThan(0.08);
+  });
+
+  it("shrinks a factual correction and leaves a hostile line at full strength", async () => {
+    const correction = await stepMoodDetailed({
+      currentMood: { ...baseline },
+      baseline,
+      message: "Actually the housing changed, but I'm fine and nothing is riding on you.",
+      personality: KIND,
+    });
+    const insult = await stepMoodDetailed({
+      currentMood: { ...baseline },
+      baseline,
+      message: INSULT_MESSAGE,
+      personality: KIND,
+    });
+    const spiked = await stepMoodDetailed({
+      currentMood: { ...baseline },
+      baseline,
+      message: "Go fuck off.",
+      personality: KIND,
+    });
+
+    expect(correction.diagnostics.signal.type).toBe("neutral");
+    expect(correction.diagnostics.impactScale).toBe(0.4);
+    expect(insult.diagnostics.impactScale).toBe(1);
+    expect(spiked.diagnostics.impactScale).toBe(1);
+    expect(Math.abs(correction.diagnostics.finalEvent.dominanceImpact))
+      .toBeLessThan(Math.abs(insult.diagnostics.finalEvent.dominanceImpact));
+  });
+
+  it("applies only 40 percent of a held grudge on neutral and deescalating turns", async () => {
+    const calm = await stepMoodDetailed({
+      currentMood: { ...baseline, grudges: [heldGrudge] },
+      baseline,
+      message: NEUTRAL_MESSAGE,
+      personality: KIND,
+    });
+    const easing = await stepMoodDetailed({
+      currentMood: { ...baseline, grudges: [heldGrudge] },
+      baseline,
+      message: DEESCALATION_MESSAGE,
+      personality: KIND,
+    });
+    const insult = await stepMoodDetailed({
+      currentMood: { ...baseline, grudges: [heldGrudge] },
+      baseline,
+      message: INSULT_MESSAGE,
+      personality: KIND,
+    });
+
+    expect(calm.diagnostics.grudgeVad.scale).toBe(0.4);
+    expect(easing.diagnostics.grudgeVad.scale).toBe(0.4);
+    expect(insult.diagnostics.grudgeVad.scale).toBe(1);
+    expect(calm.diagnostics.grudgeVad.arousalImpact).toBeCloseTo(insult.diagnostics.grudgeVad.arousalImpact * 0.4, 5);
+    expect(calm.mood.grudges.length).toBeGreaterThan(0);
+  });
+});
+
 describe("stress and grudges", () => {
   const baseline = { valence: 0.2, arousal: 0.1, dominance: 0.3 };
 

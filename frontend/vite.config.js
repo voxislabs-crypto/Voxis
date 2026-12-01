@@ -75,6 +75,17 @@ export default defineConfig(({ command }) => ({
         secure: false,
         timeout: 900000,
         proxyTimeout: 900000,
+        // Multi-sentence Sopro replies are NDJSON on this route. The first
+        // sentence must pass through before the rest of the reply is spoken.
+        configure: (proxy) => {
+          proxy.on("proxyRes", (proxyRes) => {
+            const type = String(proxyRes.headers["content-type"] || "");
+            if (type.includes("application/x-ndjson")) {
+              proxyRes.headers["cache-control"] = "no-cache, no-transform";
+              proxyRes.headers["x-accel-buffering"] = "no";
+            }
+          });
+        },
       },
       "/personality-preference": {
         target: backendUrl,
@@ -105,6 +116,17 @@ export default defineConfig(({ command }) => ({
         secure: false,
         timeout: 900000,
         proxyTimeout: 900000,
+        // Sentence audio is NDJSON on this same POST. Don't let a proxy cache it
+        // into one buffered body before the browser can play the first segment.
+        configure: (proxy) => {
+          proxy.on("proxyRes", (proxyRes) => {
+            const type = String(proxyRes.headers["content-type"] || "");
+            if (type.includes("application/x-ndjson")) {
+              proxyRes.headers["cache-control"] = "no-cache, no-transform";
+              proxyRes.headers["x-accel-buffering"] = "no";
+            }
+          });
+        },
       },
       "/voice-audio": {
         target: backendUrl,
@@ -120,6 +142,8 @@ export default defineConfig(({ command }) => ({
         target: backendUrl,
         changeOrigin: true,
         secure: false,
+        timeout: 900000,
+        proxyTimeout: 900000,
       },
       "/voice-presets": {
         target: backendUrl,

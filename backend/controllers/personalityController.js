@@ -740,7 +740,7 @@ ${mannerismItems.length ? `\nUse these naturally in about ${mannerismFrequencyPc
 State Flaws:
 
 ${stateFlaws?.intoxication?.enabled
-  ? `- Intoxication active at ${Math.round((Number(stateFlaws.intoxication.level) || 0) * 100)}% intensity.`
+  ? `- Intoxication active at ${Math.round((Number(stateFlaws.intoxication.level) || 0) * 100)}% intensity. Drinking is a standing habit; the level rises with conversation length and any mention of alcohol, and speech becomes looser, more interrupted, and less precise as it climbs.`
   : "- None active"}
 
 Research Notes:
@@ -918,7 +918,7 @@ export function updateVoiceProfileHandler(req, res, next) {
 
     const updated = updatePersonalityVoiceProfile(
       personalityId,
-      sanitizeVoiceProfile(req.body.voiceProfile),
+      sanitizeVoiceProfile(req.body.voiceProfile, personality.voiceProfile),
     );
 
     return res.json(updated);
@@ -975,8 +975,8 @@ export function updatePersonalityHandler(req, res, next) {
         : sanitizeItems(existing.values);
     const voiceProfile =
       req.body.voiceProfile !== undefined
-        ? sanitizeVoiceProfile(req.body.voiceProfile)
-        : sanitizeVoiceProfile(existing.voiceProfile);
+        ? sanitizeVoiceProfile(req.body.voiceProfile, existing.voiceProfile)
+        : sanitizeVoiceProfile(existing.voiceProfile, existing.voiceProfile);
     const expressionProfile =
       req.body.expressionProfile !== undefined
         ? sanitizeExpressionProfile(req.body.expressionProfile)

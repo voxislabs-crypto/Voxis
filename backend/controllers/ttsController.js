@@ -1,5 +1,6 @@
 import { getAuthenticatedActor, resolveOwnedPersona } from "../gatekeeper/authorization.js";
 import {
+  chatUsesSopro,
   generateSpeechAudio,
   personaHasOpenVoiceReference,
   getTtsHealthStatus,
@@ -10,6 +11,14 @@ import {
   listProviderOptions,
 } from "../services/ttsService.js";
 import { sanitizeVoiceProfile } from "../services/voiceProfileSanitizer.js";
+import { splitIntoChunks } from "../services/chunkSpeech.js";
+import { encodeSoproSentenceEvent, synthesizeSoproSentences } from "../services/soproAdapter.js";
+import {
+  encodeFishParagraphEvent,
+  speakFishParagraphs,
+  splitFishSpeech,
+} from "../services/fishAudioAdapter.js";
+import { buildGuideSpeechRequest } from "../services/guideVoice.js";
 
 function setEncodedHeader(res, name, value, { maxBytes = 1800 } = {}) {
   const normalized = String(value || "");
@@ -77,7 +86,11 @@ function isTtsDebugLockEnabled() {
 const DEFAULT_TTS_REQUEST_TIMEOUT_MS = 60_000;
 const OPENVOICE_REQUEST_TIMEOUT_MS = 12 * 60 * 1000;
 
-function getTtsRequestTimeoutMs(voiceProfile, personality) {
+function getTtsRequestTimeoutMs(voiceProfile, personality, surface = "") {
+  if (chatUsesSopro(voiceProfile, personality, surface)) {
+    const configured = Number(process.env.SOPRO_REQUEST_TIMEOUT_MS || 240000);
+    return Number.isFinite(configured) ? Math.max(30_000, Math.round(configured)) : 240000;
+  }
   const engine = inferRequestedEngine(voiceProfile);
   const usesClone = engine === "openvoice"
     || ((engine === "auto" || engine === "kokoro") && personaHasOpenVoiceReference(personality));
@@ -108,13 +121,26 @@ function inferRequestedEngine(voiceProfile = {}) {
 }
 
 async function generateSpeechAudioWithTimeout(options, timeoutMs) {
+  const controller = new AbortController();
+  const callerSignal = options?.signal;
+  const onCallerAbort = () => controller.abort(callerSignal?.reason || "aborted");
+  if (callerSignal) {
+    if (callerSignal.aborted) controller.abort(callerSignal.reason || "aborted");
+    else callerSignal.addEventListener("abort", onCallerAbort, { once: true });
+  }
+
   let timer = null;
+  const work = generateSpeechAudio({
+    ...options,
+    signal: controller.signal,
+  });
 
   try {
     return await Promise.race([
-      generateSpeechAudio(options),
+      work,
       new Promise((_, reject) => {
         timer = setTimeout(() => {
+          controller.abort("timeout");
           const error = new Error(
             `Speech synthesis timed out after ${timeoutMs}ms before the provider returned audio. Try shorter text, enable sentence chunking in playback, or increase TTS_REQUEST_TIMEOUT_MS.`,
           );
@@ -130,6 +156,8 @@ async function generateSpeechAudioWithTimeout(options, timeoutMs) {
     if (timer) {
       clearTimeout(timer);
     }
+    callerSignal?.removeEventListener?.("abort", onCallerAbort);
+    work.catch(() => {});
   }
 }
 
@@ -184,6 +212,166 @@ export async function listProviderOptionsHandler(req, res, next) {
   }
 }
 
+async function writeSoproSentenceStream(req, res, options, timeoutMs) {
+  res.setHeader("Content-Type", "application/x-ndjson; charset=utf-8");
+  res.setHeader("Cache-Control", "no-cache, no-transform");
+  res.setHeader("X-Accel-Buffering", "no");
+  res.setHeader("X-Voxis-Tts-Sentence-Stream", "1");
+  if (typeof res.flushHeaders === "function") {
+    res.flushHeaders();
+  }
+
+  let disconnected = false;
+  const markClosed = () => {
+    if (!res.writableEnded) disconnected = true;
+  };
+  res.on("close", markClosed);
+
+  const writeLine = async (payload) => {
+    if (disconnected || res.writableEnded) return false;
+    const ok = res.write(`${JSON.stringify(payload)}\n`);
+    if (!ok) {
+      await new Promise((resolve) => res.once("drain", resolve));
+    }
+    return !disconnected && !res.writableEnded;
+  };
+
+  try {
+    const results = await synthesizeSoproSentences({
+      text: options.text,
+      personalityId: options.personality?.id,
+      synthesize: ({ text }) => generateSpeechAudioWithTimeout({
+        ...options,
+        text,
+      }, timeoutMs),
+      onSentenceReady: async (sentence) => {
+        if (disconnected) {
+          const error = new Error("Client closed the Sopro sentence stream.");
+          error.name = "AbortError";
+          throw error;
+        }
+        await writeLine(encodeSoproSentenceEvent(sentence));
+      },
+    });
+    await writeLine({ event: "done", sentenceCount: results.length });
+    res.end();
+  } catch (error) {
+    if (res.writableEnded) return;
+    if (error?.name === "AbortError") {
+      res.end();
+      return;
+    }
+    await writeLine({
+      event: "error",
+      message: String(error?.message || "Sopro sentence failed."),
+    });
+    res.end();
+  } finally {
+    res.off("close", markClosed);
+  }
+}
+
+async function writeFishParagraphStream(req, res, options, timeoutMs) {
+  res.setHeader("Content-Type", "application/x-ndjson; charset=utf-8");
+  res.setHeader("Cache-Control", "no-cache, no-transform");
+  res.setHeader("X-Accel-Buffering", "no");
+  res.setHeader("X-Voxis-Tts-Sentence-Stream", "1");
+  res.setHeader("X-Voxis-Tts-Engine", "fish");
+  if (typeof res.flushHeaders === "function") {
+    res.flushHeaders();
+  }
+
+  let disconnected = false;
+  const abort = new AbortController();
+  const markClosed = () => {
+    if (!res.writableEnded) {
+      disconnected = true;
+      abort.abort("client_disconnect");
+    }
+  };
+  res.on("close", markClosed);
+
+  const writeLine = async (payload) => {
+    if (disconnected || res.writableEnded) return false;
+    const ok = res.write(`${JSON.stringify(payload)}\n`);
+    if (!ok) {
+      await new Promise((resolve) => res.once("drain", resolve));
+    }
+    return !disconnected && !res.writableEnded;
+  };
+
+  try {
+    const outcome = await speakFishParagraphs({
+      text: options.text,
+      synthesize: ({ text }) => generateSpeechAudioWithTimeout({
+        ...options,
+        text,
+        signal: abort.signal,
+      }, timeoutMs),
+      onParagraph: async (paragraph) => {
+        if (disconnected) {
+          const error = new Error("Client closed the Fish paragraph stream.");
+          error.name = "AbortError";
+          error.ttsProviderCode = "aborted";
+          throw error;
+        }
+        await writeLine(encodeFishParagraphEvent(paragraph));
+      },
+    });
+    await writeLine({
+      event: "done",
+      sentenceCount: outcome.results.length,
+      skipped: outcome.failures.length,
+    });
+    res.end();
+  } catch (error) {
+    if (res.writableEnded) return;
+    if (error?.name === "AbortError" || error?.ttsProviderCode === "aborted") {
+      res.end();
+      return;
+    }
+    await writeLine({
+      event: "error",
+      message: String(error?.message || "Fish Audio paragraph failed."),
+    });
+    res.end();
+  } finally {
+    res.off("close", markClosed);
+  }
+}
+
+export async function generateGuideSpeechHandler(req, res, next) {
+  try {
+    const request = buildGuideSpeechRequest(req.body?.text);
+    if (!request.text) {
+      return res.status(400).json({ error: "Text is required for speech generation." });
+    }
+    if (!request.voiceProfile.piperModelPath) {
+      return res.status(500).json({
+        error: "The guide Piper voice is not installed.",
+      });
+    }
+
+    const timeoutMs = getTtsRequestTimeoutMs(request.voiceProfile, request.personality, null);
+    const audio = await generateSpeechAudioWithTimeout({
+      personality: request.personality,
+      text: request.text,
+      voiceProfile: request.voiceProfile,
+      speechHint: "",
+      userId: null,
+      surface: null,
+    }, timeoutMs);
+
+    res.setHeader("Content-Type", audio.contentType || "audio/wav");
+    res.setHeader("Cache-Control", "no-store");
+    res.setHeader("X-Voxis-Tts-Engine", audio.engine || "piper");
+    res.setHeader("X-Voxis-Guide-Voice", "en_US-amy-medium");
+    return res.send(audio.buffer);
+  } catch (error) {
+    return next(error);
+  }
+}
+
 export async function generateSpeechHandler(req, res, next) {
   try {
     const personalityId = Number(req.params.id);
@@ -228,13 +416,43 @@ export async function generateSpeechHandler(req, res, next) {
     }
 
     const actor = getAuthenticatedActor(req);
+    const chatReply = req.body?.chatReply === true;
+    const surface = chatReply ? "chat" : null;
+    const timeoutMs = getTtsRequestTimeoutMs(voiceProfile, personality, surface);
+    if (
+      chatReply
+      && inferRequestedEngine(voiceProfile) === "fish"
+      && splitFishSpeech(text).length > 1
+    ) {
+      await writeFishParagraphStream(req, res, {
+        personality,
+        text,
+        voiceProfile,
+        speechHint,
+        userId: actor?.localUserId ?? null,
+        surface: "chat",
+      }, timeoutMs);
+      return;
+    }
+    if (chatReply && chatUsesSopro(voiceProfile, personality, "chat") && splitIntoChunks(text).length > 1) {
+      await writeSoproSentenceStream(req, res, {
+        personality,
+        text,
+        voiceProfile,
+        speechHint,
+        userId: actor?.localUserId ?? null,
+        surface: "chat",
+      }, timeoutMs);
+      return;
+    }
     const audio = await generateSpeechAudioWithTimeout({
       personality,
       text,
       voiceProfile,
       speechHint,
       userId: actor?.localUserId ?? null,
-    }, getTtsRequestTimeoutMs(voiceProfile, personality));
+      surface,
+    }, timeoutMs);
 
     res.setHeader("Content-Type", audio.contentType);
     res.setHeader("Cache-Control", "no-store");

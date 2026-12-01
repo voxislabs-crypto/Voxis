@@ -2,12 +2,14 @@ import { readFileSync } from "fs";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { BRIEF_SAFETY_CEILING } from "../services/responseStrategy.js";
+import { disableVoiceStage, enableVoiceStage, onVoiceStage } from "../../frontend/src/voice/live-call/voiceTelemetry.js";
 
 const mockGetPersonalityById = vi.fn();
 const mockGetRelevantPersonalityMemory = vi.fn();
 const mockUpsertMemoryFact = vi.fn();
 const mockBuildPersonaPromptPackage = vi.fn();
 const mockGenerateChatCompletionWithMeta = vi.fn();
+const mockGenerateChatCompletionStreamWithMeta = vi.fn();
 const mockMoodFromLabel = vi.fn();
 const mockMoodToLabel = vi.fn();
 const mockMoodToPromptFragment = vi.fn();
@@ -42,6 +44,7 @@ vi.mock("../models/chatModel.js", () => ({
 vi.mock("../services/llmService.js", () => ({
   buildPersonaPromptPackage: mockBuildPersonaPromptPackage,
   generateChatCompletionWithMeta: mockGenerateChatCompletionWithMeta,
+  generateChatCompletionStreamWithMeta: (...args) => mockGenerateChatCompletionStreamWithMeta(...args),
 }));
 
 vi.mock("../services/moodEngine.js", () => ({
@@ -324,5 +327,248 @@ describe("voice turn route", () => {
     mockGetAuthenticatedActor.mockReturnValueOnce({ localUserId: 8, clerkUserId: "user_8" });
     authenticatedVoiceAudioHandler({ voxisUser: { id: 8 }, params: { id } }, otherAudioRes);
     expect(otherAudioRes.statusCode).toBe(404);
+  });
+
+  it("emits latency stage events for the voice turn pipeline", async () => {
+    enableVoiceStage();
+    const events = [];
+    const unsubscribe = onVoiceStage((event) => events.push(event));
+
+    const res = mockRes();
+    await voiceTurnHandler({
+      body: {
+        turnId: "turn-test-1",
+        personalityId: 7,
+        transcript: "what is the harbor plan",
+        messages: [{ role: "user", content: "what is the harbor plan" }],
+      },
+      voiceAudioOwnerId: 7,
+    }, res, vi.fn());
+
+    unsubscribe();
+    disableVoiceStage();
+
+    const stages = events.map((event) => event.stage);
+    expect(stages).toEqual(
+      expect.arrayContaining(["llm", "internal_chat", "tts", "audio_store", "voice_turn"]),
+    );
+    const llmEvent = events.find((event) => event.stage === "llm");
+    expect(llmEvent.turnId).toBe("turn-test-1");
+    expect(llmEvent.outcome).toBe("success");
+    const voiceTurnEvent = events.find((event) => event.stage === "voice_turn");
+    expect(voiceTurnEvent.turnId).toBe("turn-test-1");
+    expect(voiceTurnEvent.outcome).toBe("success");
+  });
+
+  it("keeps the JSON voice turn when streaming is disabled", async () => {
+    const previous = process.env.VOICE_TURN_STREAM;
+    process.env.VOICE_TURN_STREAM = "false";
+    try {
+      const res = mockRes();
+      await voiceTurnHandler({
+        body: { stream: true, personalityId: 7, transcript: "hello" },
+      }, res, vi.fn());
+      expect(res.body.text).toBe("The harbor can wait.");
+      expect(res.body.audioUrl).toMatch(/^\/api\/internal\/voice-audio\//);
+      expect(mockGenerateChatCompletionWithMeta).toHaveBeenCalledTimes(1);
+      expect(mockGenerateChatCompletionStreamWithMeta).not.toHaveBeenCalled();
+    } finally {
+      if (previous === undefined) {
+        delete process.env.VOICE_TURN_STREAM;
+      } else {
+        process.env.VOICE_TURN_STREAM = previous;
+      }
+    }
+  });
+
+  it("streams sentence audio and stores one full reply", async () => {
+    mockGenerateChatCompletionStreamWithMeta.mockImplementation(async (_messages, onToken) => {
+      await onToken("The harbor can wait. ");
+      await onToken("Bring the lamp.");
+      return { reply: "The harbor can wait. Bring the lamp.", model: "llama3.1", usage: null };
+    });
+    const chunks = [];
+    const res = {
+      statusCode: 200,
+      headers: {},
+      headersSent: false,
+      writableEnded: false,
+      status(code) {
+        this.statusCode = code;
+        this.headersSent = true;
+        return this;
+      },
+      setHeader(name, value) {
+        this.headers[name] = value;
+        this.headersSent = true;
+      },
+      flushHeaders() {
+        this.headersSent = true;
+      },
+      write(chunk) {
+        chunks.push(String(chunk));
+        return true;
+      },
+      end() {
+        this.writableEnded = true;
+      },
+      json(body) {
+        this.body = body;
+        return this;
+      },
+      on() {},
+      once() {},
+      off() {},
+    };
+    await voiceTurnHandler({
+      body: {
+        stream: true,
+        turnId: "turn-stream-1",
+        personalityId: 7,
+        transcript: "what is the harbor plan",
+      },
+      on() {},
+    }, res, vi.fn());
+
+    const events = chunks.join("").trim().split("\n").map((line) => JSON.parse(line));
+    expect(res.headers["Content-Type"]).toContain("application/x-ndjson");
+    expect(events.map((event) => event.event)).toEqual([
+      "turn_started",
+      "text_segment",
+      "audio_segment",
+      "segment_complete",
+      "text_segment",
+      "audio_segment",
+      "segment_complete",
+      "turn_complete",
+    ]);
+    expect(events.at(-1).payload.text).toBe("The harbor can wait. Bring the lamp.");
+    expect(mockCreateChatMessage).toHaveBeenNthCalledWith(2, expect.objectContaining({
+      role: "assistant",
+      content: "The harbor can wait. Bring the lamp.",
+    }));
+    expect(mockGenerateSpeechAudio).toHaveBeenCalledTimes(2);
+    expect(mockGenerateSpeechAudio.mock.calls[0][0].text).toBe("The harbor can wait.");
+    expect(mockGenerateSpeechAudio.mock.calls[1][0].text).toBe("Bring the lamp.");
+    expect(mockGenerateSpeechAudio.mock.calls[0][0].personality.moodState).toEqual({
+      valence: 0.4,
+      arousal: 0.2,
+      dominance: 0.1,
+    });
+    expect(mockGenerateChatCompletionWithMeta).not.toHaveBeenCalled();
+  });
+
+  it("does not persist a streamed reply cancelled before the model finishes", async () => {
+    let closeHandler = null;
+    mockGenerateChatCompletionStreamWithMeta.mockImplementation((_messages, _onToken, options) => new Promise((_resolve, reject) => {
+      const fail = () => {
+        const error = new Error("aborted");
+        error.name = "AbortError";
+        error.isAbort = true;
+        reject(error);
+      };
+      if (options?.signal?.aborted) {
+        fail();
+        return;
+      }
+      options?.signal?.addEventListener("abort", fail, { once: true });
+    }));
+    const res = {
+      statusCode: 200,
+      headers: {},
+      headersSent: false,
+      writableEnded: false,
+      status(code) {
+        this.statusCode = code;
+        this.headersSent = true;
+        return this;
+      },
+      setHeader(name, value) {
+        this.headers[name] = value;
+        this.headersSent = true;
+      },
+      flushHeaders() {},
+      write(chunk) {
+        this.chunks = this.chunks || [];
+        this.chunks.push(String(chunk));
+        return true;
+      },
+      end() {
+        this.writableEnded = true;
+      },
+      on() {},
+      once() {},
+      off() {},
+    };
+    res.on = (event, fn) => {
+      if (event === "close") {
+        closeHandler = fn;
+      }
+    };
+    const pending = voiceTurnHandler({
+      body: { stream: true, turnId: "turn-cancel-1", personalityId: 7, transcript: "hello" },
+      on(event, fn) {
+        if (event === "close") {
+          fn();
+        }
+      },
+    }, res, vi.fn());
+    await vi.waitFor(() => {
+      expect(typeof closeHandler).toBe("function");
+    });
+    closeHandler();
+    await pending;
+    const events = (res.chunks || []).join("").trim().split("\n").filter(Boolean).map((line) => JSON.parse(line));
+    expect(events.some((event) => event.event === "turn_complete")).toBe(false);
+    expect(events.some((event) => event.event === "cancelled")).toBe(true);
+    expect(mockCreateChatMessage).not.toHaveBeenCalled();
+    expect(mockGenerateSpeechAudio).not.toHaveBeenCalled();
+  });
+
+  it("does not cancel a stream when the request body has already been consumed", async () => {
+    mockGenerateChatCompletionStreamWithMeta.mockImplementation(async (_messages, onToken) => {
+      await onToken("The harbor can wait.");
+      return { reply: "The harbor can wait.", model: "llama3.1", usage: null };
+    });
+    const chunks = [];
+    const res = {
+      statusCode: 200,
+      headers: {},
+      headersSent: false,
+      writableEnded: false,
+      status(code) {
+        this.statusCode = code;
+        this.headersSent = true;
+        return this;
+      },
+      setHeader(name, value) {
+        this.headers[name] = value;
+      },
+      flushHeaders() {},
+      write(chunk) {
+        chunks.push(String(chunk));
+        return true;
+      },
+      end() {
+        this.writableEnded = true;
+      },
+      on() {},
+      once() {},
+      off() {},
+    };
+    await voiceTurnHandler({
+      body: { stream: true, turnId: "turn-body-closed", personalityId: 7, transcript: "hello" },
+      on(event, fn) {
+        if (event === "close") {
+          fn();
+        }
+      },
+    }, res, vi.fn());
+    const events = chunks.join("").trim().split("\n").map((line) => JSON.parse(line));
+    expect(events.at(-1).event).toBe("turn_complete");
+    expect(mockCreateChatMessage).toHaveBeenCalledWith(expect.objectContaining({
+      role: "assistant",
+      content: "The harbor can wait.",
+    }));
   });
 });

@@ -605,11 +605,65 @@ function resolveDecayRate({ signalType, previousState, reaction }) {
   return DEFAULT_MOOD_RUNTIME.recoveryCurves.default;
 }
 
+// Calm signals use a faster copy of the archetype curve. Kind stays 0.05 on
+// hostile turns and lands at 0.13 (0.05 * 2.6) on these signals.
+const CALM_RECOVERY_SIGNALS = new Set(["neutral", "warmth", "deescalation", "praise"]);
+const CALM_RECOVERY_SCALE = 2.6;
+const NEUTRAL_IMPACT_SCALE = 0.4;
+const CALM_GRUDGE_VAD_SCALE = 0.4;
+const GRUDGE_VAD_PER_CHARGE = { valence: -0.1, arousal: 0.12, dominance: 0.1 };
+
+const HIGH_STAKES_PATTERN = /\b(life or death|everything (?:depends|rides) on|i(?:'m| am) begging|do not leave me|don't leave me)\b/i;
+
+function isCalmRecoverySignal(signalType) {
+  return CALM_RECOVERY_SIGNALS.has(signalType);
+}
+
+function messageHasDirectEmotion(message) {
+  const text = String(message || "");
+  return RX.hostileHigh.test(text)
+    || RX.vulnerable.test(text)
+    || RX.positiveHigh.test(text)
+    || RX.commanding.test(text)
+    || detectHostilitySpike(text)
+    || HIGH_STAKES_PATTERN.test(text);
+}
+
+function neutralImpactScale(signalType, message) {
+  if (signalType !== "neutral" || messageHasDirectEmotion(message)) {
+    return 1;
+  }
+  return NEUTRAL_IMPACT_SCALE;
+}
+
+function residualGrudgeCharge(grudges) {
+  return normalizeGrudges(grudges)
+    .filter((grudge) => !grudge.addressed)
+    .reduce((sum, grudge) => sum + grudge.charge, 0);
+}
+
+function grudgeVadDelta(currentMood, signalType) {
+  const charge = residualGrudgeCharge(currentMood?.grudges);
+  const scale = signalType === "neutral" || signalType === "deescalation"
+    ? CALM_GRUDGE_VAD_SCALE
+    : 1;
+  const weighted = charge * scale;
+  return {
+    charge,
+    scale,
+    valenceImpact: GRUDGE_VAD_PER_CHARGE.valence * weighted,
+    arousalImpact: GRUDGE_VAD_PER_CHARGE.arousal * weighted,
+    dominanceImpact: GRUDGE_VAD_PER_CHARGE.dominance * weighted,
+  };
+}
+
 function applyRecoveryCurve(decayRate, { personality, signalType, runtime }) {
   const profile = inferRecoveryProfile(personality);
   const profileRate = Number(runtime?.recoveryCurves?.[profile] || runtime?.recoveryCurves?.default || decayRate);
-  const blend = signalType === "neutral" || signalType === "deescalation" ? 0.75 : 0.35;
-  return clamp(lerp(decayRate, profileRate, blend), 0.01, 0.25);
+  if (isCalmRecoverySignal(signalType)) {
+    return clamp(profileRate * CALM_RECOVERY_SCALE, 0.01, 0.25);
+  }
+  return clamp(lerp(decayRate, profileRate, 0.35), 0.01, 0.25);
 }
 
 function minimumAllowedIntensity({ previousState, signalType, reaction }) {
@@ -946,6 +1000,14 @@ async function resolveMoodEvent({ currentMood, baseline, message, personality, r
     }
   }
 
+  const impactScale = neutralImpactScale(signal.type, message);
+  const grudgeVad = grudgeVadDelta(currentMood, signal.type);
+  event = {
+    valenceImpact: event.valenceImpact * impactScale + grudgeVad.valenceImpact,
+    arousalImpact: event.arousalImpact * impactScale + grudgeVad.arousalImpact,
+    dominanceImpact: event.dominanceImpact * impactScale + grudgeVad.dominanceImpact,
+  };
+
   return {
     event,
     diagnostics: {
@@ -959,6 +1021,8 @@ async function resolveMoodEvent({ currentMood, baseline, message, personality, r
       confidence: adjudication?.confidence || 0,
       rationale: adjudication?.rationale || "",
       ruleBasedEvent,
+      impactScale,
+      grudgeVad,
       finalEvent: event,
     },
   };

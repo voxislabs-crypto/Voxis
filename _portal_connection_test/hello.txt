@@ -1,0 +1,4 @@
+Folder Portal write test
+Created by ChatGPT through the live MCP connection.
+Workspace: X:\Voxis
+Purpose: harmless create-and-read verification.

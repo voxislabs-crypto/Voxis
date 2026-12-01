@@ -349,10 +349,10 @@ export function upsertSavedLlmCredential({ provider, baseUrl, apiKey }) {
 }
 
 // ── TTS Credentials (BYOK) ──────────────────────────────────────────────────
-// Stores per-provider API keys for ElevenLabs and Cartesia in SQLite so users
-// can configure them from the browser without touching .env files.
+// Stores per-provider API keys for ElevenLabs, Cartesia, and Fish Audio in
+// SQLite so users can configure them from the browser without touching .env files.
 
-const TTS_PROVIDERS = ["elevenlabs", "cartesia"];
+const TTS_PROVIDERS = ["elevenlabs", "cartesia", "fish"];
 
 export function isTtsDebugProviderLockEnabled() {
   return isTtsDebugProviderLockEnabledRuntime();
