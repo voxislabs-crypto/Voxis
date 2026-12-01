@@ -245,6 +245,47 @@ describe("voice turn route", () => {
     expect(audioRes.headers["Cache-Control"]).toBe("no-store");
   });
 
+  it("passes validated current vision frames into the live voice model context", async () => {
+    const frame = "data:image/jpeg;base64,AAAA";
+    const res = mockRes();
+    await voiceTurnHandler({
+      body: {
+        personalityId: 7,
+        transcript: "Where am I?",
+        visionFrames: [frame],
+      },
+    }, res, vi.fn());
+
+    expect(res.statusCode).toBe(200);
+    const [llmMessages] = mockGenerateChatCompletionWithMeta.mock.calls[0];
+    expect(llmMessages).toContainEqual(expect.objectContaining({
+      role: "system",
+      content: expect.stringContaining("== LIVE VISION CONTEXT =="),
+    }));
+    expect(llmMessages.at(-1)).toEqual({
+      role: "user",
+      content: [
+        { type: "text", text: "Where am I?" },
+        { type: "image_url", image_url: { url: frame } },
+      ],
+    });
+  });
+
+  it("rejects malformed live vision frames before model generation", async () => {
+    const res = mockRes();
+    await voiceTurnHandler({
+      body: {
+        personalityId: 7,
+        transcript: "Where am I?",
+        visionFrames: ["data:image/png;base64,AAAA"],
+      },
+    }, res, vi.fn());
+
+    expect(res.statusCode).toBe(400);
+    expect(res.body.error).toContain("JPEG");
+    expect(mockGenerateChatCompletionWithMeta).not.toHaveBeenCalled();
+  });
+
   it("does not store audio when synthesis fails", async () => {
     const error = new Error("Speech generation failed.");
     error.statusCode = 502;
@@ -382,6 +423,7 @@ describe("voice turn route", () => {
   });
 
   it("streams sentence audio and stores one full reply", async () => {
+    const frame = "data:image/jpeg;base64,AAAA";
     mockGenerateChatCompletionStreamWithMeta.mockImplementation(async (_messages, onToken) => {
       await onToken("The harbor can wait. ");
       await onToken("Bring the lamp.");
@@ -426,12 +468,21 @@ describe("voice turn route", () => {
         turnId: "turn-stream-1",
         personalityId: 7,
         transcript: "what is the harbor plan",
+        visionFrames: [frame],
       },
       on() {},
     }, res, vi.fn());
 
     const events = chunks.join("").trim().split("\n").map((line) => JSON.parse(line));
+    const [llmMessages] = mockGenerateChatCompletionStreamWithMeta.mock.calls[0];
     expect(res.headers["Content-Type"]).toContain("application/x-ndjson");
+    expect(llmMessages.at(-1)).toEqual({
+      role: "user",
+      content: [
+        { type: "text", text: "what is the harbor plan" },
+        { type: "image_url", image_url: { url: frame } },
+      ],
+    });
     expect(events.map((event) => event.event)).toEqual([
       "turn_started",
       "text_segment",

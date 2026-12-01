@@ -1,15 +1,26 @@
 import { createChatMessage, embedChatMessageAsync } from "../models/chatModel.js";
 import { getPersonalityById } from "../models/personalityModel.js";
 import { getRelevantPersonalityMemory } from "../models/memoryModel.js";
+import { getRelevantUserMemory } from "../models/userMemoryModel.js";
 import {
   buildPersonaPromptPackage,
   generateChatCompletionWithMeta,
 } from "../services/llmService.js";
+import { buildUserMemoryPromptSection } from "../services/userMemoryService.js";
+import {
+  buildVisualMemoryPromptSection,
+  retrieveVisualObservations,
+} from "../services/visualMemoryService.js";
 import { moodFromLabel, moodToLabel, moodToPromptFragment } from "../services/moodEngine.js";
 import { classifyResponseStrategy, isResponseStrategyEnabled } from "../services/responseStrategy.js";
 import { advanceTurnMood } from "../services/turnMood.js";
 import { writeExtractedPersonalityMemories } from "../services/personalityMemoryWrite.js";
 import { runUserContextTurn } from "../services/userContextTurn.js";
+import {
+  buildVisionUserContent,
+  LIVE_VISION_CONTEXT_PROMPT,
+  validateVisionFrames,
+} from "../services/visionInputService.js";
 import { voiceMonotonicNow } from "../../frontend/src/voice/live-call/voiceTelemetry.js";
 
 const MAX_MESSAGES = 40;
@@ -89,7 +100,10 @@ export function buildInternalChatMessages({
   prompt,
   extraContext,
   moodFragment,
+  userMemorySection,
+  visualMemorySection,
   messages,
+  visionFrames = [],
 }) {
   const llmMessages = [{ role: "system", content: prompt }];
 
@@ -103,11 +117,31 @@ export function buildInternalChatMessages({
     });
   }
 
+  if (userMemorySection) {
+    llmMessages.push({ role: "system", content: userMemorySection });
+  }
+
+  if (visualMemorySection) {
+    llmMessages.push({ role: "system", content: visualMemorySection });
+  }
+
+  if (visionFrames.length > 0) {
+    llmMessages.push({ role: "system", content: LIVE_VISION_CONTEXT_PROMPT });
+  }
+
   if (moodFragment) {
     llmMessages.push({ role: "system", content: moodFragment });
   }
 
-  llmMessages.push(...messages);
+  const lastUserIndex = messages.findLastIndex((message) => message.role === "user");
+  if (visionFrames.length > 0 && lastUserIndex < 0) {
+    return null;
+  }
+  llmMessages.push(...messages.map((message, index) => (
+    index === lastUserIndex
+      ? { ...message, content: buildVisionUserContent(message.content, visionFrames) }
+      : message
+  )));
   return llmMessages;
 }
 
@@ -139,11 +173,17 @@ export async function prepareInternalChatTurn(req) {
   if (normalizedTemperature.error) {
     return { ok: false, status: 400, error: normalizedTemperature.error };
   }
+  const { frames: visionFrames, error: visionError } = validateVisionFrames(req.body?.visionFrames);
+  if (visionError) {
+    return { ok: false, status: 400, error: visionError };
+  }
 
   const { messages } = normalizedMessages;
   const { extraContext } = normalizedExtra;
   const queryText = [...messages].reverse().find((message) => message.role === "user")?.content
     || messages[messages.length - 1].content;
+  const rawMoodUserId = Number(req.moodUserId);
+  const moodUserId = Number.isInteger(rawMoodUserId) && rawMoodUserId > 0 ? rawMoodUserId : null;
 
   let memoryFacts = [];
   try {
@@ -158,11 +198,30 @@ export async function prepareInternalChatTurn(req) {
     });
   }
 
+  let userMemoryFacts = [];
+  let visualObservations = [];
+  if (moodUserId) {
+    try {
+      userMemoryFacts = await getRelevantUserMemory(moodUserId, queryText, 4);
+    } catch (error) {
+      console.warn("[internal-chat] user memory retrieval skipped", {
+        message: String(error?.message || error),
+      });
+    }
+    try {
+      visualObservations = retrieveVisualObservations(moodUserId, personalityId, queryText, 3);
+    } catch (error) {
+      console.warn("[internal-chat] visual memory retrieval skipped", {
+        message: String(error?.message || error),
+      });
+    }
+  }
+
   let { moodState, moodBaseline, moodLabel } = resolveMood(personality);
   const recentMessages = messages.slice(0, -1);
   const stepped = await advanceTurnMood({
     personality,
-    userId: req.moodUserId ?? null,
+    userId: moodUserId,
     message: queryText,
     recentMessages,
   });
@@ -171,7 +230,6 @@ export async function prepareInternalChatTurn(req) {
   moodLabel = stepped.moodLabel;
 
   let userContext = null;
-  const moodUserId = req.moodUserId ?? null;
   let lastUserIndex = -1;
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     if (messages[index].role === "user") {
@@ -206,7 +264,7 @@ export async function prepareInternalChatTurn(req) {
 
   const promptOptions = {
     currentMoodLabel: moodLabel,
-    conversationKey: `internal:${personalityId}`,
+    conversationKey: `${personalityId}:${moodUserId ?? "anon"}`,
     userName: "",
     userContext,
     responseStrategy,
@@ -221,8 +279,14 @@ export async function prepareInternalChatTurn(req) {
     prompt: promptPackage.prompt,
     extraContext,
     moodFragment: moodToPromptFragment(moodState, moodBaseline),
+    userMemorySection: buildUserMemoryPromptSection(userMemoryFacts),
+    visualMemorySection: buildVisualMemoryPromptSection(visualObservations),
     messages,
+    visionFrames,
   });
+  if (!llmMessages) {
+    return { ok: false, status: 400, error: "Vision frames require a user message." };
+  }
 
   return {
     ok: true,

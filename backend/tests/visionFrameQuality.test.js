@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   evaluateVisionFrame,
+  selectFreshVisionFrames,
   selectVisionFrames,
   shouldClearVisionFramesAfterSend,
 } from "../../frontend/src/lib/visionFrameQuality.js";
@@ -106,6 +107,16 @@ describe("selectVisionFrames", () => {
     ));
 
     expect(selectVisionFrames(frames, 3).selected).toHaveLength(3);
+  });
+
+  it("excludes retained frames older than the current-turn freshness window", () => {
+    const now = 100_000;
+    const stale = makeFrame("stale", now - 45_001, makeQuality());
+    const current = makeFrame("current", now - 2_000, makeQuality({
+      fingerprint: new Uint8Array(108).fill(180),
+    }));
+
+    expect(selectFreshVisionFrames([stale, current], 45_000, now)).toEqual([current]);
   });
 });
 

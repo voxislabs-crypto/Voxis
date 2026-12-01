@@ -34,6 +34,29 @@ test("posts transcript and messages, returns payload when no audio is present", 
   assert.deepEqual(onUserTurnCalls, [{ personalityId: "persona-1", userText: "Hi there" }]);
 });
 
+test("includes current retained vision frames in the live voice turn request", async () => {
+  const calls = [];
+  const frame = "data:image/jpeg;base64,AAAA";
+  const adapter = createPhoneBrainAdapter({
+    authFetch: async (...args) => {
+      calls.push(args);
+      return response({ reply: "You are at home." });
+    },
+    getPersonalityId: () => 42,
+    getVisionFrames: () => [frame],
+  });
+
+  await adapter({ transcript: "Where am I?", messages: [] });
+
+  assert.deepEqual(JSON.parse(calls[0][1].body), {
+    personalityId: 42,
+    transcript: "Where am I?",
+    messages: [],
+    stream: true,
+    visionFrames: [frame],
+  });
+});
+
 test("retrieves audio and converts it to an object URL", async () => {
   const calls = [];
   const originalCreateObjectURL = URL.createObjectURL;

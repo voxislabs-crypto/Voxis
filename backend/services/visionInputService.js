@@ -2,6 +2,14 @@ const MAX_VISION_FRAMES = 3;
 const MAX_FRAME_BYTES = 450 * 1024;
 const MAX_TOTAL_BYTES = 1024 * 1024;
 
+export const LIVE_VISION_CONTEXT_PROMPT = [
+  "== LIVE VISION CONTEXT ==",
+  "The user attached recent webcam frames selected after local motion detection and a lightweight browser-side quality check.",
+  "Describe only visible evidence, distinguish observation from inference, and state uncertainty.",
+  "If details are blurry, poorly lit, or otherwise unclear, say so instead of guessing.",
+  "Do not identify a person or infer sensitive personal traits.",
+].join("\n");
+
 export function validateVisionFrames(input) {
   if (input === undefined) {
     return { frames: [], error: null };

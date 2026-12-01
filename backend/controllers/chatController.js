@@ -62,6 +62,7 @@ import {
   extractUserMemoriesFromMessage,
 } from "../services/userMemoryService.js";
 import {
+  LIVE_VISION_CONTEXT_PROMPT,
   validateVisionFrames,
   buildVisionUserContent,
 } from "../services/visionInputService.js";
@@ -143,14 +144,6 @@ import {
   getOrCreateUserMood,
 } from "../models/moodModel.js";
 import { assessResidualContinuity, resolveResidualNote } from "../services/residualContinuity.js";
-
-const LIVE_VISION_CONTEXT_PROMPT = [
-  "== LIVE VISION CONTEXT ==",
-  "The user attached recent webcam frames selected after local motion detection and a lightweight browser-side quality check.",
-  "Describe only visible evidence, distinguish observation from inference, and state uncertainty.",
-  "If details are blurry, poorly lit, or otherwise unclear, say so instead of guessing.",
-  "Do not identify a person or infer sensitive personal traits.",
-].join("\n");
 
 // Reconditioning cadence: antagonist/dark contexts drift faster, so we anchor more often.
 const RECONDITION_CADENCE = {

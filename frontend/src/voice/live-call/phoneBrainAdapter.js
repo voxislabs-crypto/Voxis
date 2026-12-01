@@ -28,6 +28,7 @@ function abortError() {
 export function createPhoneBrainAdapter({
   authFetch,
   getPersonalityId,
+  getVisionFrames,
   onUserTurn,
   onAudioSegment,
   onStreamComplete,
@@ -191,6 +192,10 @@ export function createPhoneBrainAdapter({
         messages,
         stream: true,
       };
+      const visionFrames = getVisionFrames?.();
+      if (Array.isArray(visionFrames) && visionFrames.length > 0) {
+        requestBody.visionFrames = visionFrames;
+      }
       if (turnIdValue) {
         requestBody.turnId = turnIdValue;
       }

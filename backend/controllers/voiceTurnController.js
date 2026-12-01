@@ -59,6 +59,7 @@ export async function voiceTurnHandler(req, res, next) {
     const chatBody = {
       personalityId: req.body?.personalityId,
       messages: messagesForTurn(req.body, normalized.transcript),
+      visionFrames: req.body?.visionFrames,
     };
     if (req.body?.temperature !== undefined) {
       chatBody.temperature = req.body.temperature;
@@ -249,6 +250,7 @@ async function handleStreamingVoiceTurn(req, res, next) {
       personalityId: req.body?.personalityId,
       messages: messagesForTurn(req.body, normalized.transcript),
       turnId,
+      visionFrames: req.body?.visionFrames,
     };
     if (req.body?.temperature !== undefined) {
       chatBody.temperature = req.body.temperature;

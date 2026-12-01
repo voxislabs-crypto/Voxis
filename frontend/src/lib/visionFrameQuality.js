@@ -178,6 +178,13 @@ export function selectVisionFrames(frames, maxFrames = 3) {
   };
 }
 
+export function selectFreshVisionFrames(frames, maxAgeMs = 45_000, now = Date.now()) {
+  const freshFrames = Array.isArray(frames)
+    ? frames.filter((frame) => now - frame.capturedAt < maxAgeMs)
+    : [];
+  return selectVisionFrames(freshFrames).selected;
+}
+
 export function shouldClearVisionFramesAfterSend(sendResult) {
   return sendResult !== false;
 }

@@ -4,6 +4,7 @@ import { BRIEF_SAFETY_CEILING } from "../services/responseStrategy.js";
 
 const mockGetPersonalityById = vi.fn();
 const mockGetRelevantPersonalityMemory = vi.fn();
+const mockGetRelevantUserMemory = vi.fn();
 const mockBuildPersonaPromptPackage = vi.fn();
 const mockGenerateChatCompletionWithMeta = vi.fn();
 const mockMoodFromLabel = vi.fn();
@@ -13,6 +14,8 @@ const mockAdvanceTurnMood = vi.fn();
 const mockRunUserContextTurn = vi.fn();
 const mockCreateChatMessage = vi.fn();
 const mockEmbedChatMessageAsync = vi.fn();
+const mockRetrieveVisualObservations = vi.fn();
+const mockBuildVisualMemoryPromptSection = vi.fn();
 
 vi.mock("../models/personalityModel.js", () => ({
   getPersonalityById: mockGetPersonalityById,
@@ -25,6 +28,10 @@ vi.mock("../models/chatModel.js", () => ({
 
 vi.mock("../models/memoryModel.js", () => ({
   getRelevantPersonalityMemory: mockGetRelevantPersonalityMemory,
+}));
+
+vi.mock("../models/userMemoryModel.js", () => ({
+  getRelevantUserMemory: (...args) => mockGetRelevantUserMemory(...args),
 }));
 
 vi.mock("../services/llmService.js", () => ({
@@ -44,6 +51,11 @@ vi.mock("../services/turnMood.js", () => ({
 
 vi.mock("../services/userContextTurn.js", () => ({
   runUserContextTurn: (...args) => mockRunUserContextTurn(...args),
+}));
+
+vi.mock("../services/visualMemoryService.js", () => ({
+  retrieveVisualObservations: (...args) => mockRetrieveVisualObservations(...args),
+  buildVisualMemoryPromptSection: (...args) => mockBuildVisualMemoryPromptSection(...args),
 }));
 
 vi.mock("../services/personalityMemoryWrite.js", () => ({
@@ -80,6 +92,13 @@ describe("internalChatHandler", () => {
     vi.clearAllMocks();
     mockGetPersonalityById.mockReturnValue(personality());
     mockGetRelevantPersonalityMemory.mockResolvedValue([{ content: "likes rain", importance: 5 }]);
+    mockGetRelevantUserMemory.mockResolvedValue([
+      { content: "The user is currently at home.", memoryType: "context" },
+    ]);
+    mockRetrieveVisualObservations.mockReturnValue([]);
+    mockBuildVisualMemoryPromptSection.mockImplementation((observations) => (
+      observations.length ? "== USER-APPROVED VISUAL OBSERVATIONS ==\nA saved room observation." : ""
+    ));
     mockBuildPersonaPromptPackage.mockReturnValue({ prompt: "YOU ARE ARA" });
     mockMoodFromLabel.mockReturnValue({ valence: 0, arousal: 0, dominance: 0 });
     mockMoodToLabel.mockReturnValue("calm");
@@ -151,6 +170,7 @@ describe("internalChatHandler", () => {
       "Critique the harbor plan.",
       expect.objectContaining({
         currentMoodLabel: "calm",
+        conversationKey: "7:anon",
         userContext: expect.objectContaining({
           affect: expect.objectContaining({ intent: "vent" }),
         }),
@@ -180,6 +200,98 @@ describe("internalChatHandler", () => {
     expect(res.body).not.toHaveProperty("moodState");
     expect(res.body).not.toHaveProperty("userContext");
     expect(res.body).not.toHaveProperty("responseStrategy");
+  });
+
+  it("uses the current persona and attaches only the vision frame supplied for this turn", async () => {
+    const frame = "data:image/jpeg;base64,AAAA";
+    const currentPersonality = {
+      ...personality(),
+      description: "Current persona state.",
+    };
+    mockGetPersonalityById.mockReturnValue(currentPersonality);
+    const res = mockRes();
+
+    await internalChatHandler({
+      body: {
+        personalityId: 7,
+        messages: [{ role: "user", content: "Where am I?" }],
+        visionFrames: [frame],
+      },
+    }, res, vi.fn());
+
+    expect(res.statusCode).toBe(200);
+    expect(mockBuildPersonaPromptPackage).toHaveBeenCalledWith(
+      expect.objectContaining({ description: "Current persona state." }),
+      [{ content: "likes rain", importance: 5 }],
+      "Where am I?",
+      expect.any(Object),
+    );
+    const [llmMessages] = mockGenerateChatCompletionWithMeta.mock.calls[0];
+    expect(llmMessages).toContainEqual(expect.objectContaining({
+      role: "system",
+      content: expect.stringContaining("== LIVE VISION CONTEXT =="),
+    }));
+    expect(llmMessages.at(-1)).toEqual({
+      role: "user",
+      content: [
+        { type: "text", text: "Where am I?" },
+        { type: "image_url", image_url: { url: frame } },
+      ],
+    });
+  });
+
+  it("injects only user-scoped memory and visual observations for an authenticated live turn", async () => {
+    const frame = "data:image/jpeg;base64,AAAA";
+    mockRetrieveVisualObservations.mockReturnValue([{ content: "A saved room observation." }]);
+    const res = mockRes();
+
+    await internalChatHandler({
+      advanceMood: true,
+      moodUserId: 7,
+      body: {
+        personalityId: 7,
+        messages: [{ role: "user", content: "Where am I?" }],
+        visionFrames: [frame],
+      },
+    }, res, vi.fn());
+
+    expect(res.statusCode).toBe(200);
+    expect(mockGetRelevantUserMemory).toHaveBeenCalledWith(7, "Where am I?", 4);
+    expect(mockRetrieveVisualObservations).toHaveBeenCalledWith(7, 7, "Where am I?", 3);
+    expect(mockBuildPersonaPromptPackage).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.any(Array),
+      "Where am I?",
+      expect.objectContaining({ conversationKey: "7:7" }),
+    );
+    const [llmMessages] = mockGenerateChatCompletionWithMeta.mock.calls[0];
+    expect(llmMessages).toContainEqual(expect.objectContaining({
+      role: "system",
+      content: expect.stringContaining("The user is currently at home."),
+    }));
+    expect(llmMessages).toContainEqual(expect.objectContaining({
+      role: "system",
+      content: expect.stringContaining("A saved room observation."),
+    }));
+    expect(llmMessages.at(-1).content).toEqual(expect.arrayContaining([
+      { type: "image_url", image_url: { url: frame } },
+    ]));
+  });
+
+  it("rejects malformed vision context without calling the model", async () => {
+    const res = mockRes();
+
+    await internalChatHandler({
+      body: {
+        personalityId: 7,
+        messages: [{ role: "user", content: "Where am I?" }],
+        visionFrames: ["data:image/png;base64,AAAA"],
+      },
+    }, res, vi.fn());
+
+    expect(res.statusCode).toBe(400);
+    expect(res.body.error).toContain("JPEG");
+    expect(mockGenerateChatCompletionWithMeta).not.toHaveBeenCalled();
   });
 
   it("steps per-user mood for a signed-in live call", async () => {

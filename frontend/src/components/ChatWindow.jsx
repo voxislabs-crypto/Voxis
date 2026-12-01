@@ -34,7 +34,10 @@ import { sfxTargetSeconds } from "../voice/sfxSchedule.js";
 import DriveReadList from "./DriveReadList.jsx";
 import VisionCapture from "./VisionCapture.jsx";
 import VisualMemoryPanel from "./VisualMemoryPanel.jsx";
-import { selectVisionFrames, shouldClearVisionFramesAfterSend } from "../lib/visionFrameQuality.js";
+import {
+  selectFreshVisionFrames,
+  shouldClearVisionFramesAfterSend,
+} from "../lib/visionFrameQuality.js";
 import NeuralCore from "./NeuralCore.jsx";
 import AvatarCore from "./AvatarCore.jsx";
 import PerformancePlayer from "./PerformancePlayer.jsx";
@@ -2327,6 +2330,8 @@ export default function ChatWindow({
   const [liveServerFrame, setLiveServerFrame] = useState(null);
   const [attachedFile, setAttachedFile] = useState(null);
   const [visionFrames, setVisionFrames] = useState([]);
+  const visionFramesRef = useRef(visionFrames);
+  visionFramesRef.current = visionFrames;
   const [isRecording, setIsRecording] = useState(false);
   const [isLiveCallActive, setIsLiveCallActive] = useState(false);
   const [phonePhase, setPhonePhase] = useState("idle");
@@ -4799,10 +4804,7 @@ export default function ChatWindow({
     if (recognitionRef.current) {
       stopRecognitionSession(false);
     }
-    const freshVisionFrames = visionFrames.filter(
-      (frame) => Date.now() - frame.capturedAt < 45_000,
-    );
-    const currentVisionFrames = selectVisionFrames(freshVisionFrames).selected
+    const currentVisionFrames = selectFreshVisionFrames(visionFrames)
       .map((frame) => frame.dataUrl);
     const sendResult = await onSend(message, currentVisionFrames);
     if (shouldClearVisionFramesAfterSend(sendResult)) {
@@ -5284,6 +5286,8 @@ export default function ChatWindow({
     const brain = createPhoneBrainAdapter({
       authFetch,
       getPersonalityId: () => personalityIdRef.current,
+      getVisionFrames: () => selectFreshVisionFrames(visionFramesRef.current)
+        .map((frame) => frame.dataUrl),
       onUserTurn: ({ personalityId, userText }) => {
         setLiveCallDraft("");
         onRecordLiveExchange?.({ personalityId, userText });
