@@ -32,6 +32,8 @@ import { stripSfxCues } from "../voice/sfxCueText.js";
 import { isSoproSentenceStream, readSoproSentenceStream } from "../voice/soproSentenceStream.js";
 import { sfxTargetSeconds } from "../voice/sfxSchedule.js";
 import DriveReadList from "./DriveReadList.jsx";
+import VisionCapture from "./VisionCapture.jsx";
+import { selectVisionFrames } from "../lib/visionFrameQuality.js";
 import NeuralCore from "./NeuralCore.jsx";
 import AvatarCore from "./AvatarCore.jsx";
 import PerformancePlayer from "./PerformancePlayer.jsx";
@@ -2323,6 +2325,7 @@ export default function ChatWindow({
   const [liveSteppedMood, setLiveSteppedMood] = useState(null);
   const [liveServerFrame, setLiveServerFrame] = useState(null);
   const [attachedFile, setAttachedFile] = useState(null);
+  const [visionFrames, setVisionFrames] = useState([]);
   const [isRecording, setIsRecording] = useState(false);
   const [isLiveCallActive, setIsLiveCallActive] = useState(false);
   const [phonePhase, setPhonePhase] = useState("idle");
@@ -4795,7 +4798,13 @@ export default function ChatWindow({
     if (recognitionRef.current) {
       stopRecognitionSession(false);
     }
-    await onSend(message);
+    const freshVisionFrames = visionFrames.filter(
+      (frame) => Date.now() - frame.capturedAt < 45_000,
+    );
+    const currentVisionFrames = selectVisionFrames(freshVisionFrames).selected
+      .map((frame) => frame.dataUrl);
+    await onSend(message, currentVisionFrames);
+    setVisionFrames([]);
   }
 
   function handleKeyDown(event) {
@@ -5549,6 +5558,15 @@ export default function ChatWindow({
               </div>
             )}
           </div>
+
+          {personality && (
+            <VisionCapture
+              frames={visionFrames}
+              onFramesChange={setVisionFrames}
+              personaId={personality.id}
+              personaName={personality.name}
+            />
+          )}
 
           <div className="voice-panel">
             <div className="voice-panel-header">

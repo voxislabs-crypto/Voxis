@@ -2478,7 +2478,7 @@ export default function App() {
     }));
   }
 
-  async function handleSendMessage(message) {
+  async function handleSendMessage(message, visionFrames = []) {
     if (!selectedPersonality) {
       setStatus({
         type: "error",
@@ -2524,6 +2524,7 @@ export default function App() {
           message,
           streamDebug: true,
           streamBrain: activeView === "brain",
+          visionFrames: Array.isArray(visionFrames) ? visionFrames.map((frame) => frame?.dataUrl || frame).filter(Boolean) : [],
         }),
       });
 
