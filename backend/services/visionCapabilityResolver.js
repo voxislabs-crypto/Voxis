@@ -140,6 +140,7 @@ function isOfficialProviderEndpoint(provider, baseUrl) {
       || hostname.endsWith(".googleapis.com");
   }
   if (provider === "groq") return hostname === "api.groq.com";
+  if (provider === "grok") return hostname === "api.x.ai";
   if (provider === "ollama") return true;
   return false;
 }

@@ -89,6 +89,36 @@ describe("visionCompatibilityService", () => {
     expect(second).toEqual(first);
   });
 
+  it("trusts explicit xAI provider metadata only from the official Grok endpoint", () => {
+    const metadata = {
+      id: "grok-vision-test",
+      inputModalities: ["text", "image"],
+      capabilitySource: "provider_api:grok",
+      capabilityConfidence: "high",
+      capabilityVerifiedAt: "2026-12-01T06:00:00.000Z",
+    };
+
+    expect(resolveVisionCapability({
+      provider: "grok",
+      baseUrl: "https://api.x.ai/v1",
+      model: "grok-vision-test",
+      models: [metadata],
+    })).toMatchObject({
+      capability: "supported",
+      verificationSource: "provider_api:grok",
+    });
+
+    expect(resolveVisionCapability({
+      provider: "grok",
+      baseUrl: "https://grok-proxy.example.test/v1",
+      model: "grok-vision-test",
+      models: [metadata],
+    })).toMatchObject({
+      capability: "unknown",
+      verificationSource: "no_verified_source",
+    });
+  });
+
   it("lets explicit provider metadata override the official catalog", () => {
     expect(resolveVisionCapability({
       provider: "openai",

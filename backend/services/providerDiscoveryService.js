@@ -77,6 +77,10 @@ const PROVIDERS = [
 
 const PROVIDER_MAP = new Map(PROVIDERS.map((provider) => [provider.id, provider]));
 
+// Aggregators such as OpenRouter expose 400+ models. Keep the full catalog so
+// capability metadata is retained for models that sort near the end of the list.
+const MAX_DISCOVERED_MODELS = 1000;
+
 export function getSuggestedProviderIdFromApiKey(apiKey) {
   const trimmedKey = String(apiKey || "").trim();
   if (!trimmedKey) {
@@ -219,7 +223,7 @@ function normalizeModelList(payload, providerId = "") {
       };
     })
     .filter(Boolean)
-    .slice(0, 250);
+    .slice(0, MAX_DISCOVERED_MODELS);
 }
 
 function chooseDefaultModel(providerId, models) {

@@ -78,6 +78,32 @@ describe("providerDiscoveryService", () => {
     expect(result.models[0].capabilityVerifiedAt).toMatch(/^\d{4}-\d{2}-\d{2}T/);
   });
 
+  it("retains the full aggregator catalog instead of truncating late-sorting models", async () => {
+    const data = Array.from({ length: 472 }, (_, index) => ({
+      id: `vendor/model-${index}`,
+      architecture: { input_modalities: ["text", "image"] },
+    }));
+
+    global.fetch.mockResolvedValueOnce({
+      ok: true,
+      json: vi.fn().mockResolvedValue({ data }),
+    });
+
+    const { fetchProviderModels } = await import("../services/providerDiscoveryService.js");
+    const result = await fetchProviderModels({
+      providerId: "openrouter",
+      apiKey: "sk-or-v1-test",
+      baseUrl: "https://openrouter.ai/api/v1",
+    });
+
+    expect(result.models).toHaveLength(472);
+    expect(result.models[471]).toMatchObject({
+      id: "vendor/model-471",
+      inputModalities: ["text", "image"],
+      capabilitySource: "provider_api:openrouter",
+    });
+  });
+
   it("reads installed model names from an Ollama manifests folder", async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), "voxis-ollama-"));
     const manifests = path.join(root, "manifests", "registry.ollama.ai");

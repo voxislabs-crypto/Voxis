@@ -479,4 +479,72 @@ describe("settingsController", () => {
       }),
     );
   });
+
+  it("resolves Settings vision capability from stored provider metadata", async () => {
+    mockGetLlmRuntimeConfig.mockReturnValue({
+      provider: "openrouter",
+      baseUrl: "https://openrouter.ai/api/v1",
+      apiKey: "sk-or-v1-secret",
+      model: "anthropic/claude-opus-4.7",
+      models: [{
+        id: "anthropic/claude-opus-4.7",
+        name: "Claude Opus 4.7",
+        inputModalities: ["text", "image", "file"],
+        capabilitySource: "provider_api:openrouter",
+        capabilityConfidence: "high",
+        capabilityVerifiedAt: new Date().toISOString(),
+      }],
+      connectedAt: "2026-04-04T00:00:00.000Z",
+    });
+
+    const { getVisionCapabilityStatusHandler } = await import("../controllers/settingsController.js");
+    const res = createResponse();
+
+    getVisionCapabilityStatusHandler({ query: {} }, res);
+
+    expect(res.json).toHaveBeenCalledWith(expect.objectContaining({
+      provider: "openrouter",
+      model: "anthropic/claude-opus-4.7",
+      visionSupport: "supported",
+      verificationSource: "provider_api:openrouter",
+    }));
+  });
+
+  it("keeps stored model metadata when the Settings request overrides the model", async () => {
+    const capabilityVerifiedAt = new Date().toISOString();
+    mockGetLlmRuntimeConfig.mockReturnValue({
+      provider: "openrouter",
+      baseUrl: "https://openrouter.ai/api/v1",
+      apiKey: "sk-or-v1-secret",
+      model: "anthropic/claude-opus-4.7",
+      models: [
+        {
+          id: "anthropic/claude-opus-4.7",
+          inputModalities: ["text", "image"],
+          capabilitySource: "provider_api:openrouter",
+          capabilityConfidence: "high",
+          capabilityVerifiedAt,
+        },
+        {
+          id: "vendor/other-vision",
+          inputModalities: ["text", "image"],
+          capabilitySource: "provider_api:openrouter",
+          capabilityConfidence: "high",
+          capabilityVerifiedAt,
+        },
+      ],
+      connectedAt: "2026-04-04T00:00:00.000Z",
+    });
+
+    const { getVisionCapabilityStatusHandler } = await import("../controllers/settingsController.js");
+    const res = createResponse();
+
+    getVisionCapabilityStatusHandler({ query: { model: "vendor/other-vision" } }, res);
+
+    expect(res.json).toHaveBeenCalledWith(expect.objectContaining({
+      model: "vendor/other-vision",
+      visionSupport: "supported",
+      verificationSource: "provider_api:openrouter",
+    }));
+  });
 });

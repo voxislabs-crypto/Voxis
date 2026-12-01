@@ -15,6 +15,11 @@ const SEARCH_RUNTIME_CONFIG_KEY = "search_runtime_config";
 const STATE_RUNTIME_CONFIG_KEY = "state_runtime_config";
 const PROFANE_FILTER_CONFIG_KEY = "profane_filter_config";
 const COMPANION_ALIAS_CONFIG_KEY = "companion_alias_config";
+
+// Keep in sync with provider discovery so aggregator catalogs (e.g. OpenRouter)
+// are not truncated between discovery and runtime persistence.
+const MAX_PERSISTED_MODELS = 1000;
+
 function isTtsDebugProviderLockEnabledRuntime() {
   return String(process.env.TTS_DEBUG_PROVIDER_LOCK ?? "true").trim().toLowerCase() !== "false";
 }
@@ -68,7 +73,7 @@ function sanitizeModels(models) {
       };
     })
     .filter((model) => model && model.id)
-    .slice(0, 300);
+    .slice(0, MAX_PERSISTED_MODELS);
 }
 
 function normalizeCredentialTarget(provider, baseUrl) {

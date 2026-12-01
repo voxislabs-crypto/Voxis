@@ -1269,9 +1269,9 @@ export default function LlmSettingsPanel({ onStatus }) {
 
       setConnected(data);
       setSavedProviders(data.savedProviders || []);
-      const visionCapabilityResponse = await authFetch(
-        `/settings/llm/vision-capabilities?provider=${encodeURIComponent(provider)}&baseUrl=${encodeURIComponent(baseUrl)}&model=${encodeURIComponent(nextModel)}`,
-      );
+      // The server already persisted the new model selection, so read the
+      // status without query overrides to keep the full model metadata.
+      const visionCapabilityResponse = await authFetch("/settings/llm/vision-capabilities");
       if (visionCapabilityResponse.ok) {
         setVisionCapability(await visionCapabilityResponse.json());
       }

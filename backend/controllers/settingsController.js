@@ -115,13 +115,20 @@ export function getLlmSettingsHandler(_req, res) {
 }
 
 export function getVisionCapabilityStatusHandler(req, res) {
-  const config = getLlmRuntimeConfig();
-  const selected = {
-    provider: String(req.query?.provider || config?.provider || "").trim(),
-    baseUrl: String(req.query?.baseUrl || config?.baseUrl || "").trim(),
-    model: String(req.query?.model || config?.model || "").trim(),
-  };
-  return res.json(getVisionCapabilityStatus(selected.provider || selected.baseUrl || selected.model ? selected : config));
+  const config = getLlmRuntimeConfig() || {};
+
+  // Preserve the stored provider catalog so capability resolution can use the
+  // selected model's normalized provider metadata. Query overrides only replace
+  // the identity fields; they must not drop `models` metadata.
+  const overrides = {};
+  for (const key of ["provider", "baseUrl", "model"]) {
+    const value = String(req.query?.[key] || "").trim();
+    if (value) {
+      overrides[key] = value;
+    }
+  }
+
+  return res.json(getVisionCapabilityStatus({ ...config, ...overrides }));
 }
 
 export function listLlmProvidersHandler(_req, res) {
