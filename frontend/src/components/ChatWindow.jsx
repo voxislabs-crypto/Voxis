@@ -5198,12 +5198,13 @@ export default function ChatWindow({
     phoneCaptureRef.current?.start();
   }
 
-  function playPhoneAudio(url) {
-    phonePlaybackAdapterRef.current?.start(url, phonePlaybackTurnIdRef.current);
+  function playPhoneAudio(url, text) {
+    phonePlaybackAdapterRef.current?.start(url, phonePlaybackTurnIdRef.current, text);
   }
 
   function startPhoneSession() {
     const sidecarCapture = liveCallUsesSidecar();
+    const sessionPersonalityId = personalityIdRef.current;
     if (!sidecarCapture && !("webkitSpeechRecognition" in window) && !("SpeechRecognition" in window)) {
       onStatus?.({ type: "error", message: "Speech recognition is not supported in this browser." });
       return;
@@ -5264,7 +5265,12 @@ export default function ChatWindow({
       });
     phonePlaybackAdapterRef.current = createLiveCallPlaybackAdapter({
       getPlaybackRate: () => speechPlaybackRateRef.current,
+      requirePlaybackEvidence: true,
       onAudibleStart: () => setIsAudioPlaying(true),
+      onSegmentDelivered: (segment) => {
+        phoneSessionRef.current?.noteSegmentDelivered(segment);
+        phoneBrainRef.current?.acknowledgeSegment(segment);
+      },
       onPlaybackEnded: () => {
         setIsAudioPlaying(false);
         phoneSessionRef.current?.notifyPlaybackEnded();
@@ -5273,7 +5279,8 @@ export default function ChatWindow({
         setIsAudioPlaying(false);
         // A failed second sentence used to leave the phase on speaking, so
         // the next thing the caller said was swallowed and the call hung.
-        phoneSessionRef.current?.notifyPlaybackEnded();
+        phoneBrainRef.current?.abort?.();
+        phoneSessionRef.current?.notifyPlaybackFailed();
         phoneSessionRef.current?.releaseInput();
         releasePhoneMic();
         onStatus?.({
@@ -5304,14 +5311,25 @@ export default function ChatWindow({
         onRecordLiveExchange?.({ personalityId, userText });
       },
       onAudioSegment: (segment) => phonePlaybackAdapterRef.current?.enqueueSegment(segment) ?? false,
-      onStreamComplete: (id) => phonePlaybackAdapterRef.current?.completeTurn(id),
+      onStreamComplete: (id) => {
+        phoneSessionRef.current?.noteGenerationComplete(id);
+        phonePlaybackAdapterRef.current?.completeTurn(id);
+      },
       onStreamStop: () => phonePlaybackAdapterRef.current?.interrupt(),
       waitForPlaybackRoom: (limit) => phonePlaybackAdapterRef.current?.waitForCapacity(limit),
+      deliveryTracking: true,
+      onDeliveryError: (error) => onStatus?.({ type: "error", message: error.message }),
     });
     phoneBrainRef.current = brain;
     phoneSessionRef.current = createLiveKitVoiceSession({
       turn: (args) => brain(args),
       initialMessages: messages,
+      trackDelivery: true,
+      onDeliveredReply: ({ text, complete }) => onRecordLiveExchange?.({
+        personalityId: sessionPersonalityId,
+        assistantText: text,
+        deliveryStatus: complete ? "complete" : "partial",
+      }),
       onPhase: (phase) => {
         if (phoneActiveRef.current) {
           setPhonePhase(phase);
@@ -5348,17 +5366,10 @@ export default function ChatWindow({
         if (moodState && typeof moodState === "object") {
           setLiveSteppedMood(moodState);
         }
+        onRecordLiveExchange?.({ personalityId: sessionPersonalityId, moodState, moodLabel });
         setLiveServerFrame(usableServerEmotionFrame(emotionFrame) ? emotionFrame : null);
-        if (phoneActiveRef.current && reply) {
-          onRecordLiveExchange?.({
-            personalityId: personalityIdRef.current,
-            assistantText: reply,
-            moodState,
-            moodLabel,
-          });
-        }
         if (audioUrl) {
-          playPhoneAudio(audioUrl);
+          playPhoneAudio(audioUrl, reply);
         }
       },
       onInterrupt: () => {

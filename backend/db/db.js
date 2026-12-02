@@ -140,6 +140,23 @@ ensureColumn("chat_messages", "userId", "INTEGER");
 ensureColumn("chat_messages", "mode", "TEXT NOT NULL DEFAULT ''");
 ensureColumn("chat_messages", "embedding", "TEXT NOT NULL DEFAULT ''");
 ensureColumn("chat_messages", "embeddingModel", "TEXT NOT NULL DEFAULT ''");
+ensureColumn("chat_messages", "deliveryStatus", "TEXT NOT NULL DEFAULT ''");
+
+db.exec(`
+  CREATE TABLE IF NOT EXISTS voice_delivery_turns (
+    turnId TEXT PRIMARY KEY,
+    ownerId INTEGER,
+    personalityId INTEGER NOT NULL,
+    userMessageId INTEGER NOT NULL,
+    assistantMessageId INTEGER,
+    segments TEXT NOT NULL DEFAULT '[]',
+    acknowledged INTEGER NOT NULL DEFAULT 0,
+    generationFinished INTEGER NOT NULL DEFAULT 0,
+    prepared TEXT NOT NULL,
+    createdAt TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+  )
+`);
+ensureColumn("voice_delivery_turns", "generationFinished", "INTEGER NOT NULL DEFAULT 0");
 
 db.exec(`
   CREATE INDEX IF NOT EXISTS idx_chat_messages_personality_id

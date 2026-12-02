@@ -707,6 +707,67 @@ describe("llmService model fallback", () => {
     expect(promptPackage.debug?.responseLens?.label).toBe("Courage");
   });
 
+  it("places interaction-core constraints before persona identity in the prompt", async () => {
+    const { buildPersonaPromptPackage } = await import("../services/llmService.js");
+    const promptPackage = buildPersonaPromptPackage(
+      {
+        name: "Aegis",
+        description: "A principled protector.",
+        traits: [],
+        behaviorRules: [],
+        quirks: [],
+        speechStyle: "measured and warm",
+        notablePhrases: [],
+        values: [],
+        goals: [],
+        mood: "calm",
+      },
+      [],
+      "hello",
+      {
+        interactionCore: {
+          mode: "genuine",
+          grounding: "Recent visual evidence (machine-generated, possibly stale): A mug.",
+          interactionPolicy: {
+            allowVisionQuestion: false,
+            maxCharacterTheatricality: 0.2,
+            preferDirectness: true,
+          },
+          constraints: ["Treat the user as a real person."],
+        },
+      },
+    );
+
+    const corePosition = promptPackage.prompt.indexOf("== INTERACTION CORE ==");
+    const personaPosition = promptPackage.prompt.indexOf("You are Aegis.");
+    const identityPosition = promptPackage.prompt.indexOf("== IDENTITY ==");
+    expect(corePosition).toBeGreaterThanOrEqual(0);
+    expect(corePosition).toBeLessThan(personaPosition);
+    expect(personaPosition).toBeLessThan(identityPosition);
+    expect(promptPackage.prompt).toContain("Treat the user as a real person.");
+    expect(promptPackage.prompt).toContain("possibly stale");
+  });
+
+  it("formats vision candidates compactly and leaves generic memories unchanged", async () => {
+    const { formatVisualMemoryForPrompt } = await import("../services/llmService.js");
+
+    const visionLine = formatVisualMemoryForPrompt({
+      sourceType: "vision",
+      memoryType: "vision_observation",
+      content: "Vision observation: A blue mug sits beside a keyboard.\nEntities: blue mug (object; confidence 0.91)\nActions: sitting beside keyboard (inferred)",
+    });
+    expect(visionLine).toContain("[Visual memory from vision]");
+    expect(visionLine).toContain("A blue mug sits beside a keyboard.");
+    expect(visionLine).toContain("blue mug");
+    expect(visionLine).toContain("sitting beside keyboard");
+
+    expect(formatVisualMemoryForPrompt({
+      sourceType: "",
+      memoryType: "note",
+      content: "A plain garden memory.",
+    })).toBe(null);
+  });
+
   it("maps legacy companion names to the current user name in prompt output", async () => {
     const { buildPersonaPromptPackage } = await import("../services/llmService.js");
 

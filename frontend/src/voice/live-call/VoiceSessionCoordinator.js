@@ -348,6 +348,8 @@ export function createLiveKitVoiceSession({
   onError,
   onUnrecognized,
   onDraft,
+  trackDelivery = false,
+  onDeliveredReply,
   policy: policyInput,
   now = () => Date.now(),
   setTimer = (fn, ms) => setTimeout(fn, ms),
@@ -382,6 +384,7 @@ export function createLiveKitVoiceSession({
   let falseTimer = null;
   let turnToken = 0;
   let activeTranscript = "";
+  let delivery = null;
   let wakeLead = "";
   let stopped = false;
   let inputHeld = false;
@@ -478,6 +481,7 @@ export function createLiveKitVoiceSession({
       return false;
     }
     clearEndpoint();
+    finishDelivery(false);
     turnToken += 1;
     emitPhase("listening");
     onInterrupt?.();
@@ -547,6 +551,9 @@ export function createLiveKitVoiceSession({
 
     const token = ++turnToken;
     const messages = history.slice();
+    if (trackDelivery) {
+      delivery = { turnId, messages, transcript, text: "", generated: false, playbackEnded: false };
+    }
     emitPhase("thinking");
     try {
       const result = await turn({
@@ -570,11 +577,18 @@ export function createLiveKitVoiceSession({
       if (stopped || token !== turnToken) {
         return;
       }
-      history = [
-        ...messages,
-        { role: "user", content: transcript },
-        { role: "assistant", content: String(result?.text || "") },
-      ].slice(-40);
+      if (trackDelivery) {
+        if (delivery?.turnId === turnId) {
+          delivery.generated = true;
+          if (delivery.playbackEnded) finishDelivery(true);
+        }
+      } else {
+        history = [
+          ...messages,
+          { role: "user", content: transcript },
+          { role: "assistant", content: String(result?.text || "") },
+        ].slice(-40);
+      }
       if (result?.streamed === true) {
         if (phase === "thinking") {
           emitPhase("listening");
@@ -594,6 +608,7 @@ export function createLiveKitVoiceSession({
       if (stopped || token !== turnToken) {
         return;
       }
+      finishDelivery(false);
       emitPhase("listening");
       onError?.(error);
     }
@@ -817,6 +832,7 @@ export function createLiveKitVoiceSession({
     pending = turnText;
     speechStartedAt = stamp;
     utteranceFinal = Boolean(final);
+    finishDelivery(false);
     turnToken += 1;
     emitPhase("listening");
     onInterrupt?.();
@@ -1005,11 +1021,30 @@ export function createLiveKitVoiceSession({
     noteUtterance({ ...event, final: event.final !== false, segment: true });
   }
 
+  function finishDelivery(complete) {
+    if (!trackDelivery || !delivery) return;
+    const finished = delivery;
+    delivery = null;
+    const content = finished.text ? `${complete ? "" : "[Partial] "}${finished.text}` : "";
+    history = [
+      ...finished.messages,
+      ...(content ? [
+        { role: "user", content: finished.transcript },
+        { role: "assistant", content },
+      ] : []),
+    ].slice(-40);
+    if (content) onDeliveredReply?.({ turnId: finished.turnId, text: content, complete });
+  }
+
   function notifyPlaybackEnded() {
     if (stopped) {
       return;
     }
     clearInterruptWatch();
+    if (delivery) {
+      delivery.playbackEnded = true;
+      if (delivery.generated) finishDelivery(true);
+    }
     if (phase === "speaking") {
       emitPhase("listening");
     }
@@ -1019,6 +1054,7 @@ export function createLiveKitVoiceSession({
   }
 
   function stop() {
+    finishDelivery(false);
     stopped = true;
     turnToken += 1;
     clearEndpoint();
@@ -1041,6 +1077,19 @@ export function createLiveKitVoiceSession({
     noteSegment,
     noteLiveDraft,
     noteSpeechStart,
+    noteSegmentDelivered({ turnId, text } = {}) {
+      if (delivery?.turnId !== turnId || !text) return;
+      delivery.text = [delivery.text, text].filter(Boolean).join(" ");
+    },
+    noteGenerationComplete(turnId) {
+      if (delivery?.turnId !== turnId) return;
+      delivery.generated = true;
+      if (delivery.playbackEnded) finishDelivery(true);
+    },
+    notifyPlaybackFailed() {
+      finishDelivery(false);
+      if (!stopped) emitPhase("listening");
+    },
     notifyPlaybackEnded,
     holdInput,
     releaseInput,

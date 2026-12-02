@@ -1,3 +1,5 @@
+import { VISION_PERCEPTION_SCHEMA } from "./visionObservation.js";
+
 const MAX_VISION_FRAMES = 3;
 const MAX_FRAME_BYTES = 450 * 1024;
 const MAX_TOTAL_BYTES = 1024 * 1024;
@@ -14,7 +16,7 @@ export const LIVE_VISION_CONTEXT_PROMPT = [
 export const VISION_PERCEPTION_SYSTEM_PROMPT = [
   "You are the Vision Perception module for Voxis.",
   "",
-  "Your only job is to observe a single image (or short ordered frame batch) and produce a structured observation record.",
+  "Your only job is to observe a single image (or short ordered frame batch) and produce structured perception fields.",
   "",
   "You do NOT:",
   "- Decide whether the observation is relevant to any conversation",
@@ -45,66 +47,6 @@ export const VISION_PERCEPTION_SYSTEM_PROMPT = [
   "- If nothing meaningful is visible, still return a valid observation with an empty or minimal entities list and an honest sceneSummary.",
   "",
   "Output only valid JSON. No markdown, no commentary, no extra keys.",
-].join("\n");
-
-const VISION_OBSERVATION_SCHEMA = [
-  "{",
-  '  "observationId": null,',
-  '  "timestamp": null,',
-  '  "mediaId": null,',
-  '  "sourceType": "vision",',
-  '  "sceneSummary": "string",',
-  '  "entities": [',
-  "    {",
-  '      "entityId": "ent_1",',
-  '      "type": "person" | "object" | "animal" | "other",',
-  '      "label": "string",',
-  '      "attributes": [',
-  "        {",
-  '          "key": "string",',
-  '          "value": "string",',
-  '          "status": "observed" | "inferred" | "unknown",',
-  '          "confidence": 0.0',
-  "        }",
-  "      ],",
-  '      "confidence": 0.0,',
-  '      "trackId": null',
-  "    }",
-  "  ],",
-  '  "actions": [',
-  "    {",
-  '      "actorEntityId": "ent_1",',
-  '      "action": "string",',
-  '      "targetEntityId": null,',
-  '      "status": "observed" | "inferred" | "unknown",',
-  '      "confidence": 0.0',
-  "    }",
-  "  ],",
-  '  "states": [',
-  "    {",
-  '      "subjectEntityId": null,',
-  '      "state": "string",',
-  '      "value": "string",',
-  '      "status": "observed" | "inferred" | "unknown",',
-  '      "confidence": 0.0',
-  "    }",
-  "  ],",
-  '  "relations": [],',
-  '  "changeType": "new",',
-  '  "relevance": {',
-  '    "score": 0.0,',
-  '    "reason": null,',
-  '    "matchedOpenLoops": [],',
-  '    "matchedMemoryIds": []',
-  "  },",
-  '  "links": [],',
-  '  "embedding": null,',
-  '  "provenance": {',
-  '    "model": "vision-service-v0",',
-  '    "generatedAt": null',
-  "  },",
-  '  "metadata": {}',
-  "}",
 ].join("\n");
 
 function normalizeLocalIdentity(value) {
@@ -217,30 +159,16 @@ export function buildVisionUserContent(message, visionFrames) {
   return content;
 }
 
-export function buildVisionPerceptionUserPrompt({
-  currentTopics = "",
-  openLoopHints = "",
-} = {}) {
-  const topics = typeof currentTopics === "string" ? currentTopics.trim() : "";
-  const openLoops = typeof openLoopHints === "string" ? openLoopHints.trim() : "";
-
+export function buildVisionPerceptionUserPrompt() {
   return [
-    "Analyze the provided image and return one observation record.",
-    "",
-    "Optional context (may be empty):",
-    `- currentTopics: ${topics || "none"}`,
-    `- openLoopHints: ${openLoops || "none"}`,
+    "Analyze the provided image and return only the perception fields below.",
     "",
     "Return JSON in exactly this shape:",
     "",
-    VISION_OBSERVATION_SCHEMA,
+    VISION_PERCEPTION_SCHEMA,
     "",
-    "Rules for this request:",
-    "- Leave observationId, timestamp, mediaId, and provenance.generatedAt as null (the application will fill them).",
-    "- Leave relevance.score at 0.0 and the matched arrays empty (relevance is decided downstream).",
-    "- Leave links as an empty array.",
-    "- Leave embedding as null.",
-    '- changeType should be "new" for single images.',
+    "Return only these perception fields. Do not add application-owned fields.",
+    '- For a single image, set changeType to "new".',
     "- Use only the epistemic statuses: observed, inferred, unknown.",
   ].join("\n");
 }

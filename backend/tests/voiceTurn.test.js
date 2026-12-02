@@ -4,6 +4,11 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { BRIEF_SAFETY_CEILING } from "../services/responseStrategy.js";
 import { disableVoiceStage, enableVoiceStage, onVoiceStage } from "../../frontend/src/voice/live-call/voiceTelemetry.js";
 
+vi.mock("better-sqlite3", async (importOriginal) => {
+  const { default: Database } = await importOriginal();
+  return { default: function InMemoryDatabase() { return new Database(":memory:"); } };
+});
+
 const mockGetPersonalityById = vi.fn();
 const mockGetRelevantPersonalityMemory = vi.fn();
 const mockUpsertMemoryFact = vi.fn();
@@ -21,6 +26,15 @@ const mockAdvanceTurnMood = vi.fn();
 const mockRunUserContextTurn = vi.fn();
 const mockCreateChatMessage = vi.fn();
 const mockEmbedChatMessageAsync = vi.fn();
+const mockCaptureStructuredVisionObservations = vi.fn();
+const mockDeliveryStore = {
+  start: vi.fn(),
+  addSegment: vi.fn(),
+  generationComplete: vi.fn(),
+  acknowledge: vi.fn(),
+};
+
+vi.mock("../models/voiceDeliveryModel.js", () => ({ voiceDeliveryStore: mockDeliveryStore }));
 
 vi.mock("../gatekeeper/authorization.js", () => ({
   getAuthenticatedActor: mockGetAuthenticatedActor,
@@ -67,6 +81,15 @@ vi.mock("../services/userContextTurn.js", () => ({
   runUserContextTurn: (...args) => mockRunUserContextTurn(...args),
 }));
 
+vi.mock("../services/visualMemoryService.js", () => ({
+  captureStructuredVisionObservations: (...args) => mockCaptureStructuredVisionObservations(...args),
+  buildVisualMemoryPromptSection: vi.fn(() => null),
+  buildWorkingVisionPromptSection: vi.fn(() => null),
+  retrieveRelevantWorkingVisionObservations: vi.fn(() => []),
+  retrieveVisualObservations: vi.fn(async () => []),
+  selectTargetedVisionQuestion: vi.fn(() => null),
+}));
+
 vi.mock("../services/personalityMemoryWrite.js", () => ({
   writeExtractedPersonalityMemories: vi.fn(async () => []),
 }));
@@ -76,6 +99,7 @@ const {
   authenticatedVoiceAudioHandler,
   authenticatedVoiceTurnHandler,
   voiceAudioHandler,
+  voiceDeliveryAckHandler,
   voiceTurnHandler,
 } = await import("../controllers/voiceTurnController.js");
 const internalRoutes = (await import("../routes/internalChatRoutes.js")).default;
@@ -249,6 +273,7 @@ describe("voice turn route", () => {
     const frame = "data:image/jpeg;base64,AAAA";
     const res = mockRes();
     await voiceTurnHandler({
+      voiceAudioOwnerId: 7,
       body: {
         personalityId: 7,
         transcript: "Where am I?",
@@ -257,6 +282,11 @@ describe("voice turn route", () => {
     }, res, vi.fn());
 
     expect(res.statusCode).toBe(200);
+    expect(mockCaptureStructuredVisionObservations).toHaveBeenCalledWith({
+      frames: [frame],
+      userId: 7,
+      personalityId: 7,
+    });
     const [llmMessages] = mockGenerateChatCompletionWithMeta.mock.calls[0];
     expect(llmMessages).toContainEqual(expect.objectContaining({
       role: "system",
@@ -422,6 +452,27 @@ describe("voice turn route", () => {
     }
   });
 
+  it("defers JSON voice history until playback acknowledgement", async () => {
+    const res = mockRes();
+    const next = vi.fn();
+    await voiceTurnHandler({
+      voiceAudioOwnerId: 7,
+      body: { deliveryTracking: true, turnId: "delivery-json", personalityId: 7, transcript: "hello" },
+    }, res, next);
+    expect(next).not.toHaveBeenCalled();
+    expect(mockCreateChatMessage).not.toHaveBeenCalled();
+    expect(mockDeliveryStore.start).toHaveBeenCalledWith(expect.objectContaining({ turnId: "delivery-json", ownerId: 7 }));
+    expect(mockDeliveryStore.addSegment).toHaveBeenCalledWith(expect.objectContaining({
+      turnId: "delivery-json", index: 0, text: "The harbor can wait.",
+    }));
+    expect(mockDeliveryStore.generationComplete).toHaveBeenCalled();
+    mockDeliveryStore.acknowledge.mockReturnValue({ completed: null });
+    const ack = mockRes();
+    voiceDeliveryAckHandler({ voiceAudioOwnerId: 7, body: { turnId: "delivery-json", index: 0 } }, ack, next);
+    expect(ack.body).toEqual({ ok: true });
+    expect(mockDeliveryStore.acknowledge).toHaveBeenCalledWith({ turnId: "delivery-json", ownerId: 7, index: 0 });
+  });
+
   it("streams sentence audio and stores one full reply", async () => {
     const frame = "data:image/jpeg;base64,AAAA";
     mockGenerateChatCompletionStreamWithMeta.mockImplementation(async (_messages, onToken) => {
@@ -463,6 +514,7 @@ describe("voice turn route", () => {
       off() {},
     };
     await voiceTurnHandler({
+      voiceAudioOwnerId: 7,
       body: {
         stream: true,
         turnId: "turn-stream-1",
@@ -507,6 +559,34 @@ describe("voice turn route", () => {
       dominance: 0.1,
     });
     expect(mockGenerateChatCompletionWithMeta).not.toHaveBeenCalled();
+  });
+
+  it("registers streamed audio for acknowledgement without writing a completed reply", async () => {
+    mockGenerateChatCompletionStreamWithMeta.mockImplementation(async (_messages, onToken) => {
+      await onToken("First sentence. ");
+      await onToken("Second sentence.");
+      return { reply: "First sentence. Second sentence.", model: "test" };
+    });
+    const chunks = [];
+    const res = {
+      status() { return this; },
+      setHeader() {},
+      flushHeaders() {},
+      write(chunk) { chunks.push(String(chunk)); return true; },
+      end() { this.writableEnded = true; },
+      on() {}, once() {}, off() {},
+    };
+    await voiceTurnHandler({
+      voiceAudioOwnerId: 7,
+      body: { stream: true, deliveryTracking: true, turnId: "tracked", personalityId: 7, transcript: "hello" },
+    }, res, vi.fn());
+    expect(mockCreateChatMessage).not.toHaveBeenCalled();
+    expect(mockDeliveryStore.start).toHaveBeenCalledWith(expect.objectContaining({ turnId: "tracked", ownerId: 7 }));
+    expect(mockDeliveryStore.addSegment.mock.calls.map(([segment]) => segment.text)).toEqual([
+      "First sentence.", "Second sentence.",
+    ]);
+    expect(mockDeliveryStore.generationComplete).toHaveBeenCalledTimes(1);
+    expect(chunks.join("")).toContain('"event":"turn_complete"');
   });
 
   it("does not persist a streamed reply cancelled before the model finishes", async () => {

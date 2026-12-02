@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import db from "../db/db.js";
+import { createVisionObservation, validateVisionPerception } from "../services/visionObservation.js";
 
 const WORKING_RETENTION_MS = 60 * 60 * 1000;
 
@@ -71,6 +72,7 @@ export function createVisionObservationRecord({
   observation,
   mediaId = null,
   now = Date.now(),
+  expiresAt = new Date(now + WORKING_RETENTION_MS).toISOString(),
 }) {
   const ownerId = validId(userId);
   const personaId = validId(personalityId);
@@ -80,18 +82,27 @@ export function createVisionObservationRecord({
   }
 
   const id = randomUUID();
-  const expiresAt = new Date(now + WORKING_RETENTION_MS).toISOString();
   const timestamp = new Date(now).toISOString();
-  const record = {
-    ...observation,
+  const perception = {
+    sceneSummary: observation.sceneSummary,
+    entities: observation.entities,
+    actions: observation.actions,
+    states: observation.states,
+    relations: observation.relations,
+    changeType: observation.changeType,
+  };
+  if (observation.sourceType !== "vision" || !validateVisionPerception(perception)) {
+    throw new Error("The observation does not match the canonical vision schema.");
+  }
+  const record = createVisionObservation(perception, {
     observationId: id,
     timestamp,
-    mediaId: mediaId ? String(mediaId) : null,
-    provenance: {
-      ...(observation.provenance || {}),
-      generatedAt: timestamp,
-    },
-  };
+    mediaId,
+    model: observation.provenance?.model,
+    provenance: observation.provenance,
+  });
+  if (Array.isArray(observation.links)) record.links = observation.links;
+  if (Array.isArray(observation.embedding)) record.embedding = observation.embedding;
 
   db.prepare(
     `INSERT INTO vision_observation_records (
@@ -127,4 +138,73 @@ export function getVisionObservationRecord(id, userId, personalityId) {
     ...row,
     record: JSON.parse(row.recordJson),
   };
+}
+
+export function listWorkingVisionObservations(userId, personalityId, limit = 100) {
+  const ownerId = validId(userId);
+  const personaId = validId(personalityId);
+  if (!ownerId || !personaId) return [];
+  const boundedLimit = Math.min(200, Math.max(1, Number.parseInt(limit, 10) || 100));
+  return db.prepare(
+    `SELECT id, userId, personalityId, mediaId, sourceType, tier, changeType,
+            sceneSummary, recordJson, relevanceScore, relevanceReason, createdAt, expiresAt
+     FROM vision_observation_records
+     WHERE userId = ? AND personalityId = ? AND tier = 'working'
+       AND (expiresAt IS NULL OR datetime(expiresAt) > datetime('now'))
+     ORDER BY createdAt DESC, id DESC
+     LIMIT ?`,
+  ).all(ownerId, personaId, boundedLimit).map((row) => ({
+    ...row,
+    record: JSON.parse(row.recordJson),
+  }));
+}
+
+export function setVisionObservationRelevance(id, userId, personalityId, {
+  score,
+  reason = null,
+  matchedOpenLoops = [],
+  matchedMemoryIds = [],
+}) {
+  const ownerId = validId(userId);
+  const personaId = validId(personalityId);
+  const relevanceScore = Number(score);
+  if (
+    !ownerId || !personaId || !Number.isFinite(relevanceScore)
+    || relevanceScore < 0 || relevanceScore > 1
+  ) {
+    throw new Error("Valid observation owner and relevance score are required.");
+  }
+  const existing = getVisionObservationRecord(id, ownerId, personaId);
+  if (!existing) return null;
+  const relevance = {
+    score: relevanceScore,
+    reason: reason == null ? null : String(reason).slice(0, 300),
+    matchedOpenLoops: Array.isArray(matchedOpenLoops) ? matchedOpenLoops : [],
+    matchedMemoryIds: Array.isArray(matchedMemoryIds) ? matchedMemoryIds : [],
+  };
+  const record = { ...existing.record, relevance };
+  db.prepare(
+    `UPDATE vision_observation_records
+     SET relevanceScore = ?, relevanceReason = ?, recordJson = ?
+     WHERE id = ? AND userId = ? AND personalityId = ?`,
+  ).run(
+    relevanceScore,
+    relevance.reason,
+    JSON.stringify(record),
+    String(id),
+    ownerId,
+    personaId,
+  );
+  return { ...existing, relevanceScore, relevanceReason: relevance.reason, record };
+}
+
+export function deleteVisionObservationRecord(id, userId, personalityId) {
+  const ownerId = validId(userId);
+  const personaId = validId(personalityId);
+  if (!ownerId || !personaId || typeof id !== "string" || !id.trim()) return false;
+  const result = db.prepare(
+    `DELETE FROM vision_observation_records
+     WHERE id = ? AND userId = ? AND personalityId = ?`,
+  ).run(id, ownerId, personaId);
+  return Number(result.changes) > 0;
 }

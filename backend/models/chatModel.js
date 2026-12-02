@@ -140,7 +140,7 @@ export function createChatMessage({ personalityId, role, content, userId = null,
 
   return db
     .prepare(`
-      SELECT id, personalityId, role, content, userId, mode, createdAt
+      SELECT id, personalityId, role, content, userId, mode, deliveryStatus, createdAt
       FROM chat_messages
       WHERE id = ?
     `)
@@ -149,7 +149,7 @@ export function createChatMessage({ personalityId, role, content, userId = null,
 
 export function getRecentChatMessages(personalityId, limit = 10) {
   const statement = db.prepare(`
-    SELECT id, personalityId, role, content, userId, createdAt
+    SELECT id, personalityId, role, content, userId, deliveryStatus, createdAt
     FROM chat_messages
     WHERE personalityId = ?
     ORDER BY id DESC
@@ -161,7 +161,7 @@ export function getRecentChatMessages(personalityId, limit = 10) {
 
 export function getChatMessages(personalityId, limit = 50) {
   const statement = db.prepare(`
-    SELECT id, personalityId, role, content, createdAt
+    SELECT id, personalityId, role, content, deliveryStatus, createdAt
     FROM chat_messages
     WHERE personalityId = ?
     ORDER BY id DESC

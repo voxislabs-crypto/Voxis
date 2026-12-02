@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, realpath, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 const JPEG_DATA_URL = /^data:image\/jpeg;base64,([A-Za-z0-9+/]+={0,2})$/;
 const MAX_FRAME_BYTES = 450 * 1024;
@@ -14,7 +15,8 @@ function fail(message, statusCode = 400) {
 
 function configuredRoot() {
   const configured = String(process.env.VOXIS_VISION_PHOTOS_DIR || "").trim();
-  const root = configured || (process.platform === "win32" ? "X:\\voxis\\vision\\photos" : "");
+  const serviceDirectory = path.dirname(fileURLToPath(import.meta.url));
+  const root = configured || path.resolve(serviceDirectory, "../storage/vision");
   const absolute = process.platform === "win32"
     ? path.win32.isAbsolute(root)
     : path.isAbsolute(root);
@@ -70,12 +72,18 @@ export async function saveVisionMedia(dataUrl) {
 
   return {
     id,
+    storageKey: relativePath,
     relativePath,
     mimeType: "image/jpeg",
     byteSize: bytes.length,
     sha256: createHash("sha256").update(bytes).digest("hex"),
   };
 }
+
+export const localVisionMediaStore = Object.freeze({
+  save: saveVisionMedia,
+  delete: deleteVisionMedia,
+});
 
 export async function deleteVisionMedia(relativePath) {
   if (typeof relativePath !== "string" || !UUID_JPEG_PATH.test(relativePath)) {

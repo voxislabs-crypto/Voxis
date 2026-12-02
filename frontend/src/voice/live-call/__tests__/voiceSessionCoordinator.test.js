@@ -104,6 +104,72 @@ test("commits a woken turn after the endpoint delay and strips the wake", async 
   session.stop();
 });
 
+test("records delivered segments when playback is interrupted after generation", async () => {
+  const timers = createFakeTimers();
+  const replies = [];
+  const calls = [];
+  let turnId;
+  const session = createLiveKitVoiceSession({
+    turn: async (turn) => {
+      calls.push(turn);
+      turnId = turn.turnId;
+      turn.beginSpeaking();
+      return { text: "First. Unheard.", streamed: true };
+    },
+    trackDelivery: true,
+    onDeliveredReply: (reply) => replies.push(reply),
+    policy: { wakePhrase: "" },
+    setTimer: timers.setTimer,
+    clearTimer: timers.clearTimer,
+    now: timers.now,
+  });
+  session.noteTranscript({ text: "Hello", final: true });
+  timers.advance(600);
+  await flushMicrotasks();
+  assert.deepEqual(replies, []);
+  session.noteSegmentDelivered({ turnId, text: "First." });
+  session.noteSpeechStart();
+  assert.equal(replies[0].text, "[Partial] First.");
+  assert.equal(replies[0].complete, false);
+  session.noteTranscript({ text: "Another question", final: true });
+  timers.advance(600);
+  await flushMicrotasks();
+  assert.deepEqual(calls[1].messages, [
+    { role: "user", content: "Hello" },
+    { role: "assistant", content: "[Partial] First." },
+  ]);
+  session.stop();
+});
+
+test("records the delivered reply only after normal playback ends", async () => {
+  const timers = createFakeTimers();
+  const replies = [];
+  let turnId;
+  const session = createLiveKitVoiceSession({
+    turn: async (turn) => {
+      turnId = turn.turnId;
+      turn.beginSpeaking();
+      return { text: "First. Second.", streamed: true };
+    },
+    trackDelivery: true,
+    onDeliveredReply: (reply) => replies.push(reply),
+    policy: { wakePhrase: "" },
+    setTimer: timers.setTimer,
+    clearTimer: timers.clearTimer,
+    now: timers.now,
+  });
+  session.noteTranscript({ text: "Hello", final: true });
+  timers.advance(600);
+  await flushMicrotasks();
+  session.noteSegmentDelivered({ turnId, text: "First." });
+  session.noteSegmentDelivered({ turnId, text: "Second." });
+  assert.deepEqual(replies, []);
+  session.notifyPlaybackEnded();
+  assert.equal(replies[0].text, "First. Second.");
+  assert.equal(replies[0].complete, true);
+  session.stop();
+});
+
 test("drops transcripts while input is held and resumes after release", async () => {
   const timers = createFakeTimers();
   let calls = 0;

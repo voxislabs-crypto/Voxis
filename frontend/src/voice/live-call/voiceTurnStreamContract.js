@@ -79,6 +79,7 @@ export const VOICE_TURN_STREAM_CONTRACT = Object.freeze({
     connectionStart: "The handler writes turn_started after the persona prompt is prepared and before the first LLM token is consumed.",
     connectionEnd: "A terminal event is written and the response is ended. Client disconnect aborts the turn.",
     clientDisconnect: "Closing the POST aborts LLM reads, drops queued synthesis, writes cancelled when the socket still accepts a line, and does not persist a completed reply.",
+    deliveryTracking: "Live calls request deliveryTracking:true and POST each fully played segment index to /voice-turn/delivery. Only acknowledged segments enter assistant history; generation completion alone does not mark them complete.",
     notUsed: Object.freeze(["websocket", "webrtc", "sse"]),
     whyNotSse: "Audio segments are complete binary files. NDJSON carries one base64 file per line on the POST this path already uses. SSE would add a second framing layer without a playback benefit.",
   }),
@@ -171,9 +172,9 @@ export const VOICE_TURN_STREAM_CONTRACT = Object.freeze({
         "emotionFrame",
         "timing",
       ]),
-      order: "After every segment_complete the server successfully delivered. One persisted chat reply uses payload.text.",
+      order: "After every segment_complete the server successfully delivered. With delivery tracking, this does not acknowledge playback.",
       missing: "The client must not invent a completed reply. Buffered audio for an unterminated turn is dropped on cancel or error.",
-      duplicate: "Ignored. Persistence already happened once on the server.",
+      duplicate: "Ignored.",
       delayed: "Ignored if cancelled or error was already accepted.",
     }),
     cancelled: eventSemantics({
@@ -204,7 +205,7 @@ export const VOICE_TURN_STREAM_CONTRACT = Object.freeze({
     "Ignore every event after the first accepted terminal event.",
     "Play audio_segment payloads as standalone files of payload.contentType. Do not strip headers or concatenate PCM.",
     "Start playback on the first playable segment. Hold the microphone until that turn's queue drains and no further segment is expected.",
-    "Do not persist one chat message per segment. The completed reply text is turn_complete.payload.text.",
+    "With delivery tracking, acknowledge each fully played segment in order; one history row grows from partial to complete.",
     "A cancelled or errored turn is not a completed assistant message.",
   ]),
 });

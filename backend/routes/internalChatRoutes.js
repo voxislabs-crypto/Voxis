@@ -7,6 +7,7 @@ import {
 } from "../controllers/internalContextController.js";
 import {
   voiceAudioHandler,
+  voiceDeliveryAckHandler,
   voiceTurnHandler,
 } from "../controllers/voiceTurnController.js";
 import { requireInternalAuth } from "../middleware/requireInternalAuth.js";
@@ -17,6 +18,7 @@ router.post("/chat", requireInternalAuth, internalChatHandler);
 router.post("/context", requireInternalAuth, internalContextHandler);
 router.post("/round", requireInternalAuth, internalRoundHandler);
 router.post("/voice-turn", requireInternalAuth, voiceTurnHandler);
+router.post("/voice-turn/delivery", requireInternalAuth, voiceDeliveryAckHandler);
 router.get("/voice-audio/:id", requireInternalAuth, voiceAudioHandler);
 
 export default router;

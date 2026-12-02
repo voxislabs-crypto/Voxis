@@ -183,6 +183,20 @@ test("stops playback and drops a queued sentence on barge-in", async () => {
   assert.equal(state.ended.length, 0);
 });
 
+test("acknowledges only segments that reach playback end", async () => {
+  const delivered = [];
+  const { adapter, element } = createPlaybackAdapter({
+    onSegmentDelivered: (segment) => delivered.push(segment),
+  });
+  adapter.enqueueSegment({ url: "blob:first", turnId: "turn-a", segmentId: "s0", index: 0, text: "First." });
+  adapter.enqueueSegment({ url: "blob:second", turnId: "turn-a", segmentId: "s1", index: 1, text: "Second." });
+  await flush();
+  element.onended();
+  await flush();
+  adapter.interrupt();
+  assert.deepEqual(delivered.map(({ index, text }) => ({ index, text })), [{ index: 0, text: "First." }]);
+});
+
 test("reports play failures and clears the phone playback token", async () => {
   const { adapter, element, state } = createPlaybackAdapter();
   element.failPlay = true;
@@ -330,6 +344,25 @@ test("a missing ended event still releases the call after the clip duration", as
   live[0]();
   assert.equal(state.ended.length, 1);
   assert.equal(adapter.isPlaying(), false);
+});
+
+test("does not acknowledge a segment when playback completion cannot be verified", async () => {
+  const pending = [];
+  const delivered = [];
+  const { adapter, element, state } = createPlaybackAdapter({
+    requirePlaybackEvidence: true,
+    onSegmentDelivered: (segment) => delivered.push(segment),
+    scheduleStall: (fn) => { pending.push(fn); return pending.length - 1; },
+    clearStall: (id) => { pending[id] = null; },
+  });
+  element.duration = 1;
+  adapter.enqueueSegment({ url: "blob:reply", turnId: "turn-b", index: 0, text: "Hello." });
+  adapter.completeTurn("turn-b");
+  await flush();
+  pending.find((fn) => typeof fn === "function")();
+  assert.equal(state.errors.length, 1);
+  assert.deepEqual(delivered, []);
+  assert.equal(state.ended.length, 0);
 });
 
 test("mounts the call element in the document without the hidden attribute", async () => {

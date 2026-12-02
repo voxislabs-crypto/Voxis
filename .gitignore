@@ -4,6 +4,7 @@ frontend/.env
 backend/voxis.sqlite
 backend/voxis.sqlite-shm
 backend/voxis.sqlite-wal
+backend/storage/vision/
 frontend/dist/
 dist/
 build/

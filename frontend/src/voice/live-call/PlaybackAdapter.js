@@ -42,6 +42,8 @@ export function createLiveCallPlaybackAdapter({
   onPlaybackEnded,
   onPlaybackError,
   onAudibleStart,
+  onSegmentDelivered,
+  requirePlaybackEvidence = false,
   scheduleRetry = (fn) => {
     setTimeout(fn, 0);
   },
@@ -62,6 +64,7 @@ export function createLiveCallPlaybackAdapter({
   let segmentBusy = false;
   let nextIndex = 0;
   let currentUrl = "";
+  let currentSegment = null;
   let audioElement = null;
   let clipSerial = 0;
   let startTimer = null;
@@ -239,6 +242,7 @@ export function createLiveCallPlaybackAdapter({
     }
     queue = [];
     currentUrl = "";
+    currentSegment = null;
     segmentBusy = false;
     queueOpen = false;
     nextIndex = 0;
@@ -315,6 +319,7 @@ export function createLiveCallPlaybackAdapter({
       clipFinished = true;
       heard = false;
       clearClipTimers();
+      if (currentSegment) onSegmentDelivered?.(currentSegment);
       endOfPlayback(turnIdValue);
       revokeUrl(url);
     };
@@ -354,7 +359,11 @@ export function createLiveCallPlaybackAdapter({
       clearHandle(watchdogTimer);
       watchdogTimer = scheduleStall?.(() => {
         watchdogTimer = null;
-        finishClip();
+        if (requirePlaybackEvidence) {
+          failPlayback(new Error("The reply audio did not finish."), playToken, turnIdValue, startedAt);
+        } else {
+          finishClip();
+        }
       }, waitMs) ?? null;
     };
 
@@ -477,6 +486,7 @@ export function createLiveCallPlaybackAdapter({
     nextIndex += 1;
     segmentBusy = true;
     currentUrl = next.url;
+    currentSegment = next;
     scheduleClip(next.url, next.turnId);
   }
 
@@ -516,7 +526,7 @@ export function createLiveCallPlaybackAdapter({
     }
   }
 
-  function start(url, turnId) {
+  function start(url, turnId, text = "") {
     if (disposed || !url) {
       return;
     }
@@ -530,6 +540,7 @@ export function createLiveCallPlaybackAdapter({
     activeTurnId = turnIdValue;
     playbackStartedAt = voiceMonotonicNow();
     currentUrl = url;
+    currentSegment = { turnId: turnIdValue, segmentId: `${turnIdValue}:s0`, index: 0, text };
     segmentBusy = true;
     emitStageEvent({
       event: "voice.stage",
@@ -541,7 +552,7 @@ export function createLiveCallPlaybackAdapter({
     scheduleClip(url, turnIdValue);
   }
 
-  function enqueueSegment({ url, turnId, segmentId = null, index } = {}) {
+  function enqueueSegment({ url, turnId, segmentId = null, index, text = "" } = {}) {
     if (disposed || !url || !turnId || !Number.isInteger(index) || index < 0) {
       return false;
     }
@@ -584,7 +595,7 @@ export function createLiveCallPlaybackAdapter({
         segmentIndex: index,
       });
     }
-    queue.push({ url, turnId, segmentId, index });
+    queue.push({ url, turnId, segmentId, index, text });
     queue.sort((left, right) => left.index - right.index);
     emitStageEvent({
       event: "voice.stage",

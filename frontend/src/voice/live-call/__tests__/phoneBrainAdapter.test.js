@@ -97,6 +97,43 @@ test("requires an authenticated-fetch function", () => {
   assert.throws(() => createPhoneBrainAdapter({}), /requires authFetch/);
 });
 
+test("sends playback acknowledgements in order before the next voice turn", async () => {
+  const calls = [];
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  const adapter = createPhoneBrainAdapter({
+    deliveryTracking: true,
+    authFetch: async (url, options) => {
+      calls.push({ url, body: JSON.parse(options.body) });
+      if (url === "/voice-turn/delivery" && calls.length === 1) await gate;
+      return response({ text: "Next." });
+    },
+  });
+  const first = adapter.acknowledgeSegment({ turnId: "previous", index: 0 });
+  const second = adapter.acknowledgeSegment({ turnId: "previous", index: 1 });
+  const next = adapter({ transcript: "Next", messages: [], turnId: "next" });
+  await Promise.resolve();
+  assert.equal(calls.length, 1);
+  release();
+  await Promise.all([first, second, next]);
+  assert.deepEqual(calls.map((call) => call.url), [
+    "/voice-turn/delivery", "/voice-turn/delivery", "/voice-turn",
+  ]);
+  assert.equal(calls[2].body.deliveryTracking, true);
+});
+
+test("surfaces acknowledgement failures and does not start the next turn", async () => {
+  const errors = [];
+  const adapter = createPhoneBrainAdapter({
+    deliveryTracking: true,
+    onDeliveryError: (error) => errors.push(error.message),
+    authFetch: async () => response({}, false),
+  });
+  await adapter.acknowledgeSegment({ turnId: "previous", index: 0 });
+  await assert.rejects(adapter({ transcript: "Next", turnId: "next" }), /save live-call playback history/);
+  assert.equal(errors.length, 1);
+});
+
 test("emits brain turn and audio retrieval stages with the turn correlation id", async () => {
   const originalCreateObjectURL = URL.createObjectURL;
   URL.createObjectURL = () => "blob:test-audio";

@@ -2447,7 +2447,7 @@ export default function App() {
     );
   }
 
-  function handleRecordLiveExchange({ personalityId, userText, assistantText, moodState, moodLabel }) {
+  function handleRecordLiveExchange({ personalityId, userText, assistantText, moodState, moodLabel, deliveryStatus }) {
     const id = Number(personalityId);
     if (!Number.isInteger(id) || id <= 0) {
       return;
@@ -2466,6 +2466,7 @@ export default function App() {
         role: "assistant",
         content: reply,
         displayContent: reply,
+        ...(deliveryStatus ? { deliveryStatus } : {}),
       }));
     }
     if (!additions.length) {

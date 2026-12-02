@@ -67,10 +67,18 @@ import {
   buildVisionUserContent,
 } from "../services/visionInputService.js";
 import {
+  buildWorkingVisionPromptSection,
   buildVisualMemoryPromptSection,
+  captureStructuredVisionObservations,
+  retrieveRelevantWorkingVisionObservations,
   retrieveVisualObservations,
+  selectTargetedVisionQuestion,
 } from "../services/visualMemoryService.js";
 import { buildInteractionCapabilityPrompt } from "../services/interactionCapabilityService.js";
+import {
+  buildInteractionCoreContext,
+  buildInteractionCorePromptSection,
+} from "../services/interactionCoreService.js";
 import {
   matchPreferencesInMessage,
   computePreferenceMoodDelta,
@@ -433,6 +441,7 @@ export async function personaOpenerHandler(req, res, next) {
       const emotionContext = `Current emotional lens from handshake: valence=${handshake.emotion.valence}, arousal=${handshake.emotion.arousal}, dominant=${handshake.emotion.dominant.join(", ")}. Suggested cues: ${JSON.stringify(handshake.emotion.suggestedCues)}. Response layer: ${responseLayer.negotiationNote || ""}`;
 
       const voxisSys = [
+        buildInteractionCorePromptSection(interactionCore),
         buildVoxisPrompt(editTarget, available, `${contextStr}\n${emotionContext}`),
         buildResponseStrategyPromptSection(responseStrategy),
       ].filter(Boolean).join("\n\n");
@@ -1273,12 +1282,46 @@ export async function chatHandler(req, res, next) {
       message,
       MEMORY_RETRIEVAL_LIMIT,
     );
+    const visionPersonalityId = Number.isInteger(Number(recordPersonalityId))
+      ? Number(recordPersonalityId)
+      : null;
+    if (visionFrames.length > 0 && userScopedId && visionPersonalityId) {
+      await captureStructuredVisionObservations({
+        frames: visionFrames,
+        userId: userScopedId,
+        personalityId: visionPersonalityId,
+      });
+    }
     const userMemoryFacts = policy.userId
       ? await getRelevantUserMemory(policy.userId, message, 4)
       : [];
     const visualObservations = policy.userId
-      ? await retrieveVisualObservations(policy.userId, personalityId, message, 3)
+      ? await retrieveVisualObservations(policy.userId, visionPersonalityId, message, 3)
       : [];
+    const workingVisionObservations = policy.userId
+      ? retrieveRelevantWorkingVisionObservations(policy.userId, visionPersonalityId, {
+        currentTopics: message,
+        openLoopHints: memoryFacts
+          .filter((memory) => memory.memoryType === "open_loop")
+          .map((memory) => memory.content),
+        goals: personality?.goals,
+        memoryFacts,
+      })
+      : [];
+    const targetedVisionQuestion = typeof selectTargetedVisionQuestion === "function"
+      ? selectTargetedVisionQuestion(workingVisionObservations)
+      : null;
+    const interactionCore = buildInteractionCoreContext({
+      message,
+      requestedMode: req.body.interactionMode,
+      visionObservations: workingVisionObservations,
+      allowVisionQuestion: Boolean(targetedVisionQuestion),
+    });
+    streamedDebugData.visionQuestion = {
+      enabled: Boolean(targetedVisionQuestion),
+      askedThisTurn: Boolean(targetedVisionQuestion),
+      question: targetedVisionQuestion,
+    };
 
     console.log("[VOXIS MEMORY DEBUG] Retrieved memory entries:", memoryFacts.length);
     console.log("[VOXIS MEMORY DEBUG] Memory entries:", memoryFacts.map(m => ({ content: m.content, importance: m.importance, type: m.memoryType })));
@@ -1353,6 +1396,7 @@ export async function chatHandler(req, res, next) {
         companionAliases: resolveCompanionAliasesForPrompt(),
         userContext,
         responseStrategy,
+        interactionCore,
       });
     }
     const systemPrompt = promptPackage.prompt;
@@ -1494,6 +1538,10 @@ export async function chatHandler(req, res, next) {
     const visualMemorySection = buildVisualMemoryPromptSection(visualObservations);
     if (visualMemorySection) {
       messages.push({ role: "system", content: visualMemorySection });
+    }
+    const workingVisionSection = buildWorkingVisionPromptSection(workingVisionObservations);
+    if (workingVisionSection) {
+      messages.push({ role: "system", content: workingVisionSection });
     }
 
     // Persona emotional preferences — what this persona loves, hates, is triggered by.

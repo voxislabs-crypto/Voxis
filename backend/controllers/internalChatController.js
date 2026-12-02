@@ -8,9 +8,14 @@ import {
 } from "../services/llmService.js";
 import { buildUserMemoryPromptSection } from "../services/userMemoryService.js";
 import {
+  captureStructuredVisionObservations,
   buildVisualMemoryPromptSection,
+  buildWorkingVisionPromptSection,
+  retrieveRelevantWorkingVisionObservations,
   retrieveVisualObservations,
+  selectTargetedVisionQuestion,
 } from "../services/visualMemoryService.js";
+import { buildInteractionCoreContext } from "../services/interactionCoreService.js";
 import { moodFromLabel, moodToLabel, moodToPromptFragment } from "../services/moodEngine.js";
 import { classifyResponseStrategy, isResponseStrategyEnabled } from "../services/responseStrategy.js";
 import { advanceTurnMood } from "../services/turnMood.js";
@@ -184,6 +189,13 @@ export async function prepareInternalChatTurn(req) {
     || messages[messages.length - 1].content;
   const rawMoodUserId = Number(req.moodUserId);
   const moodUserId = Number.isInteger(rawMoodUserId) && rawMoodUserId > 0 ? rawMoodUserId : null;
+  if (visionFrames.length > 0 && !moodUserId) {
+    return {
+      ok: false,
+      status: 401,
+      error: "Vision frames require a user-scoped observation owner.",
+    };
+  }
 
   let memoryFacts = [];
   try {
@@ -200,7 +212,15 @@ export async function prepareInternalChatTurn(req) {
 
   let userMemoryFacts = [];
   let visualObservations = [];
+  let workingVisionObservations = [];
   if (moodUserId) {
+    if (visionFrames.length > 0) {
+      await captureStructuredVisionObservations({
+        frames: visionFrames,
+        userId: moodUserId,
+        personalityId,
+      });
+    }
     try {
       userMemoryFacts = await getRelevantUserMemory(moodUserId, queryText, 4);
     } catch (error) {
@@ -215,7 +235,28 @@ export async function prepareInternalChatTurn(req) {
         message: String(error?.message || error),
       });
     }
+    try {
+      workingVisionObservations = retrieveRelevantWorkingVisionObservations(
+        moodUserId,
+        personalityId,
+        {
+          currentTopics: queryText,
+          openLoopHints: memoryFacts
+            .filter((memory) => memory.memoryType === "open_loop")
+            .map((memory) => memory.content),
+          goals: personality?.goals,
+          memoryFacts,
+        },
+      );
+    } catch (error) {
+      console.warn("[internal-chat] working vision retrieval skipped", {
+        message: String(error?.message || error),
+      });
+    }
   }
+  const targetedVisionQuestion = typeof selectTargetedVisionQuestion === "function"
+    ? selectTargetedVisionQuestion(workingVisionObservations)
+    : null;
 
   let { moodState, moodBaseline, moodLabel } = resolveMood(personality);
   const recentMessages = messages.slice(0, -1);
@@ -261,6 +302,12 @@ export async function prepareInternalChatTurn(req) {
     memoryFacts,
     enabled: isResponseStrategyEnabled(),
   });
+  const interactionCore = buildInteractionCoreContext({
+    message: queryText,
+    requestedMode: req.body.interactionMode,
+    visionObservations: workingVisionObservations,
+    allowVisionQuestion: Boolean(targetedVisionQuestion),
+  });
 
   const promptOptions = {
     currentMoodLabel: moodLabel,
@@ -268,6 +315,7 @@ export async function prepareInternalChatTurn(req) {
     userName: "",
     userContext,
     responseStrategy,
+    interactionCore,
   };
   const promptPackage = buildPersonaPromptPackage(
     personality,
@@ -280,7 +328,10 @@ export async function prepareInternalChatTurn(req) {
     extraContext,
     moodFragment: moodToPromptFragment(moodState, moodBaseline),
     userMemorySection: buildUserMemoryPromptSection(userMemoryFacts),
-    visualMemorySection: buildVisualMemoryPromptSection(visualObservations),
+    visualMemorySection: [
+      buildVisualMemoryPromptSection(visualObservations),
+      buildWorkingVisionPromptSection(workingVisionObservations),
+    ].filter(Boolean).join("\n\n"),
     messages,
     visionFrames,
   });
@@ -301,6 +352,8 @@ export async function prepareInternalChatTurn(req) {
     advanceMood: req.advanceMood === true,
     visionFramesAttached: visionFrames.length > 0,
     llmMessages,
+    targetedVisionQuestion,
+    visionQuestionAskedThisTurn: Boolean(targetedVisionQuestion),
     generationOptions: {
       temperature: normalizedTemperature.temperature,
       maxTokens: responseStrategy?.maxTokensHint ?? null,
@@ -330,16 +383,21 @@ export function persistAdvancedChatTurn(prepared, text) {
     userId,
     mode: "",
   });
+  finishAdvancedChatTurn(prepared, reply, storedUser?.id, storedAssistant?.id);
+  return true;
+}
+
+export function finishAdvancedChatTurn(prepared, reply, userMessageId, assistantMessageId) {
   setImmediate(() => {
-    embedChatMessageAsync(storedUser?.id, prepared.queryText).catch((err) => {
+    embedChatMessageAsync(userMessageId, prepared.queryText).catch((err) => {
       console.warn("[InternalChat] message embedding failed (non-fatal)", {
-        messageId: storedUser?.id,
+        messageId: userMessageId,
         error: String(err?.message || err || "unknown"),
       });
     });
-    embedChatMessageAsync(storedAssistant?.id, reply).catch((err) => {
+    embedChatMessageAsync(assistantMessageId, reply).catch((err) => {
       console.warn("[InternalChat] message embedding failed (non-fatal)", {
-        messageId: storedAssistant?.id,
+        messageId: assistantMessageId,
         error: String(err?.message || err || "unknown"),
       });
     });
@@ -361,7 +419,6 @@ export function persistAdvancedChatTurn(prepared, text) {
       });
     });
   }
-  return true;
 }
 
 // Non-streaming personality turn for a local orchestrator.
@@ -376,6 +433,7 @@ export async function internalChatHandler(req, res, next) {
     if (!prepared.ok) {
       return res.status(prepared.status).json({ error: prepared.error });
     }
+    req.onPrepared?.(prepared);
 
     const llmStartedAt = voiceMonotonicNow();
     let llmDurationMs = 0;
@@ -416,7 +474,9 @@ export async function internalChatHandler(req, res, next) {
       return res.status(502).json({ error: "The model returned an empty reply." });
     }
 
-    persistAdvancedChatTurn(prepared, text);
+    if (!req.deferChatPersistence) {
+      persistAdvancedChatTurn(prepared, text);
+    }
 
     const payload = {
       text,

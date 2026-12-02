@@ -13,15 +13,12 @@ describe("visionInputService", () => {
     expect(VISION_PERCEPTION_SYSTEM_PROMPT).toContain("Never use \"user_confirmed\"");
     expect(VISION_PERCEPTION_SYSTEM_PROMPT).toContain("Output only valid JSON");
 
-    const prompt = buildVisionPerceptionUserPrompt({
-      currentTopics: "desk setup",
-      openLoopHints: "replacement mouse",
-    });
-    expect(prompt).toContain("- currentTopics: desk setup");
-    expect(prompt).toContain("- openLoopHints: replacement mouse");
-    expect(prompt).toContain('"sourceType": "vision"');
+    const prompt = buildVisionPerceptionUserPrompt();
+    expect(prompt).toContain('"sceneSummary": "string"');
     expect(prompt).toContain('"changeType": "new"');
-    expect(prompt).toContain('"embedding": null');
+    expect(prompt).not.toContain("relevance");
+    expect(prompt).not.toContain("observationId");
+    expect(prompt).not.toContain("question");
   });
 
   it("accepts a bounded JPEG data URL and builds multimodal chat content", () => {

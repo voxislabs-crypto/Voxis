@@ -39,12 +39,16 @@ describe("visionMediaStore", () => {
     await deleteVisionMedia(stored.relativePath);
   });
 
-  it("rejects invalid JPEG payloads and missing configuration", async () => {
+  it("rejects invalid JPEG payloads and uses the local default storage root", async () => {
     await expect(saveVisionMedia("data:image/png;base64,AAAA"))
       .rejects.toMatchObject({ statusCode: 400 });
 
-    tempRoot = await mkdtemp(path.join(os.tmpdir(), "voxis-media-"));
     delete process.env.VOXIS_VISION_PHOTOS_DIR;
+    const stored = await saveVisionMedia("data:image/jpeg;base64,/9gBAv/Z");
+    expect(stored.relativePath).toMatch(/^media\/[0-9a-f-]{36}\.jpg$/);
+    await deleteVisionMedia(stored.relativePath);
+
+    process.env.VOXIS_VISION_PHOTOS_DIR = "relative/path";
     await expect(saveVisionMedia("data:image/jpeg;base64,/9gBAv/Z"))
       .rejects.toMatchObject({ statusCode: 503 });
   });

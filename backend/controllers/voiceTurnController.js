@@ -1,7 +1,8 @@
 import { getPersonalityById } from "../models/personalityModel.js";
 import { generateSpeechAudio } from "../services/ttsService.js";
 import { sanitizeVoiceProfile } from "../services/voiceProfileSanitizer.js";
-import { internalChatHandler, persistAdvancedChatTurn, prepareInternalChatTurn } from "./internalChatController.js";
+import { finishAdvancedChatTurn, internalChatHandler, persistAdvancedChatTurn, prepareInternalChatTurn } from "./internalChatController.js";
+import { voiceDeliveryStore } from "../models/voiceDeliveryModel.js";
 import { emitVoiceStage, voiceMonotonicNow } from "../../frontend/src/voice/live-call/voiceTelemetry.js";
 import { VOICE_TURN_STREAM_MEDIA_TYPE } from "../../frontend/src/voice/live-call/voiceTurnStreamContract.js";
 import { readVoiceAudio, storeVoiceAudio } from "../services/voiceAudioStore.js";
@@ -13,6 +14,21 @@ import {
 } from "../services/voiceTurnStream.js";
 
 const MAX_TRANSCRIPT_CHARS = 16000;
+
+function finishDelivery(completed) {
+  if (completed) {
+    finishAdvancedChatTurn(completed.prepared, completed.text, completed.userMessageId, completed.assistantMessageId);
+  }
+}
+
+function validateDeliveryRequest(body) {
+  if (body?.deliveryTracking !== true) return null;
+  if (typeof body.turnId !== "string" || !body.turnId.trim()
+      || body.turnId !== body.turnId.trim() || body.turnId.length > 200) {
+    return "deliveryTracking requires a turnId of at most 200 characters.";
+  }
+  return null;
+}
 
 function normalizeTranscript(value) {
   if (value != null && typeof value !== "string") {
@@ -44,13 +60,14 @@ function messagesForTurn(body, transcript) {
 // The live turn stores its user line and reply in chat_messages. It does not accept a voice-profile override.
 // stream:true evolves that same turn into sentence audio. Any other request keeps the JSON body.
 export async function voiceTurnHandler(req, res, next) {
+  const deliveryError = validateDeliveryRequest(req.body);
+  if (deliveryError) return res.status(400).json({ error: deliveryError });
   if (isVoiceTurnStreamRequested(req.body)) {
     return handleStreamingVoiceTurn(req, res, next);
   }
+  const voiceTurnStartedAt = voiceMonotonicNow();
+  const voiceTurnTurnId = req.body?.turnId ?? null;
   try {
-    const voiceTurnStartedAt = voiceMonotonicNow();
-    const voiceTurnTurnId = req.body?.turnId ?? null;
-
     const normalized = normalizeTranscript(req.body?.transcript);
     if (normalized.error) {
       return res.status(400).json({ error: normalized.error });
@@ -90,6 +107,14 @@ export async function voiceTurnHandler(req, res, next) {
         body: chatBody,
         advanceMood: true,
         moodUserId: req.voiceAudioOwnerId ?? null,
+        deferChatPersistence: req.body?.deliveryTracking === true,
+        onPrepared: req.body?.deliveryTracking === true
+          ? (prepared) => voiceDeliveryStore.start({
+            turnId: req.body.turnId,
+            ownerId: req.voiceAudioOwnerId ?? null,
+            prepared,
+          })
+          : undefined,
         llmTiming: (payload) => {
           try {
             emitVoiceStage({ ...payload, turnId: voiceTurnTurnId });
@@ -183,6 +208,11 @@ export async function voiceTurnHandler(req, res, next) {
       contentType: audio.contentType,
       ownerId: req.voiceAudioOwnerId ?? null,
     });
+    if (req.body?.deliveryTracking === true) {
+      const delivery = { turnId: req.body.turnId, ownerId: req.voiceAudioOwnerId ?? null };
+      voiceDeliveryStore.addSegment({ ...delivery, index: 0, text });
+      finishDelivery(voiceDeliveryStore.generationComplete({ ...delivery, text }));
+    }
     try {
       emitVoiceStage({
         event: "voice.stage",
@@ -277,6 +307,9 @@ async function handleStreamingVoiceTurn(req, res, next) {
       }
       : storedPersonality;
     const voiceProfile = sanitizeVoiceProfile(personality.voiceProfile, personality.voiceProfile);
+    const tracking = req.body?.deliveryTracking === true;
+    const delivery = { turnId, ownerId: req.voiceAudioOwnerId ?? null };
+    if (tracking) voiceDeliveryStore.start({ ...delivery, prepared });
 
     res.status(200);
     res.setHeader("Content-Type", VOICE_TURN_STREAM_MEDIA_TYPE);
@@ -303,11 +336,25 @@ async function handleStreamingVoiceTurn(req, res, next) {
     };
     res.on?.("close", onClientGone);
 
+    const writeEvent = createNdjsonResponseWriter(res);
+    const segmentTexts = new Map();
     const result = await runProgressiveSpeechTurn({
       turnId,
       prepared,
       signal: abortController.signal,
-      writeEvent: createNdjsonResponseWriter(res),
+      writeEvent: async (event) => {
+        if (tracking && event.event === "text_segment") {
+          segmentTexts.set(event.payload.index, event.payload.text);
+        }
+        if (tracking && event.event === "audio_segment") {
+          voiceDeliveryStore.addSegment({
+            ...delivery,
+            index: event.payload.index,
+            text: segmentTexts.get(event.payload.index),
+          });
+        }
+        await writeEvent(event);
+      },
       synthesize: (text, context) => generateSpeechAudio({
         personality,
         text,
@@ -315,7 +362,9 @@ async function handleStreamingVoiceTurn(req, res, next) {
         userId: req.voiceAudioOwnerId ?? null,
         signal: context?.signal || null,
       }),
-      persist: persistAdvancedChatTurn,
+      persist: tracking
+        ? (_prepared, text) => finishDelivery(voiceDeliveryStore.generationComplete({ ...delivery, text }))
+        : persistAdvancedChatTurn,
       emitStage: (payload) => {
         try {
           emitVoiceStage(payload);
@@ -365,6 +414,29 @@ async function handleStreamingVoiceTurn(req, res, next) {
     }
     return undefined;
   }
+}
+
+export function voiceDeliveryAckHandler(req, res, next) {
+  try {
+    const turnId = req.body?.turnId;
+    const index = req.body?.index;
+    if (typeof turnId !== "string" || !turnId.trim() || turnId.length > 200 || !Number.isInteger(index) || index < 0) {
+      return res.status(400).json({ error: "A valid turnId and segment index are required." });
+    }
+    const result = voiceDeliveryStore.acknowledge({ turnId, index, ownerId: req.voiceAudioOwnerId ?? null });
+    if (result.error) return res.status(result.status).json({ error: result.error });
+    finishDelivery(result.completed);
+    return res.json({ ok: true });
+  } catch (error) {
+    return next(error);
+  }
+}
+
+export function authenticatedVoiceDeliveryAckHandler(req, res, next) {
+  const actor = getAuthenticatedActor(req);
+  if (!actor) return res.status(401).json({ error: "Authentication required." });
+  req.voiceAudioOwnerId = actor.localUserId;
+  return voiceDeliveryAckHandler(req, res, next);
 }
 
 // User-facing adapter for browser and first-party clients.

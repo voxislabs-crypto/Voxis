@@ -2,6 +2,7 @@ import { afterAll, describe, expect, it } from "vitest";
 import db from "../db/db.js";
 import {
   clearPersonalityMemory,
+  createVisionMemoryCandidate,
   deleteMemoryFact,
   loadContextCandidateMemories,
   pruneMemory,
@@ -12,6 +13,7 @@ import {
 const BULK_ID = 8800001;
 const WRITE_ID = 8800002;
 const PRUNE_ID = 8800003;
+const VISION_ID = 8800004;
 
 function ensurePersonality(personalityId) {
   db.prepare(
@@ -37,6 +39,7 @@ describe("memory keyword index", () => {
     wipe(BULK_ID);
     wipe(WRITE_ID);
     wipe(PRUNE_ID);
+    wipe(VISION_ID);
   });
 
   it("backfills old rows on the first context call and answers the second from the index", () => {
@@ -129,5 +132,73 @@ describe("memory keyword index", () => {
 
     clearPersonalityMemory(PRUNE_ID);
     expect(indexCount(PRUNE_ID)).toBe(0);
+  });
+
+  it("stores vision provenance in the working tier and indexes it for normal retrieval", () => {
+    wipe(VISION_ID);
+    ensurePersonality(VISION_ID);
+    const observation = {
+      observationId: "obs-vision-keyword-index",
+      mediaId: "media-vision-keyword-index",
+      sceneSummary: "A blue mug sits beside a keyboard.",
+      entities: [{
+        type: "object",
+        label: "blue mug",
+        confidence: 0.91,
+        attributes: [{ key: "color", value: "blue", status: "observed" }],
+      }],
+      actions: [{
+        action: "sitting beside the keyboard",
+        status: "inferred",
+      }],
+      states: [],
+    };
+
+    const memoryId = createVisionMemoryCandidate({
+      personalityId: VISION_ID,
+      observation,
+      relevance: { score: 0.82, reason: "Matched current topic terms: mug" },
+    });
+    const memory = db.prepare(
+      `SELECT memoryType, content, importance, layer, expiresAt, sourceType,
+              sourceRef, metadataJson, embedding
+       FROM personality_memory WHERE id = ?`,
+    ).get(memoryId);
+    const metadata = JSON.parse(memory.metadataJson);
+
+    expect(memory).toMatchObject({
+      memoryType: "vision_observation",
+      importance: 5,
+      layer: "working",
+      expiresAt: null,
+      sourceType: "vision",
+      sourceRef: observation.observationId,
+      embedding: "",
+    });
+    expect(memory.content).toContain("A blue mug sits beside a keyboard.");
+    expect(memory.content).toContain("color: blue (observed)");
+    expect(memory.content).toContain("sitting beside the keyboard (inferred)");
+    expect(metadata).toMatchObject({
+      origin: "vision_observation",
+      observationId: observation.observationId,
+      mediaId: observation.mediaId,
+      confidence: 0.91,
+      relevanceScore: 0.82,
+      embedding: null,
+      links: [{
+        type: "observation",
+        observationId: observation.observationId,
+        mediaId: observation.mediaId,
+      }],
+    });
+
+    const retrieved = loadContextCandidateMemories(VISION_ID, "blue mug keyboard");
+    expect(retrieved.memories.some((row) => row.id === memoryId)).toBe(true);
+
+    const ordinaryId = upsertMemoryFact(VISION_ID, "ordinary garden memory", "note", 5);
+    const ordinary = db.prepare(
+      `SELECT sourceType, sourceRef FROM personality_memory WHERE id = ?`,
+    ).get(ordinaryId);
+    expect(ordinary).toEqual({ sourceType: "", sourceRef: "" });
   });
 });

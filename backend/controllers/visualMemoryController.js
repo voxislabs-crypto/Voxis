@@ -3,10 +3,14 @@ import {
   resolveOwnedPersona,
 } from "../gatekeeper/authorization.js";
 import {
-  createApprovedVisualObservation,
   deleteVisualObservation,
   listVisualObservations,
 } from "../models/visualMemoryModel.js";
+import {
+  deleteVisionObservationRecord,
+  listWorkingVisionObservations,
+} from "../models/visionObservationModel.js";
+import { mapLegacyVisualObservation } from "../services/visionObservation.js";
 import {
   createSelfVisualIdentitySample,
   deleteSelfVisualIdentitySamples,
@@ -17,8 +21,8 @@ import {
 } from "../models/visualIdentityModel.js";
 import {
   captureAutomaticVisualEvent,
-  draftVisualObservation,
   draftStructuredVisionObservation,
+  saveApprovedVisualObservation,
 } from "../services/visualMemoryService.js";
 import {
   deleteSelfReferenceImage,
@@ -75,8 +79,8 @@ export async function draftVisualObservationHandler(req, res) {
   try {
     const body = requestBody(req.body);
     if (!getOwnedPersona(req, res, body.personalityId)) return;
-    const draft = await draftVisualObservation(body.frame);
-    return res.json(draft);
+    const { observation } = await draftStructuredVisionObservation(body.frame);
+    return res.json(observation);
   } catch (error) {
     return sendError(res, error, "The selected model could not draft a visual observation.");
   }
@@ -143,10 +147,7 @@ export async function captureVisionObservationHandler(req, res) {
         personalityId: owned.personality.id,
         ...stored,
       });
-      const drafted = await draftStructuredVisionObservation(body.frame, {
-        currentTopics: body.currentTopics,
-        openLoopHints: body.openLoopHints,
-      });
+      const drafted = await draftStructuredVisionObservation(body.frame);
       const observation = createVisionObservationRecord({
         userId: owned.actor.localUserId,
         personalityId: owned.personality.id,
@@ -193,7 +194,7 @@ export function approveVisualObservationHandler(req, res) {
       return res.status(400).json({ error: "content must be 1 to 500 characters." });
     }
 
-    const observation = createApprovedVisualObservation({
+    const observation = saveApprovedVisualObservation({
       userId: owned.actor.localUserId,
       personalityId: owned.personality.id,
       modelDraft,
@@ -209,8 +210,20 @@ export function approveVisualObservationHandler(req, res) {
 export function listVisualObservationsHandler(req, res) {
   const owned = getOwnedPersona(req, res, req.query?.personalityId);
   if (!owned) return;
+  const legacy = listVisualObservations(owned.actor.localUserId, owned.personality.id)
+    .map((row) => ({ ...row, record: mapLegacyVisualObservation(row) }));
+  const approved = listWorkingVisionObservations(owned.actor.localUserId, owned.personality.id, 200)
+    .filter((row) => row.record?.provenance?.userConfirmed === true)
+    .map((row) => ({
+      ...row,
+      content: row.record.sceneSummary,
+      modelDraft: row.record.provenance.modelDraft || "",
+      recordKind: "approved",
+      sourceType: "vision",
+    }));
   return res.json({
-    observations: listVisualObservations(owned.actor.localUserId, owned.personality.id),
+    observations: [...approved, ...legacy]
+      .sort((left, right) => String(right.createdAt || "").localeCompare(String(left.createdAt || ""))),
   });
 }
 
@@ -218,11 +231,15 @@ export function deleteVisualObservationHandler(req, res) {
   const owned = getOwnedPersona(req, res, req.query?.personalityId);
   if (!owned) return;
 
-  const id = Number(req.params?.id);
-  if (!Number.isInteger(id) || id <= 0) {
+  const id = String(req.params?.id || "");
+  const isStructuredId = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id);
+  const legacyId = Number(id);
+  if (!isStructuredId && (!Number.isInteger(legacyId) || legacyId <= 0)) {
     return res.status(400).json({ error: "A valid observation id is required." });
   }
-  const deleted = deleteVisualObservation(id, owned.actor.localUserId, owned.personality.id);
+  const deleted = isStructuredId
+    ? deleteVisionObservationRecord(id, owned.actor.localUserId, owned.personality.id)
+    : deleteVisualObservation(legacyId, owned.actor.localUserId, owned.personality.id);
   if (!deleted) return res.status(404).json({ error: "Visual observation not found." });
   return res.json({ ok: true });
 }

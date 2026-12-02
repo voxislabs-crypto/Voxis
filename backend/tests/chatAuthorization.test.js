@@ -18,6 +18,9 @@ vi.mock("../services/policyService.js", () => ({
 
 vi.mock("../services/visualMemoryService.js", () => ({
   buildVisualMemoryPromptSection: vi.fn(() => ""),
+  buildWorkingVisionPromptSection: vi.fn(() => ""),
+  captureStructuredVisionObservations: vi.fn(() => []),
+  retrieveRelevantWorkingVisionObservations: vi.fn(() => []),
   retrieveVisualObservations: vi.fn(() => []),
 }));
 

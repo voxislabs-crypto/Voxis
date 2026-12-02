@@ -15,7 +15,10 @@ const mockRunUserContextTurn = vi.fn();
 const mockCreateChatMessage = vi.fn();
 const mockEmbedChatMessageAsync = vi.fn();
 const mockRetrieveVisualObservations = vi.fn();
+const mockCaptureStructuredVisionObservations = vi.fn();
 const mockBuildVisualMemoryPromptSection = vi.fn();
+const mockRetrieveRelevantWorkingVisionObservations = vi.fn();
+const mockBuildWorkingVisionPromptSection = vi.fn();
 const mockWriteExtractedPersonalityMemories = vi.fn(async () => []);
 
 vi.mock("../models/personalityModel.js", () => ({
@@ -56,7 +59,13 @@ vi.mock("../services/userContextTurn.js", () => ({
 
 vi.mock("../services/visualMemoryService.js", () => ({
   retrieveVisualObservations: (...args) => mockRetrieveVisualObservations(...args),
+  captureStructuredVisionObservations: (...args) => mockCaptureStructuredVisionObservations(...args),
   buildVisualMemoryPromptSection: (...args) => mockBuildVisualMemoryPromptSection(...args),
+  retrieveRelevantWorkingVisionObservations: (...args) => (
+    mockRetrieveRelevantWorkingVisionObservations(...args)
+  ),
+  buildWorkingVisionPromptSection: (...args) => mockBuildWorkingVisionPromptSection(...args),
+  selectTargetedVisionQuestion: vi.fn(() => null),
 }));
 
 vi.mock("../services/personalityMemoryWrite.js", () => ({
@@ -101,8 +110,13 @@ describe("internalChatHandler", () => {
       { content: "The user is currently at home.", memoryType: "context" },
     ]);
     mockRetrieveVisualObservations.mockReturnValue([]);
+    mockCaptureStructuredVisionObservations.mockResolvedValue([]);
+    mockRetrieveRelevantWorkingVisionObservations.mockReturnValue([]);
     mockBuildVisualMemoryPromptSection.mockImplementation((observations) => (
       observations.length ? "== USER-APPROVED VISUAL OBSERVATIONS ==\nA saved room observation." : ""
+    ));
+    mockBuildWorkingVisionPromptSection.mockImplementation((observations) => (
+      observations.length ? "== RELEVANT RECENT VISUAL OBSERVATIONS ==\nA recent mug observation." : ""
     ));
     mockBuildPersonaPromptPackage.mockReturnValue({ prompt: "YOU ARE ARA" });
     mockMoodFromLabel.mockReturnValue({ valence: 0, arousal: 0, dominance: 0 });
@@ -207,6 +221,37 @@ describe("internalChatHandler", () => {
     expect(res.body).not.toHaveProperty("responseStrategy");
   });
 
+  it("injects only application-relevant working vision context", async () => {
+    mockRetrieveRelevantWorkingVisionObservations.mockReturnValue([
+      { record: { sceneSummary: "A blue mug sits beside a keyboard.", entities: [] } },
+    ]);
+    const res = mockRes();
+
+    await internalChatHandler({
+      moodUserId: 7,
+      body: {
+        personalityId: 7,
+        messages: [{ role: "user", content: "Tell me about the mug." }],
+      },
+    }, res, vi.fn());
+
+    expect(mockRetrieveRelevantWorkingVisionObservations).toHaveBeenCalledWith(
+      7,
+      7,
+      {
+        currentTopics: "Tell me about the mug.",
+        openLoopHints: [],
+        goals: undefined,
+        memoryFacts: [{ content: "likes rain", importance: 5 }],
+      },
+    );
+    const [llmMessages] = mockGenerateChatCompletionWithMeta.mock.calls[0];
+    expect(llmMessages).toContainEqual(expect.objectContaining({
+      role: "system",
+      content: expect.stringContaining("== RELEVANT RECENT VISUAL OBSERVATIONS =="),
+    }));
+  });
+
   it("uses the current persona and attaches only the vision frame supplied for this turn", async () => {
     const frame = "data:image/jpeg;base64,AAAA";
     const currentPersonality = {
@@ -217,6 +262,7 @@ describe("internalChatHandler", () => {
     const res = mockRes();
 
     await internalChatHandler({
+      moodUserId: 7,
       body: {
         personalityId: 7,
         messages: [{ role: "user", content: "Where am I?" }],
@@ -231,6 +277,11 @@ describe("internalChatHandler", () => {
       "Where am I?",
       expect.any(Object),
     );
+    expect(mockCaptureStructuredVisionObservations).toHaveBeenCalledWith({
+      frames: [frame],
+      userId: 7,
+      personalityId: 7,
+    });
     const [llmMessages] = mockGenerateChatCompletionWithMeta.mock.calls[0];
     expect(llmMessages).toContainEqual(expect.objectContaining({
       role: "system",
@@ -243,6 +294,22 @@ describe("internalChatHandler", () => {
         { type: "image_url", image_url: { url: frame } },
       ],
     });
+  });
+
+  it("does not accept an unowned frame that cannot be persisted", async () => {
+    const res = mockRes();
+    await internalChatHandler({
+      body: {
+        personalityId: 7,
+        messages: [{ role: "user", content: "What is visible?" }],
+        visionFrames: ["data:image/jpeg;base64,AAAA"],
+      },
+    }, res, vi.fn());
+
+    expect(res.statusCode).toBe(401);
+    expect(res.body.error).toContain("user-scoped observation owner");
+    expect(mockCaptureStructuredVisionObservations).not.toHaveBeenCalled();
+    expect(mockGenerateChatCompletionWithMeta).not.toHaveBeenCalled();
   });
 
   it("injects only user-scoped memory and visual observations for an authenticated live turn", async () => {

@@ -5,9 +5,11 @@ const mocks = vi.hoisted(() => ({
   personality: { id: 42, name: "Test persona" },
   getAuthenticatedActor: vi.fn(),
   resolveOwnedPersona: vi.fn(),
-  createApprovedVisualObservation: vi.fn(),
+  saveApprovedVisualObservation: vi.fn(),
   deleteVisualObservation: vi.fn(),
   listVisualObservations: vi.fn(),
+  deleteVisionObservationRecord: vi.fn(),
+  listWorkingVisionObservations: vi.fn(() => []),
   createSelfVisualIdentitySample: vi.fn(),
   deleteSelfVisualIdentitySamples: vi.fn(),
   getSelfVisualIdentityImagePaths: vi.fn(),
@@ -18,7 +20,7 @@ const mocks = vi.hoisted(() => ({
   deleteSelfReferenceImage: vi.fn(),
   saveSelfReferenceImage: vi.fn(),
   captureAutomaticVisualEvent: vi.fn(),
-  draftVisualObservation: vi.fn(),
+  draftStructuredVisionObservation: vi.fn(),
 }));
 
 vi.mock("../gatekeeper/authorization.js", () => ({
@@ -27,14 +29,22 @@ vi.mock("../gatekeeper/authorization.js", () => ({
 }));
 
 vi.mock("../models/visualMemoryModel.js", () => ({
-  createApprovedVisualObservation: mocks.createApprovedVisualObservation,
   deleteVisualObservation: mocks.deleteVisualObservation,
   listVisualObservations: mocks.listVisualObservations,
+}));
+vi.mock("../models/visionObservationModel.js", () => ({
+  createVisionMedia: vi.fn(),
+  createVisionObservationRecord: vi.fn(),
+  deleteVisionMediaRecord: vi.fn(),
+  deleteVisionObservationRecord: mocks.deleteVisionObservationRecord,
+  getVisionMedia: vi.fn(),
+  listWorkingVisionObservations: mocks.listWorkingVisionObservations,
 }));
 
 vi.mock("../services/visualMemoryService.js", () => ({
   captureAutomaticVisualEvent: mocks.captureAutomaticVisualEvent,
-  draftVisualObservation: mocks.draftVisualObservation,
+  draftStructuredVisionObservation: mocks.draftStructuredVisionObservation,
+  saveApprovedVisualObservation: mocks.saveApprovedVisualObservation,
 }));
 vi.mock("../services/visualIdentityStore.js", () => ({
   deleteSelfReferenceImage: mocks.deleteSelfReferenceImage,
@@ -78,7 +88,7 @@ function response() {
 beforeEach(() => {
   mocks.getAuthenticatedActor.mockReset().mockReturnValue(mocks.actor);
   mocks.resolveOwnedPersona.mockReset().mockReturnValue(mocks.personality);
-  mocks.createApprovedVisualObservation.mockReset();
+  mocks.saveApprovedVisualObservation.mockReset();
   mocks.deleteVisualObservation.mockReset();
   mocks.listVisualObservations.mockReset();
   mocks.createSelfVisualIdentitySample.mockReset();
@@ -91,24 +101,33 @@ beforeEach(() => {
   mocks.deleteSelfReferenceImage.mockReset();
   mocks.saveSelfReferenceImage.mockReset();
   mocks.captureAutomaticVisualEvent.mockReset();
-  mocks.draftVisualObservation.mockReset();
+  mocks.draftStructuredVisionObservation.mockReset();
 });
 
 describe("visual memory controller", () => {
-  it("requires an owned persona before generating an ephemeral draft", async () => {
+  it("requires an owned persona before returning canonical perception", async () => {
     const res = response();
-    mocks.draftVisualObservation.mockResolvedValue({
-      draft: "A blue mug is on the desk.",
-      sourceModel: "llava:latest",
-    });
+    const observation = {
+      observationId: "observation-1",
+      sourceType: "vision",
+      sceneSummary: "A blue mug is on the desk.",
+      entities: [],
+      actions: [],
+      states: [],
+      relations: [],
+      changeType: "new",
+      relevance: { score: 0, reason: null, matchedOpenLoops: [], matchedMemoryIds: [] },
+      links: [],
+    };
+    mocks.draftStructuredVisionObservation.mockResolvedValue({ observation });
 
     await draftVisualObservationHandler({
       body: { personalityId: "42", frame: "data:image/jpeg;base64,AAAA" },
     }, res);
 
     expect(mocks.resolveOwnedPersona).toHaveBeenCalled();
-    expect(mocks.draftVisualObservation).toHaveBeenCalledWith("data:image/jpeg;base64,AAAA");
-    expect(res.body).toEqual({ draft: "A blue mug is on the desk.", sourceModel: "llava:latest" });
+    expect(mocks.draftStructuredVisionObservation).toHaveBeenCalledWith("data:image/jpeg;base64,AAAA");
+    expect(res.body).toEqual(observation);
   });
 
   it("does not call inference for unauthenticated or unowned requests", async () => {
@@ -116,19 +135,19 @@ describe("visual memory controller", () => {
     const unauthorized = response();
     await draftVisualObservationHandler({ body: { personalityId: 42, frame: "frame" } }, unauthorized);
     expect(unauthorized.statusCode).toBe(401);
-    expect(mocks.draftVisualObservation).not.toHaveBeenCalled();
+    expect(mocks.draftStructuredVisionObservation).not.toHaveBeenCalled();
 
     mocks.getAuthenticatedActor.mockReturnValue(mocks.actor);
     mocks.resolveOwnedPersona.mockReturnValue(null);
     const notOwned = response();
     await draftVisualObservationHandler({ body: { personalityId: 99, frame: "frame" } }, notOwned);
-    expect(mocks.draftVisualObservation).not.toHaveBeenCalled();
+    expect(mocks.draftStructuredVisionObservation).not.toHaveBeenCalled();
   });
 
   it("persists only an explicitly approved, user-edited observation", () => {
     const res = response();
-    const observation = { id: 5, content: "A blue mug is beside the keyboard." };
-    mocks.createApprovedVisualObservation.mockReturnValue(observation);
+    const observation = { id: "observation-1", record: { sceneSummary: "A blue mug is beside the keyboard." } };
+    mocks.saveApprovedVisualObservation.mockReturnValue(observation);
 
     approveVisualObservationHandler({
       body: {
@@ -139,7 +158,7 @@ describe("visual memory controller", () => {
       },
     }, res);
     expect(res.statusCode).toBe(400);
-    expect(mocks.createApprovedVisualObservation).not.toHaveBeenCalled();
+    expect(mocks.saveApprovedVisualObservation).not.toHaveBeenCalled();
 
     const approved = response();
     approveVisualObservationHandler({
@@ -153,7 +172,7 @@ describe("visual memory controller", () => {
     }, approved);
 
     expect(approved.statusCode).toBe(201);
-    expect(mocks.createApprovedVisualObservation).toHaveBeenCalledWith({
+    expect(mocks.saveApprovedVisualObservation).toHaveBeenCalledWith({
       userId: 7,
       personalityId: 42,
       modelDraft: "A mug is beside the keyboard.",
@@ -175,7 +194,7 @@ describe("visual memory controller", () => {
 
     expect(res.statusCode).toBe(400);
     expect(res.body.error).toBe("modelDraft must be a string.");
-    expect(mocks.createApprovedVisualObservation).not.toHaveBeenCalled();
+    expect(mocks.saveApprovedVisualObservation).not.toHaveBeenCalled();
   });
 
   it("lists and deletes only records within the authenticated user's persona", () => {

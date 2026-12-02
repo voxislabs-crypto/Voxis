@@ -1,6 +1,12 @@
 import { afterAll, describe, expect, it } from "vitest";
 import db from "../db/db.js";
-import { pruneMemories, retrieveMemories, upsertMemoryFact } from "../models/memoryModel.js";
+import {
+  createVisionMemoryCandidate,
+  getRelevantPersonalityMemory,
+  pruneMemories,
+  retrieveMemories,
+  upsertMemoryFact,
+} from "../models/memoryModel.js";
 
 const RETRIEVE_ID = 8800011;
 const PRUNE_ID = 8800012;
@@ -58,6 +64,33 @@ describe("temporal memory retrieval", () => {
     expect(first.id).toBe(anchorId);
     expect(first.accessCount).toBe(1);
     expect(first.lastAccessedAt).toBeTruthy();
+  });
+
+  it("retrieves a matching vision candidate through normal personality memory retrieval", async () => {
+    wipe(RETRIEVE_ID);
+    ensurePersonality(RETRIEVE_ID);
+    const visionId = createVisionMemoryCandidate({
+      personalityId: RETRIEVE_ID,
+      observation: {
+        observationId: "obs-blue-mug",
+        mediaId: "media-blue-mug",
+        sceneSummary: "A blue mug sits beside a keyboard.",
+        entities: [{ label: "blue mug", type: "object", confidence: 0.91 }],
+        actions: [{ action: "sitting beside keyboard", status: "inferred" }],
+        states: [],
+      },
+      relevance: { score: 0.82 },
+    });
+
+    const matching = await getRelevantPersonalityMemory(RETRIEVE_ID, "blue mug keyboard", 5);
+    expect(matching.some((memory) => memory.id === visionId)).toBe(true);
+
+    const mismatched = await getRelevantPersonalityMemory(RETRIEVE_ID, "harbor budget", 5);
+    expect(mismatched.some((memory) => memory.id === visionId)).toBe(false);
+
+    upsertMemoryFact(RETRIEVE_ID, "harbor budget garden plan", "note", 5);
+    const generic = await getRelevantPersonalityMemory(RETRIEVE_ID, "harbor budget", 5);
+    expect(generic.some((memory) => memory.memoryType === "note")).toBe(true);
   });
 
   it("lifts a memory that was touched in the last week", async () => {

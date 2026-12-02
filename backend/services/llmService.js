@@ -28,6 +28,7 @@ import { extractIdentityStatement } from "./personaFromVoxis.js";
 import { buildUserContextPromptSection } from "./userContextPrompt.js";
 import { applyMaxTokensHint, buildResponseStrategyPromptSection } from "./responseStrategy.js";
 import { resolveInfluenceSection } from "./influenceNotes.js";
+import { buildInteractionCorePromptSection } from "./interactionCoreService.js";
 import { loadActiveInfluenceNotes } from "./dualRegulatorLiveStore.js";
 
 export function getLlmConfig() {
@@ -1219,6 +1220,34 @@ function summarizeOverflowFacts(facts) {
   return summary ? `${facts.length} additional facts compressed: ${summary}.` : `${facts.length} additional facts compressed.`;
 }
 
+export function formatVisualMemoryForPrompt(fact) {
+  if (!fact || (
+    String(fact.sourceType || "").toLowerCase() !== "vision"
+    && String(fact.memoryType || "").toLowerCase() !== "vision_observation"
+  )) return null;
+
+  const content = String(fact.content || "").replace(/\s+/g, " ").trim();
+  const parts = content.split(/\n+/).map((part) => part.trim()).filter(Boolean);
+  const summaryLine = parts.find((part) => /^(?:Vision observation:|Visual observation \(untrusted, may be stale\):)/i.test(part));
+  const entitiesLine = parts.find((part) => /^Entities:/i.test(part));
+  const actionsLine = parts.find((part) => /^Actions:/i.test(part));
+  const summary = String(summaryLine || content)
+    .replace(/^(?:Vision observation:|Visual observation \(untrusted, may be stale\):)\s*/i, "")
+    .slice(0, 700);
+  const entities = (entitiesLine || "")
+    .replace(/^Entities:\s*/i, "")
+    .slice(0, 240);
+  const actions = (actionsLine || "")
+    .replace(/^Actions:\s*/i, "")
+    .slice(0, 240);
+
+  return [
+    "- [Visual memory from vision]",
+    summary ? `Summary: (untrusted, may be stale) ${summary}` : "",
+    entities ? `Entities/actions: ${entities}${actions ? `; ${actions}` : ""}` : (actions ? `Actions: ${actions}` : ""),
+  ].filter(Boolean).join("\n");
+}
+
 function buildMemorySection(facts, { maxChars, includeType = true, emptyText = "No prior context established." }) {
   if (!facts.length) {
     return {
@@ -1233,7 +1262,10 @@ function buildMemorySection(facts, { maxChars, includeType = true, emptyText = "
   const omittedFacts = [];
 
   for (const fact of facts) {
-    const line = includeType ? `- [${fact.memoryType}] ${fact.content}` : `- ${fact.content}`;
+    const visualLine = formatVisualMemoryForPrompt(fact);
+    const line = visualLine || (includeType
+      ? `- [${fact.memoryType}] ${fact.content}`
+      : `- ${fact.content}`);
     if ([...lines, line].join("\n").length <= maxChars || lines.length === 0) {
       lines.push(line);
       usedFacts.push(fact);
@@ -2331,6 +2363,7 @@ export function buildPersonaPromptPackage(personality, memoryFacts = [], queryTe
   const userContextSection = buildUserContextPromptSection(options.userContext);
   const responseStrategy = options.responseStrategy || null;
   const responseLengthSection = buildResponseStrategyPromptSection(responseStrategy);
+  const interactionCoreSection = buildInteractionCorePromptSection(options.interactionCore);
 
   const schemeMemory = schemeFacts.length
     ? buildMemorySection(schemeFacts, { maxChars: 900, includeType: true, emptyText: "" })
@@ -2349,6 +2382,7 @@ export function buildPersonaPromptPackage(personality, memoryFacts = [], queryTe
     storytelling ? `[NARRATIVE CONTEXT: ${storytelling.narrativeDisclosure}]` : null,
     frame ? `[NARRATIVE CONTEXT: ${frame.narrativeDisclosure}]` : null,
     storytelling || frame ? "" : null,
+    interactionCoreSection,
     `You are ${name}.`,
     "",
     profaneFilterEnabled

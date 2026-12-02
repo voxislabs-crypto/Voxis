@@ -34,6 +34,8 @@ export function createPhoneBrainAdapter({
   onStreamComplete,
   onStreamStop,
   waitForPlaybackRoom,
+  deliveryTracking = false,
+  onDeliveryError,
   emitStage = (event) => emitVoiceStage(event),
   queueCapacity = VOICE_TURN_QUEUE_CAPACITY,
 } = {}) {
@@ -43,6 +45,8 @@ export function createPhoneBrainAdapter({
 
   let activeController = null;
   let requestToken = 0;
+  let deliveryQueue = Promise.resolve();
+  let deliveryError = null;
 
   function emitStageEvent(event) {
     try {
@@ -59,6 +63,7 @@ export function createPhoneBrainAdapter({
     let buffer = "";
     let startedSpeaking = false;
     let completion = null;
+    const segmentTexts = new Map();
 
     const handleLine = async (line) => {
       const event = parseVoiceTurnNdjsonLine(line);
@@ -71,6 +76,9 @@ export function createPhoneBrainAdapter({
       const decision = reduce(event);
       if (!decision.accept) {
         return;
+      }
+      if (event.event === "text_segment") {
+        segmentTexts.set(event.payload.index, event.payload.text);
       }
       if (event.event === "audio_segment") {
         const bytes = decodeBase64(event.payload.audioBase64);
@@ -90,6 +98,7 @@ export function createPhoneBrainAdapter({
           turnId,
           segmentId: event.segmentId ?? null,
           index: event.payload.index,
+          text: segmentTexts.get(event.payload.index),
           contentType: type,
         });
         if (accepted === false) {
@@ -179,6 +188,9 @@ export function createPhoneBrainAdapter({
     });
 
     try {
+      await deliveryQueue;
+      if (deliveryError) throw deliveryError;
+      if (controller.signal.aborted || myToken !== requestToken) throw abortError();
       const spoken = String(transcript || "").trim();
       const personalityId = getPersonalityId?.();
 
@@ -192,6 +204,7 @@ export function createPhoneBrainAdapter({
         messages,
         stream: true,
       };
+      if (deliveryTracking) requestBody.deliveryTracking = true;
       const visionFrames = getVisionFrames?.();
       if (Array.isArray(visionFrames) && visionFrames.length > 0) {
         requestBody.visionFrames = visionFrames;
@@ -285,6 +298,24 @@ export function createPhoneBrainAdapter({
   executeVoiceTurn.abort = () => {
     requestToken += 1;
     activeController?.abort();
+  };
+  executeVoiceTurn.acknowledgeSegment = ({ turnId, index }) => {
+    deliveryQueue = deliveryQueue.then(async () => {
+      if (deliveryError) return;
+      const response = await authFetch("/voice-turn/delivery", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ turnId, index }),
+        keepalive: true,
+      });
+      if (!response.ok) {
+        throw new Error("Could not save live-call playback history.");
+      }
+    }).catch((error) => {
+      deliveryError = error;
+      onDeliveryError?.(error);
+    });
+    return deliveryQueue;
   };
   return executeVoiceTurn;
 }

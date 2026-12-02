@@ -67,6 +67,21 @@ const RECENCY_WINDOW_DAYS = 7;
 const RECENCY_LIFT = 1.15;
 const MMR_LAMBDA = 0.7;
 const PRUNE_KEEP = 50;
+const VISION_CANDIDATE_RETRIEVAL_THRESHOLD = 0.25;
+
+export function getVisionCandidateRetrievalConfig(overrides = {}) {
+  const thresholdValue = Number(process.env.VOXIS_VISION_CANDIDATE_RETRIEVAL_THRESHOLD);
+  const weightValue = Number(process.env.VOXIS_VISION_CANDIDATE_WEIGHT);
+  return {
+    threshold: Number.isFinite(thresholdValue)
+      ? Math.min(1, Math.max(0, thresholdValue))
+      : VISION_CANDIDATE_RETRIEVAL_THRESHOLD,
+    weight: Number.isFinite(weightValue)
+      ? Math.min(1, Math.max(0.1, weightValue))
+      : 0.85,
+    ...overrides,
+  };
+}
 
 let deleteKeywordsStmt;
 let insertKeywordStmt;
@@ -198,11 +213,18 @@ function getScoredMemory(memory, query, queryEmbedding) {
   const lexicalScore = lexicalSimilarity(query, memory.content);
   const importanceScore = Math.min(1, Math.max(0, Number(memory.importance || 0) / 10));
 
+  let score;
   if (semanticScore !== null) {
-    return semanticScore * 0.75 + lexicalScore * 0.15 + importanceScore * 0.1;
+    score = semanticScore * 0.75 + lexicalScore * 0.15 + importanceScore * 0.1;
+  } else {
+    score = lexicalScore * 0.65 + importanceScore * 0.35;
   }
 
-  return lexicalScore * 0.65 + importanceScore * 0.35;
+  const isVisionCandidate = String(memory?.sourceType || "").toLowerCase() === "vision"
+    || String(memory?.memoryType || "").toLowerCase() === "vision_observation";
+  return isVisionCandidate
+    ? score * getVisionCandidateRetrievalConfig().weight
+    : score;
 }
 
 function timestampMs(value) {
@@ -295,7 +317,8 @@ function listPersonalityMemoryRows(personalityId) {
   return db
     .prepare(
       `SELECT id, personalityId, memoryType, content, importance, createdAt, updatedAt,
-              lastAccessedAt, accessCount, embedding, embeddingModel, enabled
+              lastAccessedAt, accessCount, embedding, embeddingModel, enabled,
+              sourceType, sourceRef, metadataJson, tagsJson
        FROM personality_memory
        WHERE personalityId = ?
        ORDER BY importance DESC, id DESC`,
@@ -340,7 +363,8 @@ function getPersonalityIdsWithMemory() {
 export function getPersonalityMemory(personalityId, limit = 20) {
   return db
     .prepare(
-      `SELECT id, personalityId, memoryType, content, importance, createdAt, enabled
+      `SELECT id, personalityId, memoryType, content, importance, createdAt, enabled,
+              sourceType, sourceRef, metadataJson, tagsJson
        FROM personality_memory
        WHERE personalityId = ? AND enabled = 1
        ORDER BY importance DESC, id DESC
@@ -466,12 +490,18 @@ export async function getRelevantPersonalityMemory(personalityId, query, limit =
     }
   }
 
+  const visionConfig = getVisionCandidateRetrievalConfig();
   const rankedFacts = memories
     .filter((memory) => memory.importance < 9)
     .map((memory) => ({
       memory,
       score: getScoredMemory(memory, normalizedQuery, queryEmbedding),
     }))
+    .filter(({ memory, score }) => {
+      const isVisionCandidate = String(memory?.sourceType || "").toLowerCase() === "vision"
+        || String(memory?.memoryType || "").toLowerCase() === "vision_observation";
+      return !isVisionCandidate || score >= visionConfig.threshold;
+    })
     .sort((left, right) => right.score - left.score
       || right.memory.importance - left.memory.importance
       || (isMemoryLayersEnabled() ? recentBeforeLongTerm(left, right) : 0)
@@ -503,6 +533,7 @@ export async function retrieveMemories(personalityId, query, limit = 5, options 
     }
   }
 
+  const visionConfig = getVisionCandidateRetrievalConfig();
   const scored = memories.map((memory) => {
     const blend = normalizedQuery
       ? getScoredMemory(memory, normalizedQuery, queryEmbedding)
@@ -511,6 +542,10 @@ export async function retrieveMemories(personalityId, query, limit = 5, options 
       memory,
       score: blend * temporalDecay(memory, nowMs),
     };
+  }).filter(({ memory, score }) => {
+    const isVisionCandidate = String(memory?.sourceType || "").toLowerCase() === "vision"
+      || String(memory?.memoryType || "").toLowerCase() === "vision_observation";
+    return !isVisionCandidate || score >= visionConfig.threshold;
   });
 
   const picked = selectWithMmr(
@@ -605,6 +640,115 @@ export function upsertMemoryFact(personalityId, content, memoryType = "note", im
 
   indexMemoryKeywords(result.lastInsertRowid, personalityId, content, memoryType);
   return result.lastInsertRowid;
+}
+
+export function createVisionMemoryCandidate({
+  personalityId,
+  observation,
+  relevance,
+}) {
+  const ownerId = Number(personalityId);
+  const observationId = String(observation?.observationId || "").trim();
+  const mediaId = observation?.mediaId == null ? null : String(observation.mediaId);
+  const sceneSummary = String(observation?.sceneSummary || "").replace(/\s+/g, " ").trim();
+  if (!Number.isInteger(ownerId) || ownerId <= 0 || !observationId || !sceneSummary) {
+    throw new Error("A valid vision observation and personality id are required.");
+  }
+
+  const existing = db.prepare(
+    `SELECT id
+     FROM personality_memory
+     WHERE personalityId = ? AND sourceType = 'vision' AND sourceRef = ?
+     LIMIT 1`,
+  ).get(ownerId, observationId);
+  if (existing) return existing.id;
+
+  const entities = (Array.isArray(observation.entities) ? observation.entities : [])
+    .slice(0, 8)
+    .map((entity) => {
+      const label = String(entity?.label || "").replace(/\s+/g, " ").trim().slice(0, 120);
+      if (!label) return "";
+      const attributes = (Array.isArray(entity.attributes) ? entity.attributes : [])
+        .slice(0, 5)
+        .map((attribute) => {
+          const key = String(attribute?.key || "").replace(/\s+/g, " ").trim().slice(0, 50);
+          const value = String(attribute?.value || "").replace(/\s+/g, " ").trim().slice(0, 100);
+          const status = ["observed", "inferred", "unknown"].includes(attribute?.status)
+            ? attribute.status
+            : "unknown";
+          return key && value ? `${key}: ${value} (${status})` : "";
+        })
+        .filter(Boolean);
+      const confidence = Number(entity?.confidence);
+      const confidenceLabel = Number.isFinite(confidence) ? `; confidence ${confidence.toFixed(2)}` : "";
+      return `${label} (${String(entity?.type || "other")}${confidenceLabel})${attributes.length
+        ? `; ${attributes.join(", ")}`
+        : ""}`;
+    })
+    .filter(Boolean);
+  const actions = (Array.isArray(observation.actions) ? observation.actions : [])
+    .slice(0, 8)
+    .map((action) => {
+      const text = String(action?.action || "").replace(/\s+/g, " ").trim().slice(0, 160);
+      const status = ["observed", "inferred", "unknown"].includes(action?.status)
+        ? action.status
+        : "unknown";
+      return text ? `${text} (${status})` : "";
+    })
+    .filter(Boolean);
+  const states = (Array.isArray(observation.states) ? observation.states : [])
+    .slice(0, 8)
+    .map((state) => {
+      const name = String(state?.state || "").replace(/\s+/g, " ").trim().slice(0, 80);
+      const value = String(state?.value || "").replace(/\s+/g, " ").trim().slice(0, 100);
+      const status = ["observed", "inferred", "unknown"].includes(state?.status)
+        ? state.status
+        : "unknown";
+      return name && value ? `${name}: ${value} (${status})` : "";
+    })
+    .filter(Boolean);
+
+  const content = [
+    `Visual observation (untrusted, may be stale): ${sceneSummary.slice(0, 1000)}`,
+    entities.length ? `Entities: ${entities.join("; ")}` : "",
+    actions.length ? `Actions: ${actions.join("; ")}` : "",
+    states.length ? `States: ${states.join("; ")}` : "",
+  ].filter(Boolean).join("\n").slice(0, 3500);
+  const certaintyValues = (Array.isArray(observation.entities) ? observation.entities : [])
+    .map((entity) => Number(entity?.confidence))
+    .filter((value) => Number.isFinite(value) && value >= 0 && value <= 1);
+  const confidence = certaintyValues.length
+    ? certaintyValues.reduce((sum, value) => sum + value, 0) / certaintyValues.length
+    : null;
+  const relevanceScore = Number(relevance?.score);
+  const boundedRelevance = Number.isFinite(relevanceScore)
+    ? Math.max(0, Math.min(1, relevanceScore))
+    : 0;
+  const metadata = {
+    origin: "vision_observation",
+    observationId,
+    mediaId,
+    confidence,
+    relevanceScore: boundedRelevance,
+    links: [{ type: "observation", observationId, mediaId }],
+    embedding: null,
+  };
+  const tags = ["vision", ...entities.map((entity) => entity.split(" (")[0])].slice(0, 9);
+  const result = db.prepare(
+    `INSERT INTO personality_memory (
+       personalityId, memoryType, content, importance, layer, sourceType,
+       sourceRef, metadataJson, tagsJson
+     ) VALUES (?, 'vision_observation', ?, 5, 'working', 'vision', ?, ?, ?)`,
+  ).run(
+    ownerId,
+    content,
+    observationId,
+    JSON.stringify(metadata),
+    JSON.stringify(tags),
+  );
+  const memoryId = Number(result.lastInsertRowid);
+  indexMemoryKeywords(memoryId, ownerId, content, "vision_observation");
+  return memoryId;
 }
 
 export async function upsertMemoryFactWithEmbedding(

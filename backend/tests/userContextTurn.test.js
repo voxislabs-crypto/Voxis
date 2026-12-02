@@ -171,18 +171,22 @@ describe("user context turn", () => {
     const turn = source.indexOf("userContext = runUserContextTurn");
     const mood = source.indexOf("await advanceTurnMood");
     const strategy = source.indexOf("responseStrategy = classifyResponseStrategy");
-    const prompt = source.indexOf("promptOptions.userContext = userContext");
+    const promptOptions = source.indexOf("const promptOptions = {");
+    const promptUserContext = source.indexOf("userContext,", promptOptions);
+    const prompt = source.indexOf("buildPersonaPromptPackage(", promptOptions);
 
     expect(turn).toBeGreaterThan(mood);
     expect(strategy).toBeGreaterThan(turn);
-    expect(prompt).toBeGreaterThan(strategy);
+    expect(promptOptions).toBeGreaterThan(strategy);
+    expect(promptUserContext).toBeGreaterThan(promptOptions);
+    expect(prompt).toBeGreaterThan(promptUserContext);
     expect(source).toContain("req.advanceMood === true");
     const liveOnly = source.indexOf("req.advanceMood === true");
     expect(mood).toBeLessThan(liveOnly);
     expect(source.indexOf("createChatMessage({")).toBeGreaterThan(liveOnly);
     const stored = source.indexOf("createChatMessage({");
     const reply = source.indexOf("generateChatCompletionWithMeta(llmMessages, generationOptions)");
-    expect(source).toContain("generationOptions.maxTokens = responseStrategy?.maxTokensHint ?? null");
+    expect(source).toContain("maxTokens: responseStrategy?.maxTokensHint ?? null");
     expect(source).not.toMatch(/if \(req\.advanceMood === true\) \{\s*const recentMessages/s);
     expect(stored).toBeGreaterThan(reply);
     expect(source).not.toMatch(/residualContinuity|expressionSampler|extractMemoryFacts/);
