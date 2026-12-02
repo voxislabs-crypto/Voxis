@@ -119,6 +119,7 @@ export async function runProgressiveSpeechTurn({
   monotonicNow = voiceMonotonicNow,
   emitStage = null,
   queueCapacity = VOICE_TURN_QUEUE_CAPACITY,
+  emitTextDelta = false,
 } = {}) {
   const startedAt = monotonicNow();
   const offset = () => Math.round(monotonicNow() - startedAt);
@@ -401,6 +402,15 @@ export async function runProgressiveSpeechTurn({
       async (delta) => {
         if (stopReason || failure) {
           return;
+        }
+        if (emitTextDelta && delta) {
+          await writeOrStop(createVoiceTurnStreamEvent({
+            turnId,
+            sequence: nextSequence(),
+            event: "text_delta",
+            payload: { text: String(delta) },
+          }));
+          if (stopReason) return;
         }
         if (firstTokenAt == null) {
           firstTokenAt = offset();

@@ -5319,6 +5319,7 @@ export default function ChatWindow({
       waitForPlaybackRoom: (limit) => phonePlaybackAdapterRef.current?.waitForCapacity(limit),
       deliveryTracking: true,
       onDeliveryError: (error) => onStatus?.({ type: "error", message: error.message }),
+      onSegmentAcknowledged: (segment) => phoneSessionRef.current?.noteSegmentAcknowledged(segment),
     });
     phoneBrainRef.current = brain;
     phoneSessionRef.current = createLiveKitVoiceSession({

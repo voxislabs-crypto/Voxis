@@ -129,9 +129,43 @@ test("surfaces acknowledgement failures and does not start the next turn", async
     onDeliveryError: (error) => errors.push(error.message),
     authFetch: async () => response({}, false),
   });
+
   await adapter.acknowledgeSegment({ turnId: "previous", index: 0 });
   await assert.rejects(adapter({ transcript: "Next", turnId: "next" }), /save live-call playback history/);
   assert.equal(errors.length, 1);
+});
+
+test("sends the interrupted state after pending delivery acknowledgement settles", async () => {
+  let release;
+  let body;
+  const gate = new Promise((resolve) => { release = resolve; });
+  const previous = {
+    turnId: "old", status: "interrupted", fullText: "First. Later.",
+    committedText: "", committedSegmentIds: [], interjectionText: "Wait",
+  };
+  const adapter = createPhoneBrainAdapter({
+    deliveryTracking: true,
+    onSegmentAcknowledged: ({ segmentId, text }) => {
+      previous.committedText = text;
+      previous.committedSegmentIds.push(segmentId);
+    },
+    authFetch: async (url, options) => {
+      if (url === "/voice-turn/delivery") {
+        await gate;
+      } else {
+        body = JSON.parse(options.body);
+      }
+      return response({ text: "Okay." });
+    },
+  });
+  adapter.acknowledgeSegment({ turnId: "old", index: 0, segmentId: "old:s0", text: "First." });
+  const next = adapter({ transcript: "Wait", turnId: "new", previousInterruptedTurn: previous });
+  await Promise.resolve();
+  assert.equal(body, undefined);
+  release();
+  await next;
+  assert.equal(body.previousInterruptedTurn.committedText, "First.");
+  assert.deepEqual(body.previousInterruptedTurn.committedSegmentIds, ["old:s0"]);
 });
 
 test("emits brain turn and audio retrieval stages with the turn correlation id", async () => {
@@ -197,6 +231,32 @@ function streamEvent(sequence, event, payload, extra = {}) {
     ...extra,
   };
 }
+
+test("forwards streamed draft deltas before an interrupted turn ends", async () => {
+  const encoder = new TextEncoder();
+  const events = [
+    streamEvent(1, "turn_started", { queueCapacity: 2 }),
+    streamEvent(2, "text_delta", { text: "A growing draft" }),
+    streamEvent(3, "cancelled", { reason: "aborted", deliveredSegments: 0 }),
+  ];
+  const deltas = [];
+  const adapter = createPhoneBrainAdapter({
+    authFetch: async () => ({
+      ok: true,
+      headers: { get: () => "application/x-ndjson" },
+      body: new ReadableStream({
+        start(controller) {
+          controller.enqueue(encoder.encode(events.map((event) => `${JSON.stringify(event)}\n`).join("")));
+          controller.close();
+        },
+      }),
+    }),
+  });
+  await assert.rejects(adapter({
+    transcript: "Hello", turnId: "turn-stream", onTextDelta: (text) => deltas.push(text),
+  }), { name: "AbortError" });
+  assert.deepEqual(deltas, ["A growing draft"]);
+});
 
 test("plays the first audio segment before the rest of the stream arrives", async () => {
   const originalCreateObjectURL = URL.createObjectURL;

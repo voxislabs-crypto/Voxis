@@ -3,6 +3,7 @@ import { generateSpeechAudio } from "../services/ttsService.js";
 import { sanitizeVoiceProfile } from "../services/voiceProfileSanitizer.js";
 import { finishAdvancedChatTurn, internalChatHandler, persistAdvancedChatTurn, prepareInternalChatTurn } from "./internalChatController.js";
 import { voiceDeliveryStore } from "../models/voiceDeliveryModel.js";
+import { buildVoiceInterruptionContext } from "../services/voiceInterruptedTurn.js";
 import { emitVoiceStage, voiceMonotonicNow } from "../../frontend/src/voice/live-call/voiceTelemetry.js";
 import { VOICE_TURN_STREAM_MEDIA_TYPE } from "../../frontend/src/voice/live-call/voiceTurnStreamContract.js";
 import { readVoiceAudio, storeVoiceAudio } from "../services/voiceAudioStore.js";
@@ -72,6 +73,8 @@ export async function voiceTurnHandler(req, res, next) {
     if (normalized.error) {
       return res.status(400).json({ error: normalized.error });
     }
+    const interruption = buildVoiceInterruptionContext(req.body?.previousInterruptedTurn, normalized.transcript);
+    if (interruption.error) return res.status(400).json({ error: interruption.error });
 
     const chatBody = {
       personalityId: req.body?.personalityId,
@@ -107,6 +110,7 @@ export async function voiceTurnHandler(req, res, next) {
         body: chatBody,
         advanceMood: true,
         moodUserId: req.voiceAudioOwnerId ?? null,
+        voiceInterruptionContext: interruption.context,
         deferChatPersistence: req.body?.deliveryTracking === true,
         onPrepared: req.body?.deliveryTracking === true
           ? (prepared) => voiceDeliveryStore.start({
@@ -275,6 +279,8 @@ async function handleStreamingVoiceTurn(req, res, next) {
     if (normalized.error) {
       return res.status(400).json({ error: normalized.error });
     }
+    const interruption = buildVoiceInterruptionContext(req.body?.previousInterruptedTurn, normalized.transcript);
+    if (interruption.error) return res.status(400).json({ error: interruption.error });
 
     const chatBody = {
       personalityId: req.body?.personalityId,
@@ -293,6 +299,7 @@ async function handleStreamingVoiceTurn(req, res, next) {
       body: chatBody,
       advanceMood: true,
       moodUserId: req.voiceAudioOwnerId ?? null,
+      voiceInterruptionContext: interruption.context,
     });
     if (!prepared.ok) {
       return res.status(prepared.status).json({ error: prepared.error });
@@ -341,6 +348,7 @@ async function handleStreamingVoiceTurn(req, res, next) {
     const result = await runProgressiveSpeechTurn({
       turnId,
       prepared,
+      emitTextDelta: tracking,
       signal: abortController.signal,
       writeEvent: async (event) => {
         if (tracking && event.event === "text_segment") {

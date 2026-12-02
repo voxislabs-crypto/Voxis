@@ -385,6 +385,11 @@ export function createLiveKitVoiceSession({
   let turnToken = 0;
   let activeTranscript = "";
   let delivery = null;
+  let assistantTurn = null;
+  let interruptedTurn = null;
+  let interruptedUserTranscript = "";
+  let reconcileForActiveTurn = null;
+  const assistantTurns = new Map();
   let wakeLead = "";
   let stopped = false;
   let inputHeld = false;
@@ -481,6 +486,18 @@ export function createLiveKitVoiceSession({
       return false;
     }
     clearEndpoint();
+    if (assistantTurn && ["generating", "speaking"].includes(assistantTurn.status)) {
+      if (reconcileForActiveTurn && !assistantTurn.fullText && !assistantTurn.committedText) {
+        assistantTurn.status = "aborted";
+        interruptedTurn = reconcileForActiveTurn;
+      } else {
+        assistantTurn.status = "interrupted";
+        assistantTurn.interruptedAt = new Date(now()).toISOString();
+        interruptedTurn = assistantTurn;
+      }
+      reconcileForActiveTurn = null;
+      interruptedUserTranscript = activeTranscript;
+    }
     finishDelivery(false);
     turnToken += 1;
     emitPhase("listening");
@@ -551,8 +568,29 @@ export function createLiveKitVoiceSession({
 
     const token = ++turnToken;
     const messages = history.slice();
+    let previousInterruptedTurn = interruptedTurn;
+    if (previousInterruptedTurn && !previousInterruptedTurn.fullText
+        && !previousInterruptedTurn.committedText && interruptedUserTranscript
+        && extendsUtterance(interruptedUserTranscript, transcript)) {
+      previousInterruptedTurn.status = "aborted";
+      previousInterruptedTurn = null;
+    }
+    interruptedTurn = null;
+    if (previousInterruptedTurn) {
+      previousInterruptedTurn.interjectionText = transcript;
+    }
+    reconcileForActiveTurn = previousInterruptedTurn;
     if (trackDelivery) {
       delivery = { turnId, messages, transcript, text: "", generated: false, playbackEnded: false };
+      assistantTurn = {
+        turnId,
+        status: "generating",
+        fullText: null,
+        committedText: "",
+        committedSegmentIds: [],
+      };
+      assistantTurns.set(turnId, assistantTurn);
+      if (assistantTurns.size > 40) assistantTurns.delete(assistantTurns.keys().next().value);
     }
     emitPhase("thinking");
     try {
@@ -560,6 +598,12 @@ export function createLiveKitVoiceSession({
         transcript,
         messages,
         turnId,
+        ...(previousInterruptedTurn ? { previousInterruptedTurn } : {}),
+        onTextDelta: (delta) => {
+          if (token !== turnToken || assistantTurn?.turnId !== turnId
+              || !["generating", "speaking"].includes(assistantTurn.status)) return;
+          assistantTurn.fullText = (assistantTurn.fullText || "") + delta;
+        },
         beginSpeaking: () => {
           if (stopped || token !== turnToken) {
             return false;
@@ -571,13 +615,18 @@ export function createLiveKitVoiceSession({
             return false;
           }
           emitPhase("speaking");
+          if (assistantTurn?.turnId === turnId) assistantTurn.status = "speaking";
           return true;
         },
       });
       if (stopped || token !== turnToken) {
         return;
       }
+      reconcileForActiveTurn = null;
       if (trackDelivery) {
+        if (assistantTurn?.turnId === turnId && assistantTurn.status !== "interrupted") {
+          assistantTurn.fullText = String(result?.text || assistantTurn.fullText || "");
+        }
         if (delivery?.turnId === turnId) {
           delivery.generated = true;
           if (delivery.playbackEnded) finishDelivery(true);
@@ -595,6 +644,7 @@ export function createLiveKitVoiceSession({
         }
       } else if (phase !== "speaking") {
         emitPhase("speaking");
+        if (assistantTurn?.turnId === turnId) assistantTurn.status = "speaking";
       }
       onPlayback?.({
         audioUrl: result?.audioUrl || "",
@@ -608,6 +658,8 @@ export function createLiveKitVoiceSession({
       if (stopped || token !== turnToken) {
         return;
       }
+      if (assistantTurn?.turnId === turnId) assistantTurn.status = "aborted";
+      if (previousInterruptedTurn && !interruptedTurn) interruptedTurn = previousInterruptedTurn;
       finishDelivery(false);
       emitPhase("listening");
       onError?.(error);
@@ -798,6 +850,7 @@ export function createLiveKitVoiceSession({
     }
     const wasThinking = phase === "thinking";
     const captured = activeTranscript;
+    const assistantStarted = Boolean(assistantTurn?.fullText || assistantTurn?.committedText);
     const interrupted = interruptNow();
     const nextId = event?.utteranceId;
     if (nextId != null && nextId !== "" && Number.isFinite(Number(nextId))) {
@@ -819,7 +872,7 @@ export function createLiveKitVoiceSession({
     }
     // The pause already submitted this turn. Keep those words and let the
     // resumed phrase append, instead of starting from an empty line.
-    if (wasThinking && captured && !composeSegments()) {
+    if (wasThinking && captured && !composeSegments() && !assistantStarted) {
       segmentBaseline = captured;
     }
     publishSegmentDraft();
@@ -832,6 +885,9 @@ export function createLiveKitVoiceSession({
     pending = turnText;
     speechStartedAt = stamp;
     utteranceFinal = Boolean(final);
+    if (assistantTurn && assistantTurn.status !== "interrupted") assistantTurn.status = "aborted";
+    if (reconcileForActiveTurn && !interruptedTurn) interruptedTurn = reconcileForActiveTurn;
+    reconcileForActiveTurn = null;
     finishDelivery(false);
     turnToken += 1;
     emitPhase("listening");
@@ -903,6 +959,11 @@ export function createLiveKitVoiceSession({
         onDraft?.({ text: "" });
       }
       return;
+    }
+    if (phase === "thinking" && assistantTurn?.fullText
+        && normalizeWords(command) !== normalizeWords(activeTranscript)
+        && !extendsUtterance(activeTranscript, command)) {
+      interruptNow();
     }
 
     let latestPiece = command;
@@ -1025,6 +1086,9 @@ export function createLiveKitVoiceSession({
     if (!trackDelivery || !delivery) return;
     const finished = delivery;
     delivery = null;
+    if (assistantTurn?.turnId === finished.turnId && assistantTurn.status !== "interrupted") {
+      assistantTurn.status = complete ? "completed" : "aborted";
+    }
     const content = finished.text ? `${complete ? "" : "[Partial] "}${finished.text}` : "";
     history = [
       ...finished.messages,
@@ -1061,6 +1125,10 @@ export function createLiveKitVoiceSession({
     clearInterruptWatch();
     clearCapturedSpeech();
     activeTranscript = "";
+    assistantTurn = null;
+    interruptedTurn = null;
+    reconcileForActiveTurn = null;
+    assistantTurns.clear();
     activeUtteranceId = 0;
     utteranceSeq = 0;
     wakeLead = "";
@@ -1080,6 +1148,15 @@ export function createLiveKitVoiceSession({
     noteSegmentDelivered({ turnId, text } = {}) {
       if (delivery?.turnId !== turnId || !text) return;
       delivery.text = [delivery.text, text].filter(Boolean).join(" ");
+    },
+    noteSegmentAcknowledged({ turnId, segmentId, text } = {}) {
+      const state = assistantTurns.get(turnId);
+      if (!state || !segmentId || !text || state.committedSegmentIds.includes(segmentId)) return;
+      state.committedSegmentIds.push(segmentId);
+      state.committedText = [state.committedText, text].filter(Boolean).join(" ");
+    },
+    getAssistantTurnState() {
+      return assistantTurn && { ...assistantTurn, committedSegmentIds: [...assistantTurn.committedSegmentIds] };
     },
     noteGenerationComplete(turnId) {
       if (delivery?.turnId !== turnId) return;

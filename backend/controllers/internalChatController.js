@@ -338,6 +338,9 @@ export async function prepareInternalChatTurn(req) {
   if (!llmMessages) {
     return { ok: false, status: 400, error: "Vision frames require a user message." };
   }
+  if (req.voiceInterruptionContext) {
+    llmMessages.unshift({ role: "system", content: req.voiceInterruptionContext });
+  }
 
   return {
     ok: true,

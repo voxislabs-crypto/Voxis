@@ -36,6 +36,7 @@ export function createPhoneBrainAdapter({
   waitForPlaybackRoom,
   deliveryTracking = false,
   onDeliveryError,
+  onSegmentAcknowledged,
   emitStage = (event) => emitVoiceStage(event),
   queueCapacity = VOICE_TURN_QUEUE_CAPACITY,
 } = {}) {
@@ -56,7 +57,7 @@ export function createPhoneBrainAdapter({
     }
   }
 
-  async function readNdjson(response, { signal, turnId, myToken, beginSpeaking }) {
+  async function readNdjson(response, { signal, turnId, myToken, beginSpeaking, onTextDelta }) {
     const reader = response.body.getReader();
     const decoder = new TextDecoder();
     const reduce = createVoiceTurnEventReducer(turnId);
@@ -76,6 +77,9 @@ export function createPhoneBrainAdapter({
       const decision = reduce(event);
       if (!decision.accept) {
         return;
+      }
+      if (event.event === "text_delta") {
+        onTextDelta?.(event.payload.text);
       }
       if (event.event === "text_segment") {
         segmentTexts.set(event.payload.index, event.payload.text);
@@ -173,7 +177,7 @@ export function createPhoneBrainAdapter({
     return completion;
   }
 
-  async function executeVoiceTurn({ transcript, messages, turnId, beginSpeaking } = {}) {
+  async function executeVoiceTurn({ transcript, messages, turnId, beginSpeaking, onTextDelta, previousInterruptedTurn } = {}) {
     const turnIdValue = turnId ?? null;
     const startedAt = voiceMonotonicNow();
     const myToken = ++requestToken;
@@ -205,6 +209,7 @@ export function createPhoneBrainAdapter({
         stream: true,
       };
       if (deliveryTracking) requestBody.deliveryTracking = true;
+      if (previousInterruptedTurn) requestBody.previousInterruptedTurn = previousInterruptedTurn;
       const visionFrames = getVisionFrames?.();
       if (Array.isArray(visionFrames) && visionFrames.length > 0) {
         requestBody.visionFrames = visionFrames;
@@ -228,6 +233,7 @@ export function createPhoneBrainAdapter({
           turnId: turnIdValue,
           myToken,
           beginSpeaking,
+          onTextDelta,
         });
         if (!completion) {
           throw new Error("Voice turn ended before the reply was finished.");
@@ -299,7 +305,8 @@ export function createPhoneBrainAdapter({
     requestToken += 1;
     activeController?.abort();
   };
-  executeVoiceTurn.acknowledgeSegment = ({ turnId, index }) => {
+  executeVoiceTurn.acknowledgeSegment = (segment) => {
+    const { turnId, index } = segment;
     deliveryQueue = deliveryQueue.then(async () => {
       if (deliveryError) return;
       const response = await authFetch("/voice-turn/delivery", {
@@ -311,6 +318,7 @@ export function createPhoneBrainAdapter({
       if (!response.ok) {
         throw new Error("Could not save live-call playback history.");
       }
+      onSegmentAcknowledged?.(segment);
     }).catch((error) => {
       deliveryError = error;
       onDeliveryError?.(error);

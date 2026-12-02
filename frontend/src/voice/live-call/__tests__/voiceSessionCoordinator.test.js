@@ -104,6 +104,83 @@ test("commits a woken turn after the endpoint delay and strips the wake", async 
   session.stop();
 });
 
+test("freezes an interrupted draft and passes acknowledged speech and interjection to the next turn", async () => {
+  const timers = createFakeTimers();
+  const calls = [];
+  let releaseFirst;
+  const first = new Promise((resolve) => { releaseFirst = resolve; });
+  const session = createLiveKitVoiceSession({
+    turn: (args) => {
+      calls.push(args);
+      if (calls.length === 1) return first;
+      return Promise.resolve({ text: "Understood.", streamed: true });
+    },
+    trackDelivery: true,
+    policy: { wakePhrase: "" },
+    setTimer: timers.setTimer,
+    clearTimer: timers.clearTimer,
+    now: timers.now,
+  });
+  session.noteTranscript({ text: "Explain the plan", final: true });
+  timers.advance(600);
+  await flushMicrotasks();
+  const firstTurn = calls[0];
+  firstTurn.onTextDelta("First. Unheard");
+  firstTurn.beginSpeaking();
+  session.noteSegmentDelivered({ turnId: firstTurn.turnId, segmentId: "s0", text: "First." });
+  session.noteSpeechStart();
+  firstTurn.onTextDelta(" late text");
+  assert.deepEqual(session.getAssistantTurnState(), {
+    turnId: firstTurn.turnId,
+    status: "interrupted",
+    fullText: "First. Unheard",
+    committedText: "",
+    committedSegmentIds: [],
+    interruptedAt: new Date(timers.now()).toISOString(),
+  });
+  session.noteSegmentAcknowledged({ turnId: firstTurn.turnId, segmentId: "s0", text: "First." });
+  session.noteTranscript({ text: "Wait, change it", final: true });
+  timers.advance(600);
+  await flushMicrotasks();
+  assert.equal(calls[1].previousInterruptedTurn.interjectionText, "Wait, change it");
+  assert.equal(calls[1].previousInterruptedTurn.fullText, "First. Unheard");
+  assert.equal(calls[1].previousInterruptedTurn.committedText, "First.");
+  assert.deepEqual(calls[1].previousInterruptedTurn.committedSegmentIds, ["s0"]);
+  assert.deepEqual(calls[1].messages.at(-1), { role: "assistant", content: "[Partial] First." });
+  releaseFirst({ text: "First. Unheard late", streamed: true });
+  await flushMicrotasks();
+  assert.equal(calls[1].previousInterruptedTurn.fullText, "First. Unheard");
+  session.stop();
+});
+
+test("reconciles an interruption during generation before any audio plays", async () => {
+  const timers = createFakeTimers();
+  const calls = [];
+  const session = createLiveKitVoiceSession({
+    turn: (args) => {
+      calls.push(args);
+      return new Promise(() => {});
+    },
+    trackDelivery: true,
+    policy: { wakePhrase: "" },
+    setTimer: timers.setTimer,
+    clearTimer: timers.clearTimer,
+    now: timers.now,
+  });
+  session.noteTranscript({ text: "Explain", final: true });
+  timers.advance(600);
+  await flushMicrotasks();
+  calls[0].onTextDelta("A draft in progress");
+  session.noteSpeechStart();
+  session.noteSegment({ text: "Wait", utteranceId: 1, final: true });
+  timers.advance(600);
+  await flushMicrotasks();
+  assert.equal(calls[1].transcript, "Wait");
+  assert.equal(calls[1].previousInterruptedTurn.fullText, "A draft in progress");
+  assert.equal(calls[1].previousInterruptedTurn.committedText, "");
+  session.stop();
+});
+
 test("records delivered segments when playback is interrupted after generation", async () => {
   const timers = createFakeTimers();
   const replies = [];
@@ -167,6 +244,65 @@ test("records the delivered reply only after normal playback ends", async () => 
   session.notifyPlaybackEnded();
   assert.equal(replies[0].text, "First. Second.");
   assert.equal(replies[0].complete, true);
+  assert.equal(session.getAssistantTurnState().status, "completed");
+  session.stop();
+});
+
+test("keeps a resumed user utterance as a continuation when no draft has started", async () => {
+  const timers = createFakeTimers();
+  const calls = [];
+  const session = createLiveKitVoiceSession({
+    turn: (args) => {
+      calls.push(args);
+      return new Promise(() => {});
+    },
+    trackDelivery: true,
+    policy: { wakePhrase: "" },
+    setTimer: timers.setTimer,
+    clearTimer: timers.clearTimer,
+    now: timers.now,
+  });
+  session.noteTranscript({ text: "Open the door", final: true });
+  timers.advance(600);
+  await flushMicrotasks();
+  session.noteSpeechStart({ utteranceId: 2 });
+  session.noteSegment({ text: "and the window", utteranceId: 2, final: true });
+  timers.advance(600);
+  await flushMicrotasks();
+  assert.equal(calls[1].transcript, "Open the door and the window");
+  assert.equal(calls[1].previousInterruptedTurn, undefined);
+  session.stop();
+});
+
+test("retains the original interrupted turn if its reconciliation is itself interrupted before generation", async () => {
+  const timers = createFakeTimers();
+  const calls = [];
+  const session = createLiveKitVoiceSession({
+    turn: (args) => {
+      calls.push(args);
+      return new Promise(() => {});
+    },
+    trackDelivery: true,
+    policy: { wakePhrase: "" },
+    setTimer: timers.setTimer,
+    clearTimer: timers.clearTimer,
+    now: timers.now,
+  });
+  session.noteTranscript({ text: "Explain", final: true });
+  timers.advance(600);
+  await flushMicrotasks();
+  calls[0].onTextDelta("The original draft");
+  calls[0].beginSpeaking();
+  session.noteSpeechStart();
+  session.noteTranscript({ text: "Wait", final: true });
+  timers.advance(600);
+  await flushMicrotasks();
+  session.noteSpeechStart();
+  session.noteTranscript({ text: "Actually, stop", final: true });
+  timers.advance(600);
+  await flushMicrotasks();
+  assert.equal(calls[2].previousInterruptedTurn.fullText, "The original draft");
+  assert.equal(calls[2].previousInterruptedTurn.interjectionText, "Actually, stop");
   session.stop();
 });
 

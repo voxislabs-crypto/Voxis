@@ -473,6 +473,43 @@ describe("voice turn route", () => {
     expect(mockDeliveryStore.acknowledge).toHaveBeenCalledWith({ turnId: "delivery-json", ownerId: 7, index: 0 });
   });
 
+  it("places the interrupted turn before the persona prompt in JSON voice turns", async () => {
+    const res = mockRes();
+    await voiceTurnHandler({
+      body: {
+        personalityId: 7,
+        transcript: "Wait, change it",
+        previousInterruptedTurn: {
+          turnId: "old", status: "interrupted", fullText: "First. Unheard.",
+          committedText: "First.", committedSegmentIds: ["old:s0"],
+          interjectionText: "Wait, change it",
+        },
+      },
+    }, res, vi.fn());
+    const messages = mockGenerateChatCompletionWithMeta.mock.calls[0][0];
+    expect(messages[0].content).toContain("[Interrupted turn]");
+    expect(messages[0].content).toContain('Assistant had started: "First. Unheard."');
+    expect(messages[0].content).toContain('Only delivered: "First."');
+    expect(messages[0].content).toContain('User interjected: "Wait, change it"');
+    expect(messages[0].content).toContain("Do not pretend the partial reply was finished or never started.");
+    expect(messages[1].content).toBe("YOU ARE ARA");
+  });
+
+  it("rejects malformed or mismatched interruption data", async () => {
+    const res = mockRes();
+    await voiceTurnHandler({
+      body: {
+        personalityId: 7, transcript: "Wait",
+        previousInterruptedTurn: {
+          turnId: "old", status: "interrupted", fullText: null,
+          committedText: "", committedSegmentIds: [], interjectionText: "Different",
+        },
+      },
+    }, res, vi.fn());
+    expect(res.statusCode).toBe(400);
+    expect(mockGenerateChatCompletionWithMeta).not.toHaveBeenCalled();
+  });
+
   it("streams sentence audio and stores one full reply", async () => {
     const frame = "data:image/jpeg;base64,AAAA";
     mockGenerateChatCompletionStreamWithMeta.mockImplementation(async (_messages, onToken) => {
@@ -578,7 +615,13 @@ describe("voice turn route", () => {
     };
     await voiceTurnHandler({
       voiceAudioOwnerId: 7,
-      body: { stream: true, deliveryTracking: true, turnId: "tracked", personalityId: 7, transcript: "hello" },
+      body: {
+        stream: true, deliveryTracking: true, turnId: "tracked", personalityId: 7, transcript: "hello",
+        previousInterruptedTurn: {
+          turnId: "previous", status: "interrupted", fullText: "Before. More.",
+          committedText: "Before.", committedSegmentIds: ["previous:s0"], interjectionText: "hello",
+        },
+      },
     }, res, vi.fn());
     expect(mockCreateChatMessage).not.toHaveBeenCalled();
     expect(mockDeliveryStore.start).toHaveBeenCalledWith(expect.objectContaining({ turnId: "tracked", ownerId: 7 }));
@@ -586,6 +629,10 @@ describe("voice turn route", () => {
       "First sentence.", "Second sentence.",
     ]);
     expect(mockDeliveryStore.generationComplete).toHaveBeenCalledTimes(1);
+    const messages = mockGenerateChatCompletionStreamWithMeta.mock.calls[0][0];
+    expect(messages[0].content).toContain('Only delivered: "Before."');
+    expect(messages[1].content).toBe("YOU ARE ARA");
+    expect(chunks.join("")).toContain('"event":"text_delta"');
     expect(chunks.join("")).toContain('"event":"turn_complete"');
   });
 

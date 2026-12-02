@@ -16,6 +16,7 @@ export const VOICE_TURN_QUEUE_CAPACITY = 2;
 
 export const VOICE_TURN_STREAM_EVENTS = Object.freeze([
   "turn_started",
+  "text_delta",
   "text_segment",
   "audio_segment",
   "segment_complete",
@@ -118,6 +119,16 @@ export const VOICE_TURN_STREAM_CONTRACT = Object.freeze({
       missing: "The client treats the turn as failed and does not play later audio.",
       duplicate: "A second turn_started after any accepted event is rejected.",
       delayed: "Ignored once another event for this turn was accepted.",
+    }),
+    text_delta: eventSemantics({
+      once: "zero or more per turn",
+      terminal: false,
+      recoverable: false,
+      requiredPayload: Object.freeze(["text"]),
+      order: "During generation, before the corresponding speech segment.",
+      missing: "The draft may be incomplete; playback remains governed by audio segments.",
+      duplicate: "Duplicate sequence numbers are ignored.",
+      delayed: "Ignored after the turn is terminal.",
     }),
     text_segment: eventSemantics({
       once: "once per segment index",
@@ -281,6 +292,9 @@ export function createVoiceTurnEventReducer(expectedTurnId) {
     }
     if (event.event === "turn_started" && sawTurnStart) {
       return { accept: false, reason: "duplicate" };
+    }
+    if (event.event === "text_delta" && typeof event.payload?.text !== "string") {
+      return { accept: false, reason: "malformed" };
     }
     if (event.event !== "turn_started" && !sawTurnStart && event.event !== "cancelled" && event.event !== "error") {
       return { accept: false, reason: "before_start" };
