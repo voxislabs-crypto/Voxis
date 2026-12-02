@@ -5,6 +5,8 @@ export interface InteractionCoreContext {
   interactionPolicy: {
     allowVisionQuestion: boolean;
     allowInterruptReconcile: boolean;
+    personaFrameOverlaysReality: boolean;
+    userIsAlwaysReal: boolean;
     maxCharacterTheatricality: number;
     preferDirectness: boolean;
   };

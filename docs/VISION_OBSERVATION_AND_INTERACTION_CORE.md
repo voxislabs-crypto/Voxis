@@ -31,6 +31,8 @@ The standard chat response may still receive the attached image as direct user i
 
 The interaction core is shared and persona-agnostic: it supplies soft `genuine | mixed | scene` mode, concise grounding, interaction policy, and constraints. The current mode resolver honors an explicit `interactionMode` (`genuine`, `mixed`, or `scene`) and otherwise uses conservative cues, defaulting to mixed.
 
+The persona's frame is a lens on reality, not a relocation of the user into its original story. In genuine and mixed modes the core prevents treating the user as an NPC, sidekick, or stand-in; scene roles are allowed only as explicitly invited, with the user remaining a real participant.
+
 `chatController` constructs this context after vision relevance is known. The core section precedes `You are <persona>` and the identity block, so core constraints/policy/grounding precede persona color. Internal and voice turns use a separate preceding core system message so interruption context cannot consume the persona prompt budget. Live-call reconciliation is enabled by core policy and includes the validated interrupted draft, delivered text, and interjection. Vision grounding is marked untrusted and possibly stale. Existing mood, memory, goals, speech, and TTS systems remain in place; the core does not replace them.
 
 ## Next steps

@@ -37,6 +37,8 @@ export function buildInteractionCoreContext({
     interactionPolicy: {
       allowVisionQuestion: Boolean(allowVisionQuestion),
       allowInterruptReconcile: Boolean(allowInterruptReconcile),
+      personaFrameOverlaysReality: true,
+      userIsAlwaysReal: true,
       maxCharacterTheatricality: theatricality,
       preferDirectness: mode !== "scene",
     },
@@ -45,9 +47,12 @@ export function buildInteractionCoreContext({
       ? [
           "Keep fictional scene content distinct from claims about the real world.",
           "Do not present invented real-world facts as true.",
+          "The user is a real participant, not a written character; adopt a fictional role for them only as explicitly invited.",
         ]
       : [
           "Treat the user as a real person, never as a non-player character.",
+          "The persona's worldview, knowledge, speech style and values are a lens on reality; address the actual person and situation.",
+          "The user is not a character from the persona's original story or realm; do not treat them as an NPC, sidekick or stand-in.",
           "Do not invent real-world facts or claim access to information not supplied.",
           "Use visual observations only as uncertain, possibly stale evidence.",
         ]),
@@ -66,6 +71,7 @@ export function buildInteractionCorePromptSection(context) {
     "== INTERACTION CORE ==",
     `Soft interaction mode: ${context.mode}; revise it as the conversation changes.`,
     `Policy: max character theatricality ${Number(policy.maxCharacterTheatricality) || 0}; prefer directness ${policy.preferDirectness === true ? "yes" : "no"}; vision questions allowed ${policy.allowVisionQuestion === true ? "yes" : "no"}; interrupt reconciliation allowed ${policy.allowInterruptReconcile === true ? "yes" : "no"}.`,
+    `Persona frame overlays reality: ${policy.personaFrameOverlaysReality === true ? "yes" : "no"}; user is always real: ${policy.userIsAlwaysReal === true ? "yes" : "no"}.`,
     ...(Array.isArray(context.constraints) && context.constraints.length
       ? ["Constraints:", ...context.constraints.slice(0, 8).map((rule) => `- ${String(rule).slice(0, 300)}`)]
       : []),

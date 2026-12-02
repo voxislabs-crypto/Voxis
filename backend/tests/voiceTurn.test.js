@@ -490,6 +490,7 @@ describe("voice turn route", () => {
     expect(messages[0].content).toContain("== INTERACTION CORE ==");
     expect(messages[0].content).toContain("interrupt reconciliation allowed yes");
     expect(messages[0].content).toContain("Soft interaction mode: mixed");
+    expect(messages[0].content).toContain("not a character from the persona's original story or realm");
     expect(messages[0].content).toContain("[Interrupted turn]");
     expect(messages[0].content).toContain('Assistant had started: "First. Unheard."');
     expect(messages[0].content).toContain('Only delivered: "First."');

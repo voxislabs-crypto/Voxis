@@ -42,4 +42,25 @@ describe("interaction core", () => {
     expect(section).toContain("do not assume an interrupted reply was fully delivered");
     expect(section).toContain(interruptionContext);
   });
+
+  it.each(["genuine", "mixed"])("treats the persona frame as a lens in %s mode", (mode) => {
+    const context = buildInteractionCoreContext({ requestedMode: mode });
+    const section = buildInteractionCorePromptSection(context);
+    expect(context.interactionPolicy).toMatchObject({
+      personaFrameOverlaysReality: true,
+      userIsAlwaysReal: true,
+    });
+    expect(section).toContain("a lens on reality; address the actual person and situation");
+    expect(section).toContain("not a character from the persona's original story or realm");
+    expect(section).toContain("NPC, sidekick or stand-in");
+  });
+
+  it("allows invited scene roles without assigning the user a written character", () => {
+    const context = buildInteractionCoreContext({ requestedMode: "scene" });
+    const section = buildInteractionCorePromptSection(context);
+    expect(context.interactionPolicy.userIsAlwaysReal).toBe(true);
+    expect(section).toContain("user is a real participant, not a written character");
+    expect(section).toContain("only as explicitly invited");
+    expect(section).not.toContain("never as a non-player character");
+  });
 });

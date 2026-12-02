@@ -739,6 +739,7 @@ describe("llmService model fallback", () => {
     expect(corePosition).toBeLessThan(personaPosition);
     expect(personaPosition).toBeLessThan(identityPosition);
     expect(promptPackage.prompt).toContain("Treat the user as a real person");
+    expect(promptPackage.prompt).toContain("not a character from the persona's original story or realm");
     expect(promptPackage.prompt).toContain("Soft interaction mode: mixed");
     expect(promptPackage.prompt).toContain("A principled protector.");
     expect(promptPackage.prompt).toContain("measured and warm");
