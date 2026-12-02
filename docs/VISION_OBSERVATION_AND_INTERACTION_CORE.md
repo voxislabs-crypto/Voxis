@@ -29,9 +29,9 @@ The standard chat response may still receive the attached image as direct user i
 
 ## Interaction core and persona overlay
 
-The interaction core is shared and persona-agnostic: it supplies soft `genuine | mixed | scene` mode, concise grounding, interaction policy, and constraints. The current mode resolver honors an explicit `interactionMode` (`genuine`, `mixed`, or `scene`) and otherwise uses conservative scene/mixed cues, defaulting to genuine.
+The interaction core is shared and persona-agnostic: it supplies soft `genuine | mixed | scene` mode, concise grounding, interaction policy, and constraints. The current mode resolver honors an explicit `interactionMode` (`genuine`, `mixed`, or `scene`) and otherwise uses conservative cues, defaulting to mixed.
 
-`chatController` constructs this context after vision relevance is known. `buildPersonaPromptPackage()` inserts the core section before `You are <persona>` and the identity block, so core constraints/policy/grounding precede persona color. Vision grounding is marked untrusted and possibly stale. Existing mood, memory, goals, speech, and TTS systems remain in place; the core does not replace them.
+`chatController` constructs this context after vision relevance is known. The core section precedes `You are <persona>` and the identity block, so core constraints/policy/grounding precede persona color. Internal and voice turns use a separate preceding core system message so interruption context cannot consume the persona prompt budget. Live-call reconciliation is enabled by core policy and includes the validated interrupted draft, delivered text, and interjection. Vision grounding is marked untrusted and possibly stale. Existing mood, memory, goals, speech, and TTS systems remain in place; the core does not replace them.
 
 ## Next steps
 

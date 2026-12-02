@@ -22,10 +22,24 @@ describe("interaction core", () => {
     expect(context.constraints).toContain("Keep fictional scene content distinct from claims about the real world.");
   });
 
-  it("defaults to genuine mode with explicit real-human constraints", () => {
+  it("defaults to revisable mixed mode with explicit real-human constraints", () => {
     const context = buildInteractionCoreContext({ message: "What do you think?" });
-    expect(context.mode).toBe("genuine");
+    expect(context.mode).toBe("mixed");
     expect(context.constraints).toContain("Treat the user as a real person, never as a non-player character.");
-    expect(buildInteractionCorePromptSection(context)).toContain("== INTERACTION CORE ==");
+    expect(buildInteractionCorePromptSection(context)).toContain("revise it as the conversation changes");
+    expect(buildInteractionCoreContext({ requestedMode: "scene" }).mode).toBe("scene");
+    expect(buildInteractionCoreContext({ message: "real talk" }).mode).toBe("genuine");
+  });
+
+  it("includes interruption grounding only when reconciliation is enabled", () => {
+    const interruptionContext = "[Interrupted turn]\nOnly delivered: \"Hello.\"";
+    const disabled = buildInteractionCoreContext({ interruptionContext });
+    expect(buildInteractionCorePromptSection(disabled)).not.toContain("[Interrupted turn]");
+    const enabled = buildInteractionCoreContext({ allowInterruptReconcile: true, interruptionContext });
+    const section = buildInteractionCorePromptSection(enabled);
+    expect(enabled.interactionPolicy.allowInterruptReconcile).toBe(true);
+    expect(section).toContain("interrupt reconciliation allowed yes");
+    expect(section).toContain("do not assume an interrupted reply was fully delivered");
+    expect(section).toContain(interruptionContext);
   });
 });

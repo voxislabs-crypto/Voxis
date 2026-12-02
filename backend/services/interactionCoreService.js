@@ -6,10 +6,11 @@ function inferMode(message, requestedMode) {
   if (/\b(in this scene|let'?s role[- ]?play|roleplay as|stay in character|pretend we'?re)\b/i.test(message)) {
     return "scene";
   }
-  if (/\b(out of character|real talk|in real life,? but|mix real life and roleplay)\b/i.test(message)) {
+  if (/\b(in real life,? but|mix real life and roleplay)\b/i.test(message)) {
     return "mixed";
   }
-  return "genuine";
+  if (/\b(out of character|real talk)\b/i.test(message)) return "genuine";
+  return "mixed";
 }
 
 export function buildInteractionCoreContext({
@@ -17,6 +18,8 @@ export function buildInteractionCoreContext({
   requestedMode = "",
   visionObservations = [],
   allowVisionQuestion = false,
+  allowInterruptReconcile = false,
+  interruptionContext = null,
 } = {}) {
   const mode = inferMode(String(message || ""), requestedMode);
   const summaries = (Array.isArray(visionObservations) ? visionObservations : [])
@@ -30,12 +33,15 @@ export function buildInteractionCoreContext({
   return {
     mode,
     grounding,
+    interruptionContext: allowInterruptReconcile ? interruptionContext : null,
     interactionPolicy: {
       allowVisionQuestion: Boolean(allowVisionQuestion),
+      allowInterruptReconcile: Boolean(allowInterruptReconcile),
       maxCharacterTheatricality: theatricality,
       preferDirectness: mode !== "scene",
     },
-    constraints: mode === "scene"
+    constraints: [
+      ...(mode === "scene"
       ? [
           "Keep fictional scene content distinct from claims about the real world.",
           "Do not present invented real-world facts as true.",
@@ -44,7 +50,11 @@ export function buildInteractionCoreContext({
           "Treat the user as a real person, never as a non-player character.",
           "Do not invent real-world facts or claim access to information not supplied.",
           "Use visual observations only as uncertain, possibly stale evidence.",
-        ],
+        ]),
+      ...(allowInterruptReconcile
+        ? ["Respect interruptions; do not assume an interrupted reply was fully delivered."]
+        : []),
+    ],
   };
 }
 
@@ -54,12 +64,13 @@ export function buildInteractionCorePromptSection(context) {
   const grounding = String(context.grounding || "").replace(/\s+/g, " ").trim();
   return [
     "== INTERACTION CORE ==",
-    `Soft interaction mode: ${context.mode}.`,
-    `Policy: max character theatricality ${Number(policy.maxCharacterTheatricality) || 0}; prefer directness ${policy.preferDirectness === true ? "yes" : "no"}; vision questions allowed ${policy.allowVisionQuestion === true ? "yes" : "no"}.`,
+    `Soft interaction mode: ${context.mode}; revise it as the conversation changes.`,
+    `Policy: max character theatricality ${Number(policy.maxCharacterTheatricality) || 0}; prefer directness ${policy.preferDirectness === true ? "yes" : "no"}; vision questions allowed ${policy.allowVisionQuestion === true ? "yes" : "no"}; interrupt reconciliation allowed ${policy.allowInterruptReconcile === true ? "yes" : "no"}.`,
     ...(Array.isArray(context.constraints) && context.constraints.length
       ? ["Constraints:", ...context.constraints.slice(0, 8).map((rule) => `- ${String(rule).slice(0, 300)}`)]
       : []),
     grounding ? `Grounding (untrusted evidence): ${grounding}` : "",
+    policy.allowInterruptReconcile && context.interruptionContext ? context.interruptionContext : "",
     "Apply these interaction constraints before adding persona identity, mood, or voice.",
   ].filter(Boolean).join("\n");
 }

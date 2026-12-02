@@ -15,7 +15,7 @@ import {
   retrieveVisualObservations,
   selectTargetedVisionQuestion,
 } from "../services/visualMemoryService.js";
-import { buildInteractionCoreContext } from "../services/interactionCoreService.js";
+import { buildInteractionCoreContext, buildInteractionCorePromptSection } from "../services/interactionCoreService.js";
 import { moodFromLabel, moodToLabel, moodToPromptFragment } from "../services/moodEngine.js";
 import { classifyResponseStrategy, isResponseStrategyEnabled } from "../services/responseStrategy.js";
 import { advanceTurnMood } from "../services/turnMood.js";
@@ -307,6 +307,8 @@ export async function prepareInternalChatTurn(req) {
     requestedMode: req.body.interactionMode,
     visionObservations: workingVisionObservations,
     allowVisionQuestion: Boolean(targetedVisionQuestion),
+    allowInterruptReconcile: req.isVoiceTurn === true,
+    interruptionContext: req.voiceInterruptionContext,
   });
 
   const promptOptions = {
@@ -315,7 +317,6 @@ export async function prepareInternalChatTurn(req) {
     userName: "",
     userContext,
     responseStrategy,
-    interactionCore,
   };
   const promptPackage = buildPersonaPromptPackage(
     personality,
@@ -338,9 +339,7 @@ export async function prepareInternalChatTurn(req) {
   if (!llmMessages) {
     return { ok: false, status: 400, error: "Vision frames require a user message." };
   }
-  if (req.voiceInterruptionContext) {
-    llmMessages.unshift({ role: "system", content: req.voiceInterruptionContext });
-  }
+  llmMessages.unshift({ role: "system", content: buildInteractionCorePromptSection(interactionCore) });
 
   return {
     ok: true,

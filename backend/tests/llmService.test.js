@@ -709,6 +709,7 @@ describe("llmService model fallback", () => {
 
   it("places interaction-core constraints before persona identity in the prompt", async () => {
     const { buildPersonaPromptPackage } = await import("../services/llmService.js");
+    const { buildInteractionCoreContext } = await import("../services/interactionCoreService.js");
     const promptPackage = buildPersonaPromptPackage(
       {
         name: "Aegis",
@@ -725,16 +726,9 @@ describe("llmService model fallback", () => {
       [],
       "hello",
       {
-        interactionCore: {
-          mode: "genuine",
-          grounding: "Recent visual evidence (machine-generated, possibly stale): A mug.",
-          interactionPolicy: {
-            allowVisionQuestion: false,
-            maxCharacterTheatricality: 0.2,
-            preferDirectness: true,
-          },
-          constraints: ["Treat the user as a real person."],
-        },
+        interactionCore: buildInteractionCoreContext({
+          visionObservations: [{ record: { sceneSummary: "A mug." } }],
+        }),
       },
     );
 
@@ -744,7 +738,10 @@ describe("llmService model fallback", () => {
     expect(corePosition).toBeGreaterThanOrEqual(0);
     expect(corePosition).toBeLessThan(personaPosition);
     expect(personaPosition).toBeLessThan(identityPosition);
-    expect(promptPackage.prompt).toContain("Treat the user as a real person.");
+    expect(promptPackage.prompt).toContain("Treat the user as a real person");
+    expect(promptPackage.prompt).toContain("Soft interaction mode: mixed");
+    expect(promptPackage.prompt).toContain("A principled protector.");
+    expect(promptPackage.prompt).toContain("measured and warm");
     expect(promptPackage.prompt).toContain("possibly stale");
   });
 

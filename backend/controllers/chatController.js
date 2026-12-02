@@ -349,6 +349,10 @@ export async function personaOpenerHandler(req, res, next) {
     }
 
     const seed = "first contact introduction";
+    const interactionCore = buildInteractionCoreContext({
+      message: seed,
+      requestedMode: req.body.interactionMode,
+    });
     const memoryFacts = await getRelevantPersonalityMemory(personalityId, seed, 4);
     const userMemoryFacts = policy.userId
       ? await getRelevantUserMemory(policy.userId, "user profile introduction", 4)
@@ -430,7 +434,7 @@ export async function personaOpenerHandler(req, res, next) {
         : listGuideContextPersonas();
       const contextStr = guideTaskContext(req.body, editTarget);
 
-      const handshake = runPerceptionEmotionHook(message || seed, {
+      const handshake = runPerceptionEmotionHook(seed, {
         selectedPersona: editTarget,
         lastEmotion: {},
       });
@@ -459,6 +463,7 @@ export async function personaOpenerHandler(req, res, next) {
         companionAliases: resolveCompanionAliasesForPrompt(),
         userContext,
         responseStrategy,
+        interactionCore,
       });
     }
 
@@ -1383,6 +1388,7 @@ export async function chatHandler(req, res, next) {
       const emotionContext = `Current emotional lens from handshake: valence=${handshake.emotion.valence}, arousal=${handshake.emotion.arousal}, dominant=${handshake.emotion.dominant.join(", ")}. Suggested cues: ${JSON.stringify(handshake.emotion.suggestedCues)}.`;
 
       const voxisSys = [
+        buildInteractionCorePromptSection(interactionCore),
         buildVoxisPrompt(editTarget, available, `${contextStr}\n${emotionContext}`),
         buildUserContextPromptSection(userContext),
         buildResponseStrategyPromptSection(responseStrategy),

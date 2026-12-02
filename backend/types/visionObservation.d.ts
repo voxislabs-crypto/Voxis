@@ -62,16 +62,7 @@ export interface VisionObservation {
   embedding?: number[];
 }
 
-export interface InteractionCoreContext {
-  mode: "genuine" | "mixed" | "scene";
-  grounding: string;
-  interactionPolicy: {
-    allowVisionQuestion: boolean;
-    maxCharacterTheatricality: number;
-    preferDirectness: boolean;
-  };
-  constraints: string[];
-}
+export type { InteractionCoreContext } from "./interactionCore";
 
 export interface VisionMediaStore {
   save(dataUrl: string): Promise<{

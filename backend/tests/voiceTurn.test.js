@@ -487,11 +487,32 @@ describe("voice turn route", () => {
       },
     }, res, vi.fn());
     const messages = mockGenerateChatCompletionWithMeta.mock.calls[0][0];
+    expect(messages[0].content).toContain("== INTERACTION CORE ==");
+    expect(messages[0].content).toContain("interrupt reconciliation allowed yes");
+    expect(messages[0].content).toContain("Soft interaction mode: mixed");
     expect(messages[0].content).toContain("[Interrupted turn]");
     expect(messages[0].content).toContain('Assistant had started: "First. Unheard."');
     expect(messages[0].content).toContain('Only delivered: "First."');
     expect(messages[0].content).toContain('User interjected: "Wait, change it"');
     expect(messages[0].content).toContain("Do not pretend the partial reply was finished or never started.");
+    expect(messages[1].content).toBe("YOU ARE ARA");
+  });
+
+  it("keeps a long interruption outside the persona prompt budget", async () => {
+    const draft = "x".repeat(16000);
+    const res = mockRes();
+    await voiceTurnHandler({
+      body: {
+        personalityId: 7,
+        transcript: "Wait",
+        previousInterruptedTurn: {
+          turnId: "old", status: "interrupted", fullText: draft,
+          committedText: "First.", committedSegmentIds: ["old:s0"], interjectionText: "Wait",
+        },
+      },
+    }, res, vi.fn());
+    const messages = mockGenerateChatCompletionWithMeta.mock.calls[0][0];
+    expect(messages[0].content).toContain(draft);
     expect(messages[1].content).toBe("YOU ARE ARA");
   });
 

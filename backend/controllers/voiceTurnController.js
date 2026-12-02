@@ -80,6 +80,7 @@ export async function voiceTurnHandler(req, res, next) {
       personalityId: req.body?.personalityId,
       messages: messagesForTurn(req.body, normalized.transcript),
       visionFrames: req.body?.visionFrames,
+      interactionMode: req.body?.interactionMode,
     };
     if (req.body?.temperature !== undefined) {
       chatBody.temperature = req.body.temperature;
@@ -110,6 +111,7 @@ export async function voiceTurnHandler(req, res, next) {
         body: chatBody,
         advanceMood: true,
         moodUserId: req.voiceAudioOwnerId ?? null,
+        isVoiceTurn: true,
         voiceInterruptionContext: interruption.context,
         deferChatPersistence: req.body?.deliveryTracking === true,
         onPrepared: req.body?.deliveryTracking === true
@@ -287,6 +289,7 @@ async function handleStreamingVoiceTurn(req, res, next) {
       messages: messagesForTurn(req.body, normalized.transcript),
       turnId,
       visionFrames: req.body?.visionFrames,
+      interactionMode: req.body?.interactionMode,
     };
     if (req.body?.temperature !== undefined) {
       chatBody.temperature = req.body.temperature;
@@ -299,6 +302,7 @@ async function handleStreamingVoiceTurn(req, res, next) {
       body: chatBody,
       advanceMood: true,
       moodUserId: req.voiceAudioOwnerId ?? null,
+      isVoiceTurn: true,
       voiceInterruptionContext: interruption.context,
     });
     if (!prepared.ok) {

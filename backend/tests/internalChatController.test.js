@@ -208,13 +208,16 @@ describe("internalChatHandler", () => {
       "system",
       "system",
       "system",
+      "system",
       "user",
     ]);
-    expect(llmMessages[0].content).toBe("YOU ARE ARA");
-    expect(llmMessages[1].content).toContain("Seat A says expand the harbor.");
-    expect(llmMessages[2].content).toBe("MOOD FRAGMENT");
-    expect(llmMessages[3].content).toBe("You are the critic seat.");
-    expect(llmMessages[4].content).toBe("Critique the harbor plan.");
+    expect(llmMessages[0].content).toContain("== INTERACTION CORE ==");
+    expect(llmMessages[0].content).toContain("Soft interaction mode: mixed");
+    expect(llmMessages[1].content).toBe("YOU ARE ARA");
+    expect(llmMessages[2].content).toContain("Seat A says expand the harbor.");
+    expect(llmMessages[3].content).toBe("MOOD FRAGMENT");
+    expect(llmMessages[4].content).toBe("You are the critic seat.");
+    expect(llmMessages[5].content).toBe("Critique the harbor plan.");
     expect(mockCreateChatMessage).not.toHaveBeenCalled();
     expect(res.body).not.toHaveProperty("moodState");
     expect(res.body).not.toHaveProperty("userContext");
@@ -622,7 +625,7 @@ describe("internalChatHandler", () => {
 
     const [llmMessages] = mockGenerateChatCompletionWithMeta.mock.calls[0];
     expect(res.statusCode).toBe(200);
-    expect(llmMessages[1].content).toContain("Peer proposal: delay the vote.");
+    expect(llmMessages[2].content).toContain("Peer proposal: delay the vote.");
   });
 
   it("returns 404 when the personality does not exist", async () => {
