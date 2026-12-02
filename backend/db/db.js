@@ -316,6 +316,53 @@ db.exec(`
 `);
 
 db.exec(`
+  CREATE TABLE IF NOT EXISTS vision_media (
+    id TEXT PRIMARY KEY,
+    userId INTEGER NOT NULL,
+    personalityId INTEGER NOT NULL,
+    relativePath TEXT NOT NULL,
+    mimeType TEXT NOT NULL DEFAULT 'image/jpeg',
+    byteSize INTEGER NOT NULL,
+    sha256 TEXT NOT NULL,
+    createdAt TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    expiresAt TEXT,
+    FOREIGN KEY (userId) REFERENCES users(id) ON DELETE CASCADE,
+    FOREIGN KEY (personalityId) REFERENCES personalities(id) ON DELETE CASCADE
+  )
+`);
+
+db.exec(`
+  CREATE TABLE IF NOT EXISTS vision_observation_records (
+    id TEXT PRIMARY KEY,
+    userId INTEGER NOT NULL,
+    personalityId INTEGER NOT NULL,
+    mediaId TEXT,
+    sourceType TEXT NOT NULL DEFAULT 'vision',
+    tier TEXT NOT NULL DEFAULT 'working',
+    changeType TEXT NOT NULL DEFAULT 'new',
+    sceneSummary TEXT NOT NULL,
+    recordJson TEXT NOT NULL,
+    relevanceScore REAL NOT NULL DEFAULT 0.0,
+    relevanceReason TEXT,
+    createdAt TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    expiresAt TEXT,
+    FOREIGN KEY (userId) REFERENCES users(id) ON DELETE CASCADE,
+    FOREIGN KEY (personalityId) REFERENCES personalities(id) ON DELETE CASCADE,
+    FOREIGN KEY (mediaId) REFERENCES vision_media(id) ON DELETE SET NULL
+  )
+`);
+
+db.exec(`
+  CREATE INDEX IF NOT EXISTS idx_vision_media_owner
+  ON vision_media (userId, personalityId, createdAt DESC)
+`);
+
+db.exec(`
+  CREATE INDEX IF NOT EXISTS idx_vision_observation_records_owner
+  ON vision_observation_records (userId, personalityId, createdAt DESC)
+`);
+
+db.exec(`
   CREATE TABLE IF NOT EXISTS visual_identity_samples (
     id INTEGER PRIMARY KEY,
     userId INTEGER NOT NULL,

@@ -25,6 +25,7 @@ vi.mock("../services/llmService.js", () => ({
 
 const {
   draftVisualObservation,
+  draftStructuredVisionObservation,
   draftAutomaticVisualEvent,
   captureAutomaticVisualEvent,
   retrieveVisualObservations,
@@ -34,6 +35,56 @@ const {
 );
 
 describe("visualMemoryService", () => {
+  it("drafts and validates the structured vision perception record", async () => {
+    const observation = {
+      observationId: null,
+      timestamp: null,
+      mediaId: null,
+      sourceType: "vision",
+      sceneSummary: "A mug sits beside a keyboard.",
+      entities: [{
+        entityId: "ent_1",
+        type: "object",
+        label: "mug",
+        attributes: [{
+          key: "color",
+          value: "blue",
+          status: "inferred",
+          confidence: 0.72,
+        }],
+        confidence: 0.91,
+        trackId: null,
+      }],
+      actions: [],
+      states: [],
+      relations: [],
+      changeType: "new",
+      relevance: {
+        score: 0,
+        reason: null,
+        matchedOpenLoops: [],
+        matchedMemoryIds: [],
+      },
+      links: [],
+      embedding: null,
+      provenance: { model: "vision-service-v0", generatedAt: null },
+      metadata: {},
+    };
+    const generate = vi.fn().mockResolvedValue({
+      reply: JSON.stringify(observation),
+      model: "vision-model",
+    });
+
+    await expect(draftStructuredVisionObservation("data:image/jpeg;base64,AAAA", {
+      currentTopics: "desk",
+      openLoopHints: "new mug",
+      generate,
+    })).resolves.toMatchObject({
+      sourceModel: "vision-model",
+      observation,
+    });
+  });
+
   it("drafts from one validated image using the selected model without fallback", async () => {
     const generate = vi.fn().mockResolvedValue({
       reply: "  A blue mug sits beside the keyboard.\n ",

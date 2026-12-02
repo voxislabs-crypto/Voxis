@@ -18,11 +18,22 @@ import {
 import {
   captureAutomaticVisualEvent,
   draftVisualObservation,
+  draftStructuredVisionObservation,
 } from "../services/visualMemoryService.js";
 import {
   deleteSelfReferenceImage,
   saveSelfReferenceImage,
 } from "../services/visualIdentityStore.js";
+import {
+  createVisionMedia,
+  createVisionObservationRecord,
+  getVisionMedia,
+  deleteVisionMediaRecord,
+} from "../models/visionObservationModel.js";
+import {
+  deleteVisionMedia,
+  saveVisionMedia,
+} from "../services/visionMediaStore.js";
 
 const MAX_OBSERVATION_CHARS = 500;
 
@@ -68,6 +79,92 @@ export async function draftVisualObservationHandler(req, res) {
     return res.json(draft);
   } catch (error) {
     return sendError(res, error, "The selected model could not draft a visual observation.");
+  }
+}
+
+export async function storeVisionMediaHandler(req, res) {
+  try {
+    const body = requestBody(req.body);
+    const owned = getOwnedPersona(req, res, body.personalityId);
+    if (!owned) return;
+    const stored = await saveVisionMedia(body.frame);
+    try {
+      const media = createVisionMedia({
+        userId: owned.actor.localUserId,
+        personalityId: owned.personality.id,
+        ...stored,
+      });
+      return res.status(201).json({ media });
+    } catch (error) {
+      await deleteVisionMedia(stored.relativePath);
+      throw error;
+    }
+  } catch (error) {
+    return sendError(res, error, "The vision media could not be stored.");
+  }
+}
+
+export async function persistVisionObservationHandler(req, res) {
+  try {
+    const body = requestBody(req.body);
+    const owned = getOwnedPersona(req, res, body.personalityId);
+    if (!owned) return;
+    if (!body.observation || typeof body.observation !== "object" || Array.isArray(body.observation)) {
+      res.status(400).json({ error: "A valid structured observation is required." });
+      return;
+    }
+    const mediaId = typeof body.mediaId === "string" ? body.mediaId : null;
+    if (mediaId && !getVisionMedia(mediaId, owned.actor.localUserId, owned.personality.id)) {
+      res.status(404).json({ error: "The referenced vision media was not found." });
+      return;
+    }
+    const observation = createVisionObservationRecord({
+      userId: owned.actor.localUserId,
+      personalityId: owned.personality.id,
+      mediaId,
+      observation: body.observation,
+    });
+    return res.status(201).json({ observation });
+  } catch (error) {
+    return sendError(res, error, "The vision observation could not be persisted.");
+  }
+}
+
+export async function captureVisionObservationHandler(req, res) {
+  try {
+    const body = requestBody(req.body);
+    const owned = getOwnedPersona(req, res, body.personalityId);
+    if (!owned) return;
+    const stored = await saveVisionMedia(body.frame);
+    let media = null;
+    try {
+      media = createVisionMedia({
+        userId: owned.actor.localUserId,
+        personalityId: owned.personality.id,
+        ...stored,
+      });
+      const drafted = await draftStructuredVisionObservation(body.frame, {
+        currentTopics: body.currentTopics,
+        openLoopHints: body.openLoopHints,
+      });
+      const observation = createVisionObservationRecord({
+        userId: owned.actor.localUserId,
+        personalityId: owned.personality.id,
+        mediaId: media.id,
+        observation: drafted.observation,
+      });
+      return res.status(201).json({ media, observation, sourceModel: drafted.sourceModel });
+    } catch (error) {
+      if (media) {
+        const removed = deleteVisionMediaRecord(media.id, owned.actor.localUserId, owned.personality.id);
+        if (removed) await deleteVisionMedia(removed.relativePath);
+      } else {
+        await deleteVisionMedia(stored.relativePath);
+      }
+      throw error;
+    }
+  } catch (error) {
+    return sendError(res, error, "The vision observation could not be captured.");
   }
 }
 

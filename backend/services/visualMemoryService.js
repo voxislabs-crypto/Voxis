@@ -10,7 +10,12 @@ import {
   getEmbeddingModelName,
   isEmbeddingConfigured,
 } from "./llmService.js";
-import { buildVisionUserContent, validateVisionFrames } from "./visionInputService.js";
+import {
+  buildVisionPerceptionUserPrompt,
+  buildVisionUserContent,
+  validateVisionFrames,
+  VISION_PERCEPTION_SYSTEM_PROMPT,
+} from "./visionInputService.js";
 import { hasPotentialPii } from "./memoryPrivacy.js";
 
 const MAX_DRAFT_CHARS = 500;
@@ -66,6 +71,90 @@ export async function draftVisualObservation(frame, {
 
   return {
     draft,
+    sourceModel: String(result?.model || "").trim().slice(0, 120),
+  };
+}
+
+function validateStructuredObservation(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const requiredKeys = [
+    "observationId", "timestamp", "mediaId", "sourceType", "sceneSummary",
+    "entities", "actions", "states", "relations", "changeType", "relevance",
+    "links", "embedding", "provenance", "metadata",
+  ];
+  if (!requiredKeys.every((key) => Object.hasOwn(value, key))) return null;
+  if (Object.keys(value).some((key) => !requiredKeys.includes(key))) return null;
+  if (typeof value.sceneSummary !== "string" || !value.sceneSummary.trim()) return null;
+  if (!["entities", "actions", "states", "relations", "links"].every((key) => Array.isArray(value[key]))) {
+    return null;
+  }
+  if (value.sourceType !== "vision" || value.changeType !== "new") return null;
+  if (!value.relevance || typeof value.relevance !== "object") return null;
+
+  const statuses = new Set(["observed", "inferred", "unknown"]);
+  for (const entity of value.entities) {
+    if (!entity || typeof entity !== "object") return null;
+    if (!["person", "object", "animal", "other"].includes(entity.type)) return null;
+    if (!Array.isArray(entity.attributes)) return null;
+    if (!Number.isFinite(Number(entity.confidence))) return null;
+    for (const attribute of entity.attributes) {
+      if (!attribute || !statuses.has(attribute.status)) return null;
+      if (!Number.isFinite(Number(attribute.confidence))) return null;
+    }
+  }
+  for (const action of value.actions) {
+    if (!action || !statuses.has(action.status)) return null;
+    if (!Number.isFinite(Number(action.confidence))) return null;
+  }
+  for (const state of value.states) {
+    if (!state || !statuses.has(state.status)) return null;
+    if (!Number.isFinite(Number(state.confidence))) return null;
+  }
+  return value;
+}
+
+export async function draftStructuredVisionObservation(frame, {
+  currentTopics = "",
+  openLoopHints = "",
+  generate = generateChatCompletionWithMeta,
+} = {}) {
+  const validation = validateVisionFrames([frame]);
+  if (validation.error) fail(validation.error);
+
+  const result = await generate([
+    { role: "system", content: VISION_PERCEPTION_SYSTEM_PROMPT },
+    {
+      role: "user",
+      content: buildVisionUserContent(
+        buildVisionPerceptionUserPrompt({ currentTopics, openLoopHints }),
+        validation.frames,
+      ),
+    },
+  ], {
+    temperature: 0.1,
+    maxTokens: 1200,
+    allowModelFallback: false,
+  });
+
+  const reply = String(result?.reply || "").trim();
+  const firstBrace = reply.indexOf("{");
+  const lastBrace = reply.lastIndexOf("}");
+  if (firstBrace < 0 || lastBrace <= firstBrace) {
+    fail("The selected model did not return a structured vision observation.", 502);
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(reply.slice(firstBrace, lastBrace + 1));
+  } catch (error) {
+    fail(`The selected model returned invalid vision observation JSON: ${String(error?.message || error)}`, 502);
+  }
+  const observation = validateStructuredObservation(parsed);
+  if (!observation) {
+    fail("The selected model returned an observation outside the required schema.", 502);
+  }
+
+  return {
+    observation,
     sourceModel: String(result?.model || "").trim().slice(0, 120),
   };
 }

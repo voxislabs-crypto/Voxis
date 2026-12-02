@@ -1,11 +1,29 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  buildVisionPerceptionUserPrompt,
   buildVisionUserContent,
+  VISION_PERCEPTION_SYSTEM_PROMPT,
   validateVisionFrames,
 } from "../services/visionInputService.js";
 
 describe("visionInputService", () => {
+  it("builds the perception-only system and user payload contract", () => {
+    expect(VISION_PERCEPTION_SYSTEM_PROMPT).toContain("Your only job is to observe");
+    expect(VISION_PERCEPTION_SYSTEM_PROMPT).toContain("Never use \"user_confirmed\"");
+    expect(VISION_PERCEPTION_SYSTEM_PROMPT).toContain("Output only valid JSON");
+
+    const prompt = buildVisionPerceptionUserPrompt({
+      currentTopics: "desk setup",
+      openLoopHints: "replacement mouse",
+    });
+    expect(prompt).toContain("- currentTopics: desk setup");
+    expect(prompt).toContain("- openLoopHints: replacement mouse");
+    expect(prompt).toContain('"sourceType": "vision"');
+    expect(prompt).toContain('"changeType": "new"');
+    expect(prompt).toContain('"embedding": null');
+  });
+
   it("accepts a bounded JPEG data URL and builds multimodal chat content", () => {
     const frame = "data:image/jpeg;base64,AAAA";
 
