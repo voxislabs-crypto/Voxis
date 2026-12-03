@@ -19,6 +19,7 @@ import {
   splitFishSpeech,
 } from "../services/fishAudioAdapter.js";
 import { buildGuideSpeechRequest } from "../services/guideVoice.js";
+import { isFishTtsBatchEnabled } from "../services/voiceTurnStream.js";
 
 function setEncodedHeader(res, name, value, { maxBytes = 1800 } = {}) {
   const normalized = String(value || "");
@@ -422,6 +423,7 @@ export async function generateSpeechHandler(req, res, next) {
     if (
       chatReply
       && inferRequestedEngine(voiceProfile) === "fish"
+      && !isFishTtsBatchEnabled()
       && splitFishSpeech(text).length > 1
     ) {
       await writeFishParagraphStream(req, res, {

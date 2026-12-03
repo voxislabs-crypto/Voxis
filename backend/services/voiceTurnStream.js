@@ -25,8 +25,8 @@ export function isVoiceTurnStreamRequested(body) {
 //
 // When the active TTS provider for this turn is the Gateway Fish path
 // (voiceTurnController -> `batchSpeech` = isFishTtsBatchEnabled() &&
-// isGatewayFishTts(voiceProfile, personality)), we concatenate the full reply
-// (all speech-safe sentence packets) into ONE TTS request instead of one per
+// isGatewayFishTts(voiceProfile, personality)), we wait for the full reply
+// and send it in ONE TTS request instead of one per
 // sentence. Only the TTS request count changes: text_segment/audio_segment
 // still fire, delivery acknowledgements (/voice-turn/delivery, one ack for the
 // single segment index 0), interrupt reconciliation, cancellation, and
@@ -172,10 +172,6 @@ export async function runProgressiveSpeechTurn({
   const slotWaiters = [];
   const idleWaiters = [];
   const segmenter = createSpeechSegmenter();
-  // TEMPORARY Gateway Fish batching (`batchSpeech`): accumulate speech-safe
-  // packets here instead of queueing one TTS call per sentence; one combined
-  // packet is queued after generation finishes. Non-batch mode is unchanged.
-  const batchedPieces = [];
   let pumpTask = null;
 
   function stage(name, extra = {}) {
@@ -449,13 +445,10 @@ export async function runProgressiveSpeechTurn({
           firstTokenAt = offset();
           stage("llm.first_token");
         }
-        const pieces = segmenter.push(delta);
         if (batchSpeech) {
-          for (const text of pieces) {
-            batchedPieces.push(text);
-          }
           return;
         }
+        const pieces = segmenter.push(delta);
         for (const text of pieces) {
           await queueText(text);
           if (stopReason || failure) {
@@ -470,18 +463,13 @@ export async function runProgressiveSpeechTurn({
     );
 
     if (!stopReason && !failure) {
-      const flushed = segmenter.flush();
       if (batchSpeech) {
-        for (const text of flushed) {
-          batchedPieces.push(text);
-        }
-        // One combined speech-safe packet => one TTS request for the whole reply.
-        const combined = batchedPieces.join(" ").replace(/\s+/g, " ").trim();
-        batchedPieces.length = 0;
+        const combined = String(generation?.reply || "").trim();
         if (combined) {
           await queueText(combined);
         }
       } else {
+        const flushed = segmenter.flush();
         for (const text of flushed) {
           await queueText(text);
           if (stopReason || failure) {

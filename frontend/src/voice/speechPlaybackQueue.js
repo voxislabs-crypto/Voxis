@@ -401,6 +401,13 @@ export function speechTurnDecision(input) {
     input.streamUsed
     && (activeSessionKey === sessionKey || activeSessionKey === previousMessageKey)
   ) {
+    if (input.batchSpeech) {
+      if (!input.hasLatestAssistantMessage || input.latestIsLive
+          || Number(input.assistantMessageCount) <= Number(input.batchBaselineCount)) {
+        return { action: "wait-for-full-text" };
+      }
+      return { action: "speak-full-text" };
+    }
     return { action: "reconcile" };
   }
   if (input.streamUsed) return { action: "ignore-unrelated" };

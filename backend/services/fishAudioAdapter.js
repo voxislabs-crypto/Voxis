@@ -1,6 +1,5 @@
-// Fish Audio speech through Vercel AI Gateway. One prepared piece in, one WAV
-// buffer out. A long reply is split into paragraphs before this runs, so one
-// ramble does not have to finish inside a single request.
+// Fish Audio speech through Vercel AI Gateway. One prepared request in, one WAV
+// buffer out. Paragraph splitting is available for the legacy batching opt-out.
 //
 // fish-audio/s3-pro is free on the Gateway through 2026-12-31. After that date
 // the same id bills at normal Gateway rates. Set FISH_GATEWAY_MODEL to swap the

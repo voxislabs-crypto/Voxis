@@ -353,6 +353,24 @@ describe("Gateway Fish TTS packet batching", () => {
     expect(events.every((event, index) => event.sequence === index + 1)).toBe(true);
   });
 
+  it("keeps the complete generated text intact in one Fish request, including paragraphs", async () => {
+    const text = `${"Long sentence, ".repeat(50)}done.\n\nNext paragraph!`;
+    const synthesize = vi.fn(async () => ({ buffer: wavBuffer(), contentType: "audio/wav" }));
+    const { events, result } = await runTurn({
+      batchSpeech: true,
+      synthesize,
+      generate: async (_messages, onToken) => {
+        await onToken(text.slice(0, 350));
+        await onToken(text.slice(350));
+        return { reply: text, model: "test" };
+      },
+    });
+    expect(result.status).toBe("complete");
+    expect(synthesize).toHaveBeenCalledTimes(1);
+    expect(synthesize.mock.calls[0][0]).toBe(text);
+    expect(events.find((event) => event.event === "text_segment").payload.text).toBe(text);
+  });
+
   it("batched speech can still be interrupted before the single segment is delivered", async () => {
     const controller = new AbortController();
     const persisted = [];

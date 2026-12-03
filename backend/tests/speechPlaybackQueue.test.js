@@ -321,4 +321,29 @@ describe("speech turn decision", () => {
       previousMessageKey: "23:1",
     }).action).toBe("idle");
   });
+
+  it("waits for the saved Fish reply, plays it once, and honors stop", () => {
+    const fish = {
+      ...base,
+      batchSpeech: true,
+      batchBaselineCount: 2,
+      sessionKey: "23:2",
+      previousMessageKey: "23:1",
+      activeSessionKey: "23:2",
+      streamUsed: true,
+    };
+    expect(speechTurnDecision({ ...fish, isSending: true }).action).toBe("enqueue-new-sentences");
+    expect(speechTurnDecision({ ...fish, isSending: false }).action).toBe("wait-for-full-text");
+    const completed = {
+      ...fish,
+      isSending: false,
+      sessionKey: "23:3",
+      previousMessageKey: "23:2",
+      assistantMessageCount: 3,
+    };
+    expect(speechTurnDecision(completed).action).toBe("speak-full-text");
+    expect(speechTurnDecision({ ...completed, latestIsLive: true }).action).toBe("wait-for-full-text");
+    expect(speechTurnDecision({ ...completed, alreadyStamped: true }).action).toBe("speak-full-text");
+    expect(speechTurnDecision({ ...completed, stoppedSessionKey: "23:2" }).action).toBe("hold-stop");
+  });
 });

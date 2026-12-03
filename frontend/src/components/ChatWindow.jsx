@@ -2486,6 +2486,7 @@ export default function ChatWindow({
   const zoneShiftTimerRef = useRef(null);
   const personalityEventsTimerRef = useRef(null);
   const streamAutoplaySessionRef = useRef(null);
+  const streamBatchBaselineRef = useRef(null);
   const streamStoppedSessionRef = useRef(null);
   const streamEngineOverrideRef = useRef(null);
   const pendingClipPlayRef = useRef(null);
@@ -3417,6 +3418,8 @@ export default function ChatWindow({
       activeSessionKey: streamAutoplaySessionRef.current,
       stoppedSessionKey: streamStoppedSessionRef.current,
       streamUsed: streamAutoplayUsedRef.current,
+      batchSpeech: streamBatchBaselineRef.current !== null,
+      batchBaselineCount: streamBatchBaselineRef.current,
       hasLatestAssistantMessage: Boolean(latestAssistantMessage),
       assistantMessageCount,
       baselineCount: autoplayAssistantBaselineRef.current,
@@ -3428,6 +3431,7 @@ export default function ChatWindow({
       decision.action === "idle"
       || decision.action === "hold-stop"
       || decision.action === "ignore-unrelated"
+      || decision.action === "wait-for-full-text"
     ) {
       return;
     }
@@ -3440,9 +3444,14 @@ export default function ChatWindow({
       streamStoppedSessionRef.current = null;
       streamAutoplaySessionRef.current = sessionKey;
       clearStreamingAutoplayQueues({ revokeQueuedAudio: true });
+      if (String(voiceProfile.engine || "").toLowerCase() === "fish") {
+        streamBatchBaselineRef.current = assistantMessageCount;
+        streamAutoplayUsedRef.current = true;
+      }
     }
 
     if (decision.action === "replace-turn" || decision.action === "enqueue-new-sentences") {
+      if (streamBatchBaselineRef.current !== null) return;
       const { sentences } = splitCompleteSentences(liveReply || "");
       if (sentences.length < streamSentenceCursorRef.current) {
         const audioElement = audioRef.current;
@@ -3520,6 +3529,7 @@ export default function ChatWindow({
     personality?.id,
     voiceProfile.autoplay,
     voiceProfile.enabled,
+    voiceProfile.engine,
   ]);
 
   useEffect(() => {
@@ -3663,6 +3673,7 @@ export default function ChatWindow({
     clearSentencePlaylist();
     streamSentenceCursorRef.current = 0;
     streamAutoplayUsedRef.current = false;
+    streamBatchBaselineRef.current = null;
     streamPlaybackActiveRef.current = false;
     streamEngineOverrideRef.current = null;
 
