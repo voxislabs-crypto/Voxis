@@ -221,6 +221,24 @@ describe("progressive speech turn", () => {
     expect(events.at(-1).payload.deliveredSegments).toBe(1);
   });
 
+  it("never queues fallback text after a provider fails following partial generation", async () => {
+    const persisted = vi.fn();
+    const { events, result } = await runTurn({
+      persist: persisted,
+      generate: async (_messages, onToken) => {
+        await onToken("First provider sentence. ");
+        throw new Error("primary provider disconnected");
+      },
+    });
+
+    expect(result.status).toBe("error");
+    expect(events.filter((event) => event.event === "text_segment").map((event) => event.payload.text))
+      .toEqual(["First provider sentence."]);
+    expect(events.some((event) => event.payload?.text?.includes("fallback"))).toBe(false);
+    expect(events.at(-1).event).toBe("error");
+    expect(persisted).not.toHaveBeenCalled();
+  });
+
   it("drops a late synthesis result after cancellation and does not persist", async () => {
     const controller = new AbortController();
     let releaseSynth;
@@ -247,6 +265,7 @@ describe("progressive speech turn", () => {
       }),
     });
     expect(result.status).toBe("cancelled");
+    expect(result.generatedText).toBe("Hello there.");
     expect(persisted).toEqual([]);
     expect(events.some((event) => event.event === "audio_segment")).toBe(false);
     expect(events.filter((event) => event.event === "cancelled")).toHaveLength(1);

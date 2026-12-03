@@ -1028,6 +1028,7 @@ async function requestChatCompletionStream({ messages, temperature = 0.85, maxTo
   let lastError = null;
   let refreshedDynamicFallbacks = false;
   let activeModels = config.models;
+  let emittedContent = false;
 
   while (candidateModels.length) {
     const model = candidateModels.shift();
@@ -1048,7 +1049,10 @@ async function requestChatCompletionStream({ messages, temperature = 0.85, maxTo
         messages,
         temperature,
         maxTokens,
-        onToken,
+        onToken: async (...args) => {
+          if (String(args[0] || "")) emittedContent = true;
+          await onToken?.(...args);
+        },
         config: attemptConfig,
         signal,
       });
@@ -1069,6 +1073,9 @@ async function requestChatCompletionStream({ messages, temperature = 0.85, maxTo
       }
       lastError = error;
       if (visionInput) {
+        throw error;
+      }
+      if (emittedContent) {
         throw error;
       }
       if (error?.isBillingBlocked) {

@@ -301,9 +301,9 @@ export function createPhoneBrainAdapter({
     }
   }
 
-  executeVoiceTurn.abort = () => {
+  executeVoiceTurn.abort = (reason = "aborted") => {
     requestToken += 1;
-    activeController?.abort();
+    activeController?.abort(reason);
   };
   executeVoiceTurn.acknowledgeSegment = (segment) => {
     const { turnId, index } = segment;

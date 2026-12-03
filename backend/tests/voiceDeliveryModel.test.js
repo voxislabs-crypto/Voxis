@@ -11,7 +11,8 @@ vi.mock("../db/db.js", async () => {
       turnId TEXT PRIMARY KEY, ownerId INTEGER, personalityId INTEGER, userMessageId INTEGER,
       assistantMessageId INTEGER, segments TEXT NOT NULL DEFAULT '[]',
       acknowledged INTEGER NOT NULL DEFAULT 0, generationFinished INTEGER NOT NULL DEFAULT 0,
-      prepared TEXT NOT NULL, createdAt TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+      prepared TEXT NOT NULL, turnStatus TEXT NOT NULL DEFAULT 'accepted', generatedText TEXT NOT NULL DEFAULT '',
+      createdAt TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
     );
   `);
   return { default: db };
@@ -26,6 +27,7 @@ const prepared = {
   memoryFacts: [], moodUserId: 7, advanceMood: true,
 };
 const messages = () => db.prepare("SELECT role, content, deliveryStatus FROM chat_messages ORDER BY id").all();
+const turnStatus = () => db.prepare("SELECT turnStatus, prepared, generatedText FROM voice_delivery_turns WHERE turnId = 'turn-1'").get();
 
 beforeEach(() => {
   db.exec("DELETE FROM voice_delivery_turns; DELETE FROM chat_messages;");
@@ -37,16 +39,20 @@ describe("voice delivery history", () => {
     store.addSegment({ ...delivery, index: 0, text: "First sentence." });
     store.addSegment({ ...delivery, index: 1, text: "Second sentence." });
     expect(store.generationComplete({ ...delivery, text: "First sentence. Second sentence." })).toBeNull();
-    expect(messages()).toEqual([]);
+    expect(turnStatus().generatedText).toBe("First sentence. Second sentence.");
+    expect(messages()).toEqual([{ role: "user", content: "Hello", deliveryStatus: "accepted" }]);
+    expect(turnStatus().turnStatus).toBe("generated");
     expect(store.acknowledge({ ...delivery, index: 0 }).completed).toBeNull();
     expect(messages()[1]).toEqual({
       role: "assistant", content: "[Partial] First sentence.", deliveryStatus: "partial",
     });
+    expect(turnStatus().turnStatus).toBe("partially_delivered");
     const result = store.acknowledge({ ...delivery, index: 1 });
     expect(result.completed.text).toBe("First sentence. Second sentence.");
     expect(messages()[1]).toEqual({
       role: "assistant", content: "First sentence. Second sentence.", deliveryStatus: "complete",
     });
+    expect(turnStatus().turnStatus).toBe("completed");
     expect(store.acknowledge({ ...delivery, index: 1 }).completed).toBeNull();
   });
 
@@ -63,7 +69,7 @@ describe("voice delivery history", () => {
   it("does not write an assistant reply when nothing was acknowledged", () => {
     store.addSegment({ ...delivery, index: 0, text: "Not heard." });
     store.generationComplete({ ...delivery, text: "Not heard." });
-    expect(messages()).toHaveLength(0);
+    expect(messages()).toEqual([{ role: "user", content: "Hello", deliveryStatus: "accepted" }]);
     expect(store.acknowledge({ ...delivery, ownerId: 8, index: 0 }).status).toBe(404);
     expect(store.acknowledge({ ...delivery, index: 1 }).status).toBe(400);
   });
@@ -73,5 +79,31 @@ describe("voice delivery history", () => {
     store.acknowledge({ ...delivery, index: 0 });
     expect(store.generationComplete({ ...delivery, text: "Done." }).text).toBe("Done.");
     expect(messages()[1].deliveryStatus).toBe("complete");
+  });
+
+  it("keeps accepted input when generation is cancelled before any audio is acknowledged", () => {
+    store.addSegment({ ...delivery, index: 0, text: "Not heard." });
+    expect(messages()).toEqual([{ role: "user", content: "Hello", deliveryStatus: "accepted" }]);
+    expect(store.setStatus({ ...delivery, status: "interrupted" })).toBe(true);
+    expect(turnStatus().turnStatus).toBe("interrupted");
+    expect(JSON.parse(turnStatus().prepared).transcriptStatus).toBe("final");
+  });
+
+  it("keeps generated assistant output separate from acknowledged conversation history", () => {
+    store.recordGeneratedText({ ...delivery, text: "Generated but not played." });
+    expect(turnStatus().generatedText).toBe("Generated but not played.");
+    expect(messages()).toEqual([{ role: "user", content: "Hello", deliveryStatus: "accepted" }]);
+  });
+
+  it("treats a repeated turn id as an idempotent duplicate", () => {
+    expect(store.start({ ...delivery, prepared })).toBe(false);
+    expect(messages()).toHaveLength(1);
+    expect(store.hasTurn(delivery.turnId, delivery.ownerId)).toBe(true);
+  });
+
+  it("rejects a turn id already owned by another user", () => {
+    expect(() => store.start({ ...delivery, ownerId: 8, prepared }))
+      .toThrow(expect.objectContaining({ statusCode: 409 }));
+    expect(messages()).toHaveLength(1);
   });
 });

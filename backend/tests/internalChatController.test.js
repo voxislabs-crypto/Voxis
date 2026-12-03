@@ -15,6 +15,7 @@ const mockRunUserContextTurn = vi.fn();
 const mockCreateChatMessage = vi.fn();
 const mockEmbedChatMessageAsync = vi.fn();
 const mockGetRecentChatMessagesForUser = vi.fn();
+const mockGetLatestModeForUserPersonality = vi.fn(() => null);
 const mockRetrieveVisualObservations = vi.fn();
 const mockCaptureStructuredVisionObservations = vi.fn();
 const mockBuildVisualMemoryPromptSection = vi.fn();
@@ -30,6 +31,7 @@ vi.mock("../models/chatModel.js", () => ({
   createChatMessage: (...args) => mockCreateChatMessage(...args),
   embedChatMessageAsync: (...args) => mockEmbedChatMessageAsync(...args),
   getRecentChatMessagesForUser: (...args) => mockGetRecentChatMessagesForUser(...args),
+  getLatestModeForUserPersonality: (...args) => mockGetLatestModeForUserPersonality(...args),
 }));
 
 vi.mock("../models/memoryModel.js", () => ({

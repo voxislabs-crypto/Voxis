@@ -10,6 +10,9 @@ import {
   createChatMessage,
   getChatMessages,
   getRecentChatMessages,
+  getRecentChatMessagesForUser,
+  getCanonicalChatHistory,
+  getCanonicalChatHistoryCount,
   getChatMessageCount,
   getLatestModeForUserPersonality,
   embedChatMessageAsync,
@@ -343,7 +346,7 @@ export async function personaOpenerHandler(req, res, next) {
     const personality = resolveOwnedPersona(req, res, personalityId);
     if (!personality) return;
 
-    const recentMessages = getRecentChatMessages(personalityId, 1);
+    const recentMessages = getRecentChatMessagesForUser(personalityId, userScopedId, 1);
     const alreadyHasAssistantMessage = recentMessages.some((item) => item.role === "assistant");
     if (alreadyHasAssistantMessage) {
       return res.status(409).json({ error: "Opener already exists for this conversation." });
@@ -365,7 +368,7 @@ export async function personaOpenerHandler(req, res, next) {
       req.body?.personalityId === "voxis-guide"
     );
     const userScopedId = Number.isInteger(Number(policy.userId)) ? Number(policy.userId) : null;
-    const history = getRecentChatMessages(personalityId, 10).map((item) => ({
+    const history = getRecentChatMessagesForUser(personalityId, userScopedId, 10).map((item) => ({
       role: item.role,
       content: item.content,
     }));
@@ -1007,7 +1010,7 @@ export async function chatHandler(req, res, next) {
     const sessionId = generateSessionId();
     if (personality) observePersonalityLoad(sessionId, personality);
 
-    const totalMessages = getChatMessageCount(recordPersonalityId);
+    const totalMessages = getCanonicalChatHistoryCount(recordPersonalityId, policy.userId);
 
     const stateFlawRuntime = getStateRuntimeConfig();
     const stateFlawStep = stepStateFlaws({
@@ -1088,7 +1091,7 @@ export async function chatHandler(req, res, next) {
         let safetyMoodState = currentMood;
         let safetyMoodLabel = moodToLabel(currentMood);
         try {
-          const safetyHistory = getRecentChatMessages(moodPersonalityId, 10).map((item) => ({
+          const safetyHistory = getRecentChatMessagesForUser(moodPersonalityId, userScopedId, 10).map((item) => ({
             role: item.role,
             content: item.content,
           }));
@@ -1157,7 +1160,7 @@ export async function chatHandler(req, res, next) {
     // ---------------------------------------------------------------------------
     // Fetch recent conversation history before mood stepping so the hybrid
     // adjudicator can use local context on ambiguous or manipulative turns.
-    const history = getRecentChatMessages(recordPersonalityId, 10).map((m) => ({
+    const history = getRecentChatMessagesForUser(recordPersonalityId, userScopedId, 10).map((m) => ({
       role: m.role,
       content: m.content,
     }));
@@ -1338,7 +1341,7 @@ export async function chatHandler(req, res, next) {
 
     // Layer 2: raw conversation history retrieval — only for recall/personal queries.
     const rawHistoryTurns = isPersonalQuery(message)
-      ? await searchRawChatHistory(personalityId, message, 3).catch(() => [])
+      ? await searchRawChatHistory(personalityId, policy.userId, message, 3).catch(() => [])
       : [];
     let userContext = null;
     try {
@@ -2370,7 +2373,9 @@ export function chatHistoryHandler(req, res, next) {
     const personality = resolveOwnedPersona(req, res, personalityId);
     if (!personality) return;
 
-    const messages = getChatMessages(personalityId, 50).map((message) => {
+    const actor = getAuthenticatedActor(req);
+    const userId = actor?.localUserId ?? null;
+    const messages = getCanonicalChatHistory(personalityId, userId, 50).map((message) => {
       if (message.role !== "assistant") {
         return {
           ...message,

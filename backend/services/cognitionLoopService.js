@@ -1,4 +1,7 @@
-import { getRecentChatMessages } from "../models/chatModel.js";
+import {
+  getChatHistoryScopes,
+  getRecentChatMessagesForUser,
+} from "../models/chatModel.js";
 import {
   getPersonalityMemoryByType,
   getRelevantPersonalityMemory,
@@ -752,8 +755,8 @@ async function persistReflection({ personality, reflection, config, inactivityHo
   return { memoryWrites, goalsAdded, stagedReachOut };
 }
 
-async function runForPersonality(personality, config) {
-  const messages = getRecentChatMessages(personality.id, config.recentMessagesWindow);
+async function runForPersonalityScope(personality, userId, config) {
+  const messages = getRecentChatMessagesForUser(personality.id, userId, config.recentMessagesWindow);
   if (messages.length < 2) {
     return {
       personalityId: personality.id,
@@ -830,7 +833,7 @@ async function runForPersonality(personality, config) {
   const heldGrudges = settleIdleGrudges(
     personality,
     reflection.privateThoughts,
-    resolveIdleMoodUserId(personality, messages),
+    positiveId(userId) || positiveId(personality?.ownerId),
   );
 
   const delivery = await evaluateDeliveryPolicy({
@@ -856,6 +859,39 @@ async function runForPersonality(personality, config) {
     memoryWrites: persist.memoryWrites,
     goalsAdded: persist.goalsAdded,
     heldGrudges,
+  };
+}
+
+async function runForPersonality(personality, config) {
+  const scopes = getChatHistoryScopes(personality.id);
+  if (scopes.length === 0) {
+    return {
+      personalityId: personality.id,
+      personalityName: personality.name,
+      skipped: true,
+      reason: "insufficient_history",
+    };
+  }
+
+  const results = [];
+  for (const userId of scopes) {
+    results.push(await runForPersonalityScope(personality, userId, config));
+  }
+  const processed = results.filter((result) => !result.skipped);
+  if (processed.length === 0) {
+    const first = results[0];
+    return first || {
+      personalityId: personality.id,
+      personalityName: personality.name,
+      skipped: true,
+      reason: "insufficient_history",
+    };
+  }
+  return {
+    ...processed[0],
+    personalityId: personality.id,
+    personalityName: personality.name,
+    scopeCount: scopes.length,
   };
 }
 

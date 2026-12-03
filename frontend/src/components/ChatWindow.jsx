@@ -5189,7 +5189,7 @@ export default function ChatWindow({
 
   function stopPhoneSession() {
     phoneActiveRef.current = false;
-    phoneBrainRef.current?.abort?.();
+    phoneBrainRef.current?.abort?.("cancelled");
     phoneBrainRef.current = null;
     const phonePlayback = phonePlaybackAdapterRef.current;
     phonePlaybackAdapterRef.current = null;
@@ -5317,7 +5317,7 @@ export default function ChatWindow({
         setIsAudioPlaying(false);
         // A failed second sentence used to leave the phase on speaking, so
         // the next thing the caller said was swallowed and the call hung.
-        phoneBrainRef.current?.abort?.();
+        phoneBrainRef.current?.abort?.("cancelled");
         phoneSessionRef.current?.notifyPlaybackFailed();
         phoneSessionRef.current?.releaseInput();
         releasePhoneMic();
@@ -5412,7 +5412,7 @@ export default function ChatWindow({
         }
       },
       onInterrupt: () => {
-        phoneBrainRef.current?.abort?.();
+        phoneBrainRef.current?.abort?.("interrupted");
         phonePlaybackAdapterRef.current?.interrupt();
         phoneReplyTextRef.current = "";
         setIsAudioPlaying(false);

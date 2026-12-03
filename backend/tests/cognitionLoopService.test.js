@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const mockGetRecentChatMessages = vi.fn();
+const mockGetRecentChatMessagesForUser = vi.fn();
+const mockGetChatHistoryScopes = vi.fn();
 const mockGetRelevantPersonalityMemory = vi.fn();
 const mockUpsertMemoryFactWithEmbedding = vi.fn();
 const mockPruneMemory = vi.fn();
@@ -19,7 +20,8 @@ const mockGenerateChatCompletion = vi.fn();
 const mockIsLlmConfigured = vi.fn();
 
 vi.mock("../models/chatModel.js", () => ({
-  getRecentChatMessages: mockGetRecentChatMessages,
+  getChatHistoryScopes: (...args) => mockGetChatHistoryScopes(...args),
+  getRecentChatMessagesForUser: (...args) => mockGetRecentChatMessagesForUser(...args),
 }));
 
 vi.mock("../models/memoryModel.js", () => ({
@@ -94,7 +96,9 @@ describe("cognitionLoopService", () => {
     vi.resetModules();
     vi.useFakeTimers();
 
-    mockGetRecentChatMessages.mockReset();
+    mockGetRecentChatMessagesForUser.mockReset();
+    mockGetChatHistoryScopes.mockReset();
+    mockGetChatHistoryScopes.mockReturnValue([1]);
     mockGetRelevantPersonalityMemory.mockReset();
     mockUpsertMemoryFactWithEmbedding.mockReset();
     mockPruneMemory.mockReset();
@@ -116,7 +120,7 @@ describe("cognitionLoopService", () => {
     mockGetCognitionLoopConfig.mockReturnValue(buildConfig());
     mockIsLlmConfigured.mockReturnValue(true);
     mockGetAllPersonalities.mockReturnValue([buildPersonality()]);
-    mockGetRecentChatMessages.mockReturnValue([
+    mockGetRecentChatMessagesForUser.mockReturnValue([
       { role: "user", content: "I am stuck at work", createdAt: hoursAgo(30) },
       { role: "assistant", content: "Want to unpack it?", createdAt: hoursAgo(29.9) },
     ]);
@@ -509,7 +513,8 @@ describe("cognitionLoopService", () => {
         grudges: [{ id: "row", thought: "row grudge", charge: 0.5, presentation: "held", addressed: false }],
       },
     }]);
-    mockGetRecentChatMessages.mockReturnValue([
+    mockGetChatHistoryScopes.mockReturnValue([7]);
+    mockGetRecentChatMessagesForUser.mockReturnValue([
       { role: "user", content: "I am stuck at work", userId: 7, createdAt: hoursAgo(30) },
       { role: "assistant", content: "Want to unpack it?", userId: 7, createdAt: hoursAgo(29.9) },
     ]);
@@ -540,6 +545,11 @@ describe("cognitionLoopService", () => {
   });
 
   it("uses the persona owner when the latest message has no user id", async () => {
+    mockGetChatHistoryScopes.mockReturnValue([null]);
+    mockGetRecentChatMessagesForUser.mockReturnValue([
+      { role: "user", content: "Anonymous line", createdAt: hoursAgo(30) },
+      { role: "assistant", content: "Anonymous reply", createdAt: hoursAgo(29.9) },
+    ]);
     mockGetAllPersonalities.mockReturnValue([{
       ...buildPersonality(),
       ownerId: 9,
@@ -565,6 +575,11 @@ describe("cognitionLoopService", () => {
   });
 
   it("writes the personality row when no signed-in user is available", async () => {
+    mockGetChatHistoryScopes.mockReturnValue([null]);
+    mockGetRecentChatMessagesForUser.mockReturnValue([
+      { role: "user", content: "Anonymous line", createdAt: hoursAgo(30) },
+      { role: "assistant", content: "Anonymous reply", createdAt: hoursAgo(29.9) },
+    ]);
     mockGetAllPersonalities.mockReturnValue([{
       ...buildPersonality(),
       moodState: {

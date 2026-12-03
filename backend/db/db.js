@@ -157,6 +157,8 @@ db.exec(`
   )
 `);
 ensureColumn("voice_delivery_turns", "generationFinished", "INTEGER NOT NULL DEFAULT 0");
+ensureColumn("voice_delivery_turns", "turnStatus", "TEXT NOT NULL DEFAULT 'accepted'");
+ensureColumn("voice_delivery_turns", "generatedText", "TEXT NOT NULL DEFAULT ''");
 
 db.exec(`
   CREATE INDEX IF NOT EXISTS idx_chat_messages_personality_id

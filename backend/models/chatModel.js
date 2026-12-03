@@ -85,17 +85,17 @@ export async function embedChatMessageAsync(id, content) {
  * Only triggered for temporal / recall / personal queries (see isPersonalQuery
  * in chatController.js) — not on every turn.
  */
-export async function searchRawChatHistory(personalityId, query, limit = 3) {
+export async function searchRawChatHistory(personalityId, userId, query, limit = 3) {
   const rows = db
     .prepare(
       `SELECT id, content, createdAt, embedding
        FROM chat_messages
-       WHERE personalityId = ? AND role = 'user'
+       WHERE personalityId = ? AND userId IS ? AND role = 'user'
          AND embedding != '' AND embedding IS NOT NULL
        ORDER BY id DESC
        LIMIT 200`,
     )
-    .all(personalityId);
+    .all(personalityId, userId);
 
   if (rows.length === 0) return [];
 
@@ -116,10 +116,10 @@ export async function searchRawChatHistory(personalityId, query, limit = 3) {
     const assistantRow = db
       .prepare(
         `SELECT content FROM chat_messages
-         WHERE personalityId = ? AND role = 'assistant' AND id > ?
+         WHERE personalityId = ? AND userId IS ? AND role = 'assistant' AND id > ?
          ORDER BY id ASC LIMIT 1`,
       )
-      .get(personalityId, msg.id);
+      .get(personalityId, userId, msg.id);
 
     return {
       id: msg.id,
@@ -167,6 +167,27 @@ export function getRecentChatMessagesForUser(personalityId, userId, limit = 10) 
     ORDER BY id DESC
     LIMIT ?
   `).all(personalityId, userId, limit).reverse();
+}
+
+export function getCanonicalChatHistory(personalityId, userId, limit = 50) {
+  return getRecentChatMessagesForUser(personalityId, userId, limit);
+}
+
+export function getChatHistoryScopes(personalityId) {
+  return db.prepare(`
+    SELECT DISTINCT userId
+    FROM chat_messages
+    WHERE personalityId = ?
+    ORDER BY userId IS NULL, userId ASC
+  `).all(personalityId).map((row) => row.userId);
+}
+
+export function getCanonicalChatHistoryCount(personalityId, userId) {
+  return db.prepare(`
+    SELECT COUNT(*) AS count
+    FROM chat_messages
+    WHERE personalityId = ? AND userId IS ?
+  `).get(personalityId, userId).count;
 }
 
 export function getChatMessages(personalityId, limit = 50) {

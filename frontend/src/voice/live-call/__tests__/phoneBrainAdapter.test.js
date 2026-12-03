@@ -371,7 +371,7 @@ test("aborts an in-flight stream without returning a completed reply", async () 
   });
   const pending = adapter({ transcript: "Hi", turnId: "turn-stream" });
   await new Promise((resolve) => setTimeout(resolve, 10));
-  adapter.abort();
+  adapter.abort("interrupted");
   releaseRest();
   await assert.rejects(pending, /aborted/i);
 });

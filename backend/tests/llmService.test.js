@@ -55,6 +55,42 @@ describe("llmService model fallback", () => {
     delete process.env.LLM_LOCK_ENV;
   });
 
+  function configuredStreamModels() {
+    mockGetLlmRuntimeConfig.mockReturnValue({
+      provider: "openai",
+      baseUrl: "https://api.openai.com/v1",
+      apiKey: "sk-openai-test",
+      model: "model-primary",
+      models: [
+        { id: "model-primary", isFree: true },
+        { id: "model-fallback", isFree: true },
+      ],
+    });
+  }
+
+  function streamChunk(content) {
+    return new TextEncoder().encode(`data: ${JSON.stringify({
+      choices: [{ delta: { content } }],
+    })}\n\n`);
+  }
+
+  function streamResponse(reads) {
+    return {
+      ok: true,
+      body: {
+        getReader: () => ({
+          read: vi.fn(async () => {
+            if (!reads.length) return { value: new Uint8Array(), done: true };
+            const next = reads.shift();
+            if (next instanceof Error) throw next;
+            return { value: next, done: false };
+          }),
+          cancel: vi.fn(async () => {}),
+        }),
+      },
+    };
+  }
+
   it("prefers runtime config over env unless env locking is enabled", async () => {
     process.env.LLM_API_KEY = "sk-env";
     process.env.LLM_BASE_URL = "https://openrouter.ai/api/v1";
@@ -347,6 +383,76 @@ describe("llmService model fallback", () => {
 
     expect(global.fetch).toHaveBeenCalledTimes(1);
     expect(JSON.parse(global.fetch.mock.calls[0][1].body).model).toBe("openai/gpt-4o-mini");
+  });
+
+  it("falls back after a provider failure before the first streamed token", async () => {
+    configuredStreamModels();
+    global.fetch
+      .mockResolvedValueOnce({
+        ok: false,
+        status: 429,
+        text: vi.fn().mockResolvedValue(JSON.stringify({ error: { message: "Rate limited" } })),
+      })
+      .mockResolvedValueOnce(streamResponse([
+        streamChunk("Fallback reply."),
+        new TextEncoder().encode("data: [DONE]\n\n"),
+      ]));
+
+    const { generateChatCompletionStreamWithMeta } = await import("../services/llmService.js");
+    const tokens = [];
+    const result = await generateChatCompletionStreamWithMeta(
+      [{ role: "user", content: "hello" }],
+      (token) => tokens.push(token),
+    );
+
+    expect(result.reply).toBe("Fallback reply.");
+    expect(tokens).toEqual(["Fallback reply."]);
+    expect(global.fetch).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(global.fetch.mock.calls[1][1].body).model).toBe("model-fallback");
+  });
+
+  it("does not retry or mix providers after a streamed token has escaped", async () => {
+    configuredStreamModels();
+    global.fetch.mockResolvedValueOnce(streamResponse([
+      streamChunk("Partial primary output."),
+      new Error("connection dropped"),
+    ]));
+
+    const { generateChatCompletionStreamWithMeta } = await import("../services/llmService.js");
+    const tokens = [];
+    await expect(generateChatCompletionStreamWithMeta(
+      [{ role: "user", content: "hello" }],
+      (token) => tokens.push(token),
+    )).rejects.toThrow("connection dropped");
+
+    expect(tokens).toEqual(["Partial primary output."]);
+    expect(global.fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("aborts an in-progress fallback request without trying another provider", async () => {
+    configuredStreamModels();
+    const controller = new AbortController();
+    global.fetch
+      .mockResolvedValueOnce({
+        ok: false,
+        status: 429,
+        text: vi.fn().mockResolvedValue(JSON.stringify({ error: { message: "Rate limited" } })),
+      })
+      .mockImplementationOnce(async () => {
+        controller.abort("interrupted");
+        const error = new Error("request aborted");
+        error.name = "AbortError";
+        throw error;
+      });
+
+    const { generateChatCompletionStreamWithMeta } = await import("../services/llmService.js");
+    await expect(generateChatCompletionStreamWithMeta(
+      [{ role: "user", content: "hello" }],
+      vi.fn(),
+      { signal: controller.signal },
+    )).rejects.toMatchObject({ name: "AbortError" });
+
+    expect(global.fetch).toHaveBeenCalledTimes(2);
   });
 
   it("switches to the next saved provider when the active account is out of credits", async () => {

@@ -1,4 +1,9 @@
-import { createChatMessage, embedChatMessageAsync, getRecentChatMessagesForUser } from "../models/chatModel.js";
+import {
+  createChatMessage,
+  embedChatMessageAsync,
+  getLatestModeForUserPersonality,
+  getRecentChatMessagesForUser,
+} from "../models/chatModel.js";
 import { getPersonalityById } from "../models/personalityModel.js";
 import { getRelevantPersonalityMemory } from "../models/memoryModel.js";
 import { getRelevantUserMemory } from "../models/userMemoryModel.js";
@@ -16,6 +21,20 @@ import {
   selectTargetedVisionQuestion,
 } from "../services/visualMemoryService.js";
 import { buildInteractionCoreContext, buildInteractionCorePromptSection } from "../services/interactionCoreService.js";
+import {
+  buildKidsSafetyRedirect,
+  buildScientistRepairPrompt,
+  detectKidsUnsafeInput,
+  simplifyKidsReplyByAge,
+  shouldEnforceScientistStructure,
+  validateScientistCitationRanges,
+  validateScientistReply,
+} from "../services/modeResponseService.js";
+import {
+  buildModePolicyPrompt,
+  buildScientistEvidencePrompt,
+  resolvePolicyContext,
+} from "../services/policyService.js";
 import { moodFromLabel, moodToLabel, moodToPromptFragment } from "../services/moodEngine.js";
 import { classifyResponseStrategy, isResponseStrategyEnabled } from "../services/responseStrategy.js";
 import { advanceTurnMood } from "../services/turnMood.js";
@@ -35,26 +54,19 @@ const MEMORY_RETRIEVAL_LIMIT = 5;
 const VOICE_HISTORY_LIMIT = 10;
 const ALLOWED_ROLES = new Set(["system", "user", "assistant"]);
 
-function mergeVoiceHistory(stored, messages) {
-  const prior = messages.slice(0, -1);
-  let overlapStart = -1;
-  let overlapLength = 0;
-  for (let start = 0; start < prior.length; start += 1) {
-    for (let length = Math.min(stored.length, prior.length - start); length > overlapLength; length -= 1) {
-      const match = stored.slice(-length).every((item, index) => (
-        item.role === prior[start + index].role && item.content === prior[start + index].content
-      ));
-      if (match) {
-        overlapStart = start;
-        overlapLength = length;
-        break;
-      }
-    }
+export function refreshCanonicalVoiceHistory(prepared) {
+  if (!prepared?.personalityId) return;
+  const stored = getRecentChatMessagesForUser(
+    prepared.personalityId,
+    prepared.moodUserId,
+    VOICE_HISTORY_LIMIT,
+  ).filter((item) => item.role === "user" || item.role === "assistant")
+    .map(({ role, content }) => ({ role, content }));
+  const last = stored[stored.length - 1];
+  if (!(last?.role === "user" && last.content === prepared.queryText)) {
+    stored.push({ role: "user", content: prepared.queryText });
   }
-  const earlier = overlapStart < 0
-    ? stored
-    : overlapStart === 0 ? stored.slice(0, stored.length - overlapLength) : [];
-  return [...earlier, ...messages];
+  prepared.messages = stored;
 }
 
 function hasVad(value) {
@@ -75,7 +87,7 @@ function resolveMood(personality) {
   };
 }
 
-function normalizeMessages(rawMessages) {
+function normalizeMessages(rawMessages, { allowSystem = true } = {}) {
   if (!Array.isArray(rawMessages) || rawMessages.length === 0) {
     return { error: "messages must be a non-empty array." };
   }
@@ -87,6 +99,9 @@ function normalizeMessages(rawMessages) {
   for (const item of rawMessages) {
     const role = String(item?.role || "").trim().toLowerCase();
     const content = String(item?.content ?? "").trim();
+    if (!allowSystem && role === "system") {
+      return { error: "Voice messages cannot include system-role context." };
+    }
     if (!ALLOWED_ROLES.has(role) || !content) {
       return {
         error: "Each message needs a role of system, user, or assistant, and non-empty content.",
@@ -101,12 +116,15 @@ function normalizeMessages(rawMessages) {
   return { messages };
 }
 
-function normalizeExtraContext(body) {
+function normalizeExtraContext(body, { allow = true } = {}) {
   const raw = body?.extraContext ?? body?.systemAppend ?? "";
   if (raw != null && typeof raw !== "string") {
     return { error: "extraContext must be a string." };
   }
   const extraContext = String(raw || "").trim();
+  if (!allow && extraContext) {
+    return { error: "Voice turns do not accept extraContext." };
+  }
   if (extraContext.length > MAX_EXTRA_CHARS) {
     return { error: `extraContext must be ${MAX_EXTRA_CHARS} characters or fewer.` };
   }
@@ -187,12 +205,16 @@ export async function prepareInternalChatTurn(req) {
     return { ok: false, status: 404, error: "Personality not found." };
   }
 
-  const normalizedMessages = normalizeMessages(req.body?.messages);
+  const normalizedMessages = normalizeMessages(req.body?.messages, {
+    allowSystem: req.isVoiceTurn !== true,
+  });
   if (normalizedMessages.error) {
     return { ok: false, status: 400, error: normalizedMessages.error };
   }
 
-  const normalizedExtra = normalizeExtraContext(req.body);
+  const normalizedExtra = normalizeExtraContext(req.body, {
+    allow: req.isVoiceTurn !== true,
+  });
   if (normalizedExtra.error) {
     return { ok: false, status: 400, error: normalizedExtra.error };
   }
@@ -223,7 +245,29 @@ export async function prepareInternalChatTurn(req) {
     const stored = getRecentChatMessagesForUser(personalityId, moodUserId, VOICE_HISTORY_LIMIT)
       .filter((item) => item.role === "user" || item.role === "assistant")
       .map(({ role, content }) => ({ role, content }));
-    messages = mergeVoiceHistory(stored, messages);
+    const last = stored[stored.length - 1];
+    if (!(last?.role === "user" && last.content === queryText)) {
+      stored.push({ role: "user", content: queryText });
+    }
+    messages = stored;
+  }
+
+  let policy = null;
+  let safetyReply = "";
+  let enforceScientistStructure = false;
+  if (req.isVoiceTurn === true) {
+    const persistedMode = moodUserId
+      ? getLatestModeForUserPersonality(moodUserId, personalityId)
+      : null;
+    policy = resolvePolicyContext({
+      userId: moodUserId,
+      requestedMode: persistedMode || undefined,
+    }).policy;
+    if (policy.activeMode === "kids" && detectKidsUnsafeInput(queryText)?.blocked) {
+      safetyReply = buildKidsSafetyRedirect();
+    }
+    enforceScientistStructure = policy.activeMode === "scientist"
+      && shouldEnforceScientistStructure(queryText);
   }
 
   let memoryFacts = [];
@@ -369,7 +413,25 @@ export async function prepareInternalChatTurn(req) {
   if (!llmMessages) {
     return { ok: false, status: 400, error: "Vision frames require a user message." };
   }
-  llmMessages.unshift({ role: "system", content: buildInteractionCorePromptSection(interactionCore) });
+  const voicePolicySections = [];
+  if (policy) {
+    voicePolicySections.push(buildModePolicyPrompt(policy));
+    if (policy.activeMode === "scientist") {
+      const sources = Array.isArray(personality?.researchSources)
+        ? personality.researchSources.filter((source) => source && typeof source === "object").slice(0, 8)
+        : [];
+      voicePolicySections.push(buildScientistEvidencePrompt({
+        ...policy,
+        citationRequired: Boolean(policy.citationRequired && sources.length),
+      }, personality, { enforceStructure: enforceScientistStructure }));
+    }
+  }
+  llmMessages.unshift({
+    role: "system",
+    content: [buildInteractionCorePromptSection(interactionCore), ...voicePolicySections]
+      .filter(Boolean)
+      .join("\n\n"),
+  });
 
   return {
     ok: true,
@@ -386,11 +448,59 @@ export async function prepareInternalChatTurn(req) {
     llmMessages,
     targetedVisionQuestion,
     visionQuestionAskedThisTurn: Boolean(targetedVisionQuestion),
+    policy,
+    safetyReply,
+    enforceScientistStructure,
+    citationRequired: Boolean(policy?.citationRequired
+      && Array.isArray(personality?.researchSources)
+      && personality.researchSources.some((source) => source && typeof source === "object")),
+    requiresBufferedFinalize: Boolean(safetyReply || policy?.activeMode === "kids" || enforceScientistStructure),
     generationOptions: {
       temperature: normalizedTemperature.temperature,
       maxTokens: responseStrategy?.maxTokensHint ?? null,
     },
   };
+}
+
+export async function finalizeInternalVoiceReply(prepared, draft) {
+  const policy = prepared?.policy;
+  const reply = String(draft || "").trim();
+  if (!reply || !policy) return reply;
+  if (prepared.safetyReply) return prepared.safetyReply;
+  if (policy.activeMode === "kids") {
+    return simplifyKidsReplyByAge(reply, policy.ageBand).text;
+  }
+  if (policy.activeMode !== "scientist" || !prepared.enforceScientistStructure) {
+    return reply;
+  }
+
+  const sources = Array.isArray(prepared.personality?.researchSources)
+    ? prepared.personality.researchSources.filter((source) => source && typeof source === "object").slice(0, 8)
+    : [];
+  const citationRequired = Boolean(prepared.citationRequired && sources.length);
+  const isValid = (text) => (
+    validateScientistReply(text, { citationRequired }).valid
+    && validateScientistCitationRanges(text, sources.length).valid
+  );
+  if (isValid(reply)) return reply;
+
+  try {
+    const repaired = await generateChatCompletionWithMeta([
+      { role: "system", content: buildModePolicyPrompt(policy) },
+      {
+        role: "system",
+        content: buildScientistEvidencePrompt(policy, prepared.personality, { enforceStructure: true }),
+      },
+      {
+        role: "user",
+        content: buildScientistRepairPrompt({ draft: reply, citationRequired }),
+      },
+    ]);
+    const repairedReply = String(repaired?.reply || "").trim();
+    return repairedReply && isValid(repairedReply) ? repairedReply : reply;
+  } catch {
+    return reply;
+  }
 }
 
 // One user row and one assistant row for the whole reply. Not one row per sentence.
@@ -465,30 +575,37 @@ export async function internalChatHandler(req, res, next) {
     if (!prepared.ok) {
       return res.status(prepared.status).json({ error: prepared.error });
     }
-    req.onPrepared?.(prepared);
+    if (req.onPrepared?.(prepared) === false) {
+      return res.status(409).json({ error: "This voice turn has already been accepted." });
+    }
+    if (req.isVoiceTurn === true) {
+      refreshCanonicalVoiceHistory(prepared);
+    }
 
     const llmStartedAt = voiceMonotonicNow();
     let llmDurationMs = 0;
     let llmOutcome = "success";
-    let generation = null;
-    try {
-      generation = await generateChatCompletionWithMeta(prepared.llmMessages, prepared.generationOptions);
-      llmDurationMs = voiceMonotonicNow() - llmStartedAt;
-    } catch (error) {
-      llmDurationMs = voiceMonotonicNow() - llmStartedAt;
-      llmOutcome = "failure";
+    let generation = prepared.safetyReply ? { reply: prepared.safetyReply } : null;
+    if (!generation) {
       try {
-        req.llmTiming?.({
-          event: "voice.stage",
-          turnId: req.body?.turnId ?? null,
-          stage: "llm",
-          durationMs: llmDurationMs,
-          outcome: llmOutcome,
-        });
-      } catch {
-        /* telemetry must never break the turn */
+        generation = await generateChatCompletionWithMeta(prepared.llmMessages, prepared.generationOptions);
+        llmDurationMs = voiceMonotonicNow() - llmStartedAt;
+      } catch (error) {
+        llmDurationMs = voiceMonotonicNow() - llmStartedAt;
+        llmOutcome = "failure";
+        try {
+          req.llmTiming?.({
+            event: "voice.stage",
+            turnId: req.body?.turnId ?? null,
+            stage: "llm",
+            durationMs: llmDurationMs,
+            outcome: llmOutcome,
+          });
+        } catch {
+          /* telemetry must never break the turn */
+        }
+        throw error;
       }
-      throw error;
     }
     try {
       req.llmTiming?.({
@@ -501,7 +618,10 @@ export async function internalChatHandler(req, res, next) {
     } catch {
       /* telemetry must never break the turn */
     }
-    const text = String(generation?.reply || "").trim();
+    const generatedText = String(generation?.reply || "").trim();
+    const text = req.isVoiceTurn === true
+      ? await finalizeInternalVoiceReply(prepared, generatedText)
+      : generatedText;
     if (!text) {
       return res.status(502).json({ error: "The model returned an empty reply." });
     }

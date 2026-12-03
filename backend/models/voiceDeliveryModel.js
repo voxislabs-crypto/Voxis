@@ -2,54 +2,97 @@ import db from "../db/db.js";
 
 export function createVoiceDeliveryStore(database) {
   const get = database.prepare("SELECT * FROM voice_delivery_turns WHERE turnId = ? AND ownerId IS ?");
+  const getByTurnId = database.prepare("SELECT turnId, ownerId FROM voice_delivery_turns WHERE turnId = ?");
   const insertTurn = database.prepare(`
     INSERT INTO voice_delivery_turns (turnId, ownerId, personalityId, userMessageId, prepared)
     VALUES (?, ?, ?, ?, ?)
   `);
   const insertMessage = database.prepare(`
     INSERT INTO chat_messages (personalityId, role, content, userId, mode, deliveryStatus)
-    VALUES (?, ?, ?, ?, '', ?)
+    VALUES (?, ?, ?, ?, ?, ?)
   `);
   const updateMessage = database.prepare("UPDATE chat_messages SET content = ?, deliveryStatus = ? WHERE id = ?");
   const updateTurn = database.prepare(`
     UPDATE voice_delivery_turns
-    SET segments = ?, acknowledged = ?, generationFinished = ?, userMessageId = ?, assistantMessageId = ?, prepared = ?
+    SET segments = ?, acknowledged = ?, generationFinished = ?, userMessageId = ?, assistantMessageId = ?, prepared = ?, turnStatus = ?, generatedText = ?
     WHERE turnId = ? AND ownerId IS ?
   `);
+  const updateGeneratedText = database.prepare(`
+    UPDATE voice_delivery_turns SET generatedText = ? WHERE turnId = ? AND ownerId IS ?
+  `);
+  const updateStatus = database.prepare(`
+    UPDATE voice_delivery_turns SET turnStatus = ?
+    WHERE turnId = ? AND ownerId IS ? AND turnStatus != 'completed'
+  `);
   const expireTurns = database.prepare("DELETE FROM voice_delivery_turns WHERE createdAt < datetime('now', '-7 days')");
+  const terminalStatuses = new Set(["interrupted", "cancelled", "aborted", "failed"]);
 
-  function save(row, segments, acknowledged, generationFinished) {
+  function save(row, segments, acknowledged, generationFinished, requestedStatus = null, generatedText = null) {
     let assistantMessageId = row.assistantMessageId;
     let userMessageId = row.userMessageId;
     let prepared = row.prepared;
     const complete = generationFinished === 1 && acknowledged === segments.length && acknowledged > 0;
+    const turnStatus = terminalStatuses.has(row.turnStatus)
+      ? row.turnStatus
+      : requestedStatus || (complete
+        ? "completed"
+        : acknowledged > 0
+          ? "partially_delivered"
+          : generationFinished
+            ? "generated"
+            : segments.length > 0 ? "delivery_queued" : "accepted");
+        const savedGeneratedText = generatedText == null ? row.generatedText : String(generatedText);
     const spoken = segments.slice(0, acknowledged).join(" ");
     const content = complete ? spoken : `[Partial] ${spoken}`;
     if (spoken) {
       if (!userMessageId) {
         const context = JSON.parse(prepared);
         userMessageId = Number(insertMessage.run(
-          row.personalityId, "user", context.queryText, row.ownerId, "",
+          row.personalityId, "user", context.queryText, row.ownerId, context.mode || "", "accepted",
         ).lastInsertRowid);
       }
       if (assistantMessageId) {
         const result = updateMessage.run(content, complete ? "complete" : "partial", assistantMessageId);
         if (result.changes !== 1) throw new Error("Voice delivery history message is missing.");
       } else {
+        const context = prepared ? JSON.parse(prepared) : {};
         assistantMessageId = Number(insertMessage.run(
-          row.personalityId, "assistant", content, row.ownerId, complete ? "complete" : "partial",
+          row.personalityId,
+          "assistant",
+          content,
+          row.ownerId,
+          context.mode || "",
+          complete ? "complete" : "partial",
         ).lastInsertRowid);
       }
     }
     const completed = complete && prepared ? JSON.parse(prepared) : null;
     if (complete) prepared = "";
-    updateTurn.run(JSON.stringify(complete ? [] : segments), acknowledged, generationFinished, userMessageId, assistantMessageId, prepared, row.turnId, row.ownerId);
+    updateTurn.run(
+      JSON.stringify(complete ? [] : segments),
+      acknowledged,
+      generationFinished,
+      userMessageId,
+      assistantMessageId,
+      prepared,
+      turnStatus,
+      savedGeneratedText,
+      row.turnId,
+      row.ownerId,
+    );
     return completed ? { prepared: completed, text: spoken, userMessageId, assistantMessageId } : null;
   }
 
   return {
     start: database.transaction(({ turnId, ownerId, prepared }) => {
       expireTurns.run();
+      const existing = getByTurnId.get(turnId);
+      if (existing) {
+        if (existing.ownerId === ownerId || (existing.ownerId == null && ownerId == null)) return false;
+        const error = new Error("Voice turn id is already owned by another user.");
+        error.statusCode = 409;
+        throw error;
+      }
       const saved = {
         personality: prepared.personality,
         personalityId: prepared.personalityId,
@@ -58,9 +101,31 @@ export function createVoiceDeliveryStore(database) {
         moodUserId: prepared.moodUserId,
         advanceMood: prepared.advanceMood,
         visionFramesAttached: prepared.visionFramesAttached,
+        mode: prepared.policy?.activeMode || "",
+        transcriptStatus: "final",
       };
-      insertTurn.run(turnId, ownerId, prepared.personalityId, 0, JSON.stringify(saved));
+      const userMessageId = Number(insertMessage.run(
+        prepared.personalityId,
+        "user",
+        prepared.queryText,
+        ownerId,
+        saved.mode,
+        "accepted",
+      ).lastInsertRowid);
+      insertTurn.run(turnId, ownerId, prepared.personalityId, userMessageId, JSON.stringify(saved));
+      return true;
     }),
+    setStatus({ turnId, ownerId, status }) {
+      if (!terminalStatuses.has(status)) return false;
+      return updateStatus.run(status, turnId, ownerId).changes === 1;
+    },
+    recordGeneratedText({ turnId, ownerId, text }) {
+      if (typeof text !== "string") return false;
+      return updateGeneratedText.run(text, turnId, ownerId).changes === 1;
+    },
+    hasTurn(turnId, ownerId) {
+      return Boolean(getByTurnId.get(turnId));
+    },
     addSegment: database.transaction(({ turnId, ownerId, index, text }) => {
       const row = get.get(turnId, ownerId);
       if (!row) throw new Error("Voice delivery turn not found.");
@@ -69,13 +134,13 @@ export function createVoiceDeliveryStore(database) {
         throw new Error("Invalid voice delivery segment.");
       }
       segments.push(text);
-      save(row, segments, row.acknowledged, row.generationFinished);
+      save(row, segments, row.acknowledged, row.generationFinished, "delivery_queued");
     }),
-    generationComplete: database.transaction(({ turnId, ownerId }) => {
+    generationComplete: database.transaction(({ turnId, ownerId, text }) => {
       const row = get.get(turnId, ownerId);
       if (!row) throw new Error("Voice delivery turn not found.");
       if (row.generationFinished) return null;
-      return save(row, JSON.parse(row.segments), row.acknowledged, 1);
+      return save(row, JSON.parse(row.segments), row.acknowledged, 1, null, text);
     }),
     acknowledge: database.transaction(({ turnId, ownerId, index }) => {
       const row = get.get(turnId, ownerId);

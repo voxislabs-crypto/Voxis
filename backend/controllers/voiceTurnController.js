@@ -1,13 +1,21 @@
 import { getPersonalityById } from "../models/personalityModel.js";
 import { generateSpeechAudio, isGatewayFishTts } from "../services/ttsService.js";
 import { sanitizeVoiceProfile } from "../services/voiceProfileSanitizer.js";
-import { finishAdvancedChatTurn, internalChatHandler, persistAdvancedChatTurn, prepareInternalChatTurn } from "./internalChatController.js";
+import {
+  finalizeInternalVoiceReply,
+  finishAdvancedChatTurn,
+  internalChatHandler,
+  persistAdvancedChatTurn,
+  prepareInternalChatTurn,
+  refreshCanonicalVoiceHistory,
+} from "./internalChatController.js";
 import { voiceDeliveryStore } from "../models/voiceDeliveryModel.js";
 import { buildVoiceInterruptionContext } from "../services/voiceInterruptedTurn.js";
 import { emitVoiceStage, voiceMonotonicNow } from "../../frontend/src/voice/live-call/voiceTelemetry.js";
 import { VOICE_TURN_STREAM_MEDIA_TYPE } from "../../frontend/src/voice/live-call/voiceTurnStreamContract.js";
 import { readVoiceAudio, storeVoiceAudio } from "../services/voiceAudioStore.js";
 import { getAuthenticatedActor, resolveOwnedPersona } from "../gatekeeper/authorization.js";
+import { generateChatCompletionStreamWithMeta } from "../services/llmService.js";
 import {
   createNdjsonResponseWriter,
   isFishTtsBatchEnabled,
@@ -23,6 +31,20 @@ function finishDelivery(completed) {
   }
 }
 
+function markInterruptedDelivery(req) {
+  const previous = req.body?.previousInterruptedTurn;
+  if (!previous || !["interrupted", "aborted"].includes(previous.status) || !previous.turnId) return;
+  try {
+    voiceDeliveryStore.setStatus({
+      turnId: previous.turnId,
+      ownerId: req.voiceAudioOwnerId ?? null,
+      status: previous.status,
+    });
+  } catch {
+    /* interruption bookkeeping must never block the current turn */
+  }
+}
+
 function validateDeliveryRequest(body) {
   if (body?.deliveryTracking !== true) return null;
   if (typeof body.turnId !== "string" || !body.turnId.trim()
@@ -32,7 +54,22 @@ function validateDeliveryRequest(body) {
   return null;
 }
 
-function normalizeTranscript(value) {
+export function requireTrackedVoiceTurn(req, res, next) {
+  if (req.body?.deliveryTracking !== true) {
+    return res.status(400).json({ error: "Voice turns require deliveryTracking:true and a stable turnId." });
+  }
+  const error = validateDeliveryRequest(req.body);
+  if (error) return res.status(400).json({ error });
+  return next();
+}
+
+function normalizeTranscript(value, body = {}) {
+  if (body.transcriptFinal === false || body.transcriptStatus === "interim") {
+    return { error: "Only finalized transcripts can be submitted as voice turns." };
+  }
+  if (body.transcriptStatus != null && body.transcriptStatus !== "final") {
+    return { error: "transcriptStatus must be final." };
+  }
   if (value != null && typeof value !== "string") {
     return { error: "transcript must be a string." };
   }
@@ -46,15 +83,8 @@ function normalizeTranscript(value) {
   return { transcript };
 }
 
-function messagesForTurn(body, transcript) {
-  const prior = Array.isArray(body?.messages) ? body.messages : [];
-  const last = prior[prior.length - 1];
-  const alreadyThere = String(last?.role || "").toLowerCase() === "user"
-    && String(last?.content || "").trim() === transcript;
-  if (alreadyThere) {
-    return prior;
-  }
-  return [...prior, { role: "user", content: transcript }];
+function messagesForTurn(_body, transcript) {
+  return [{ role: "user", content: transcript }];
 }
 
 // The phone voice layer's only door into the brain.
@@ -64,18 +94,32 @@ function messagesForTurn(body, transcript) {
 export async function voiceTurnHandler(req, res, next) {
   const deliveryError = validateDeliveryRequest(req.body);
   if (deliveryError) return res.status(400).json({ error: deliveryError });
+  if (req.body?.deliveryTracking === true
+      && voiceDeliveryStore.hasTurn(req.body.turnId, req.voiceAudioOwnerId ?? null)) {
+    return res.status(409).json({
+      error: "This voice turn has already been accepted.",
+      turnId: req.body.turnId,
+      duplicate: true,
+    });
+  }
   if (isVoiceTurnStreamRequested(req.body)) {
     return handleStreamingVoiceTurn(req, res, next);
   }
   const voiceTurnStartedAt = voiceMonotonicNow();
   const voiceTurnTurnId = req.body?.turnId ?? null;
   try {
-    const normalized = normalizeTranscript(req.body?.transcript);
+    const normalized = normalizeTranscript(req.body?.transcript, req.body);
     if (normalized.error) {
       return res.status(400).json({ error: normalized.error });
     }
+    if (Array.isArray(req.body?.messages) && req.body.messages.some((message) => (
+      String(message?.role || "").trim().toLowerCase() === "system"
+    ))) {
+      return res.status(400).json({ error: "Voice turns cannot include caller-supplied system-role messages." });
+    }
     const interruption = buildVoiceInterruptionContext(req.body?.previousInterruptedTurn, normalized.transcript);
     if (interruption.error) return res.status(400).json({ error: interruption.error });
+    markInterruptedDelivery(req);
 
     const chatBody = {
       personalityId: req.body?.personalityId,
@@ -85,9 +129,6 @@ export async function voiceTurnHandler(req, res, next) {
     };
     if (req.body?.temperature !== undefined) {
       chatBody.temperature = req.body.temperature;
-    }
-    if (typeof req.body?.extraContext === "string") {
-      chatBody.extraContext = req.body.extraContext;
     }
 
     let chatStatus = 200;
@@ -160,6 +201,13 @@ export async function voiceTurnHandler(req, res, next) {
     if (!text) {
       return res.status(502).json({ error: "The model returned an empty reply." });
     }
+    if (req.body?.deliveryTracking === true) {
+      voiceDeliveryStore.recordGeneratedText({
+        turnId: req.body.turnId,
+        ownerId: req.voiceAudioOwnerId ?? null,
+        text,
+      });
+    }
 
     const storedPersonality = req.authorizedVoicePersonality || getPersonalityById(Number(chatPayload.personalityId));
     if (!storedPersonality) {
@@ -187,6 +235,13 @@ export async function voiceTurnHandler(req, res, next) {
       ttsDurationMs = voiceMonotonicNow() - ttsStartedAt;
       const status = Number(error?.statusCode || error?.status);
       if (Number.isInteger(status) && status >= 400 && status < 600) {
+        if (req.body?.deliveryTracking === true) {
+          voiceDeliveryStore.setStatus({
+            turnId: req.body.turnId,
+            ownerId: req.voiceAudioOwnerId ?? null,
+            status: "failed",
+          });
+        }
         return res.status(status).json({
           error: error.message || "Speech generation failed.",
         });
@@ -257,6 +312,17 @@ export async function voiceTurnHandler(req, res, next) {
       emotionFrame: audio?.telemetry?.emotionFrame || null,
     });
   } catch (error) {
+    if (req.body?.deliveryTracking === true && req.body.turnId) {
+      try {
+        voiceDeliveryStore.setStatus({
+          turnId: req.body.turnId,
+          ownerId: req.voiceAudioOwnerId ?? null,
+          status: "failed",
+        });
+      } catch {
+        /* terminal bookkeeping must never mask the original failure */
+      }
+    }
     try {
       emitVoiceStage({
         event: "voice.stage",
@@ -272,18 +338,31 @@ export async function voiceTurnHandler(req, res, next) {
   }
 }
 
+export function legacyVoiceTurnHandler(req, res, next) {
+  if (process.env.VOXIS_ENABLE_LEGACY_UNTRACKED_VOICE_TURNS !== "true") {
+    return res.status(404).json({ error: "Legacy untracked voice turns are disabled." });
+  }
+  return voiceTurnHandler(req, res, next);
+}
+
 async function handleStreamingVoiceTurn(req, res, next) {
   const voiceTurnStartedAt = voiceMonotonicNow();
   const turnId = String(req.body?.turnId || "").trim()
     || `voice-${Date.now().toString(36)}-${Math.random().toString(16).slice(2, 10)}`;
   let settled = false;
   try {
-    const normalized = normalizeTranscript(req.body?.transcript);
+    const normalized = normalizeTranscript(req.body?.transcript, req.body);
     if (normalized.error) {
       return res.status(400).json({ error: normalized.error });
     }
+    if (Array.isArray(req.body?.messages) && req.body.messages.some((message) => (
+      String(message?.role || "").trim().toLowerCase() === "system"
+    ))) {
+      return res.status(400).json({ error: "Voice turns cannot include caller-supplied system-role messages." });
+    }
     const interruption = buildVoiceInterruptionContext(req.body?.previousInterruptedTurn, normalized.transcript);
     if (interruption.error) return res.status(400).json({ error: interruption.error });
+    markInterruptedDelivery(req);
 
     const chatBody = {
       personalityId: req.body?.personalityId,
@@ -294,9 +373,6 @@ async function handleStreamingVoiceTurn(req, res, next) {
     };
     if (req.body?.temperature !== undefined) {
       chatBody.temperature = req.body.temperature;
-    }
-    if (typeof req.body?.extraContext === "string") {
-      chatBody.extraContext = req.body.extraContext;
     }
 
     const prepared = await prepareInternalChatTurn({
@@ -321,7 +397,12 @@ async function handleStreamingVoiceTurn(req, res, next) {
     const voiceProfile = sanitizeVoiceProfile(personality.voiceProfile, personality.voiceProfile);
     const tracking = req.body?.deliveryTracking === true;
     const delivery = { turnId, ownerId: req.voiceAudioOwnerId ?? null };
-    if (tracking) voiceDeliveryStore.start({ ...delivery, prepared });
+    if (tracking && voiceDeliveryStore.start({ ...delivery, prepared }) === false) {
+      return res.status(409).json({ error: "This voice turn has already been accepted.", turnId, duplicate: true });
+    }
+    if (tracking) {
+      refreshCanonicalVoiceHistory(prepared);
+    }
 
     res.status(200);
     res.setHeader("Content-Type", VOICE_TURN_STREAM_MEDIA_TYPE);
@@ -354,11 +435,25 @@ async function handleStreamingVoiceTurn(req, res, next) {
     // sentence packets into one TTS request per reply. See voiceTurnStream.js
     // (FISH_TTS_BATCH flag). Everything else keeps per-sentence packets.
     const batchSpeech = isFishTtsBatchEnabled() && isGatewayFishTts(voiceProfile, personality);
+    const generate = async (messages, onToken, options) => {
+      if (prepared.safetyReply) {
+        await onToken(prepared.safetyReply);
+        return { reply: prepared.safetyReply, model: null };
+      }
+      if (!prepared.requiresBufferedFinalize) {
+        return generateChatCompletionStreamWithMeta(messages, onToken, options);
+      }
+      const generation = await generateChatCompletionStreamWithMeta(messages, () => {}, options);
+      const reply = await finalizeInternalVoiceReply(prepared, generation.reply);
+      if (reply) await onToken(reply);
+      return { ...generation, reply };
+    };
     const result = await runProgressiveSpeechTurn({
       turnId,
       prepared,
       batchSpeech,
       emitTextDelta: tracking,
+      generate,
       signal: abortController.signal,
       writeEvent: async (event) => {
         if (tracking && event.event === "text_segment") {
@@ -391,6 +486,16 @@ async function handleStreamingVoiceTurn(req, res, next) {
         }
       },
     });
+    if (tracking && result?.generatedText) {
+      voiceDeliveryStore.recordGeneratedText({ ...delivery, text: result.generatedText });
+    }
+    if (tracking && result?.status !== "complete") {
+      const terminalStatus = result?.status === "cancelled"
+        ? result.reason === "interrupted" ? "interrupted"
+          : result.reason === "aborted" ? "aborted" : "cancelled"
+        : "failed";
+      voiceDeliveryStore.setStatus({ ...delivery, status: terminalStatus });
+    }
     settled = true;
     try {
       emitVoiceStage({
@@ -408,6 +513,13 @@ async function handleStreamingVoiceTurn(req, res, next) {
     }
     return undefined;
   } catch (error) {
+    if (req.body?.deliveryTracking === true) {
+      try {
+        voiceDeliveryStore.setStatus({ turnId, ownerId: req.voiceAudioOwnerId ?? null, status: "failed" });
+      } catch {
+        /* terminal bookkeeping must never mask the original failure */
+      }
+    }
     settled = true;
     try {
       emitVoiceStage({
