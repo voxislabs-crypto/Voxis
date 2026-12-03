@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useAuthFetch } from "../hooks/useAuthFetch.js";
 import { selectVisionFrames } from "../lib/visionFrameQuality.js";
 import { extractEnrollmentDescriptor, REQUIRED_SELF_SAMPLES } from "../lib/visualIdentity.js";
@@ -25,15 +25,23 @@ export default function VisualMemoryPanel({
   onIdentityProfileChange = () => {},
   autoMemoryEnabled = false,
   onAutoMemoryChange = () => {},
+  onReportError = () => {},
 }) {
   const authFetch = useAuthFetch();
+  const reportErrorRef = useRef(onReportError);
+  reportErrorRef.current = onReportError;
   const [draft, setDraft] = useState(null);
   const [observations, setObservations] = useState([]);
   const [identitySamples, setIdentitySamples] = useState([]);
   const [identityReady, setIdentityReady] = useState(false);
   const [identityMaxSamples, setIdentityMaxSamples] = useState(5);
   const [busy, setBusy] = useState("");
-  const [error, setError] = useState("");
+  const [expanded, setExpanded] = useState(false);
+
+  function reportError(message) {
+    const text = String(message || "").trim();
+    if (text) reportErrorRef.current(text);
+  }
   const latestFrame = useMemo(
     () => selectVisionFrames(frames, 1).selected[0] || null,
     [frames],
@@ -43,7 +51,6 @@ export default function VisualMemoryPanel({
     let cancelled = false;
     setDraft(null);
     setObservations([]);
-    setError("");
     if (!personalityId) return undefined;
 
     const refreshObservations = () => {
@@ -53,7 +60,7 @@ export default function VisualMemoryPanel({
           if (!cancelled) setObservations(Array.isArray(payload.observations) ? payload.observations : []);
         })
         .catch((requestError) => {
-          if (!cancelled) setError(requestError.message || "Could not load visual observations.");
+          if (!cancelled) reportErrorRef.current(requestError.message || "Could not load visual observations.");
         });
     };
     refreshObservations();
@@ -74,7 +81,7 @@ export default function VisualMemoryPanel({
         setIdentityMaxSamples(Number(payload.maxSamples) || 5);
       })
       .catch((requestError) => {
-        if (!cancelled) setError(requestError.message || "Could not load the local identity profile.");
+        if (!cancelled) reportErrorRef.current(requestError.message || "Could not load the local identity profile.");
       });
 
     return () => {
@@ -92,7 +99,6 @@ export default function VisualMemoryPanel({
     }
 
     setBusy("enroll");
-    setError("");
     try {
       const descriptor = await extractEnrollmentDescriptor(latestFrame.dataUrl);
       const response = await authFetch("/api/visual-memory/identity/enroll", {
@@ -114,7 +120,7 @@ export default function VisualMemoryPanel({
       setIdentityMaxSamples(Number(payload.maxSamples) || identityMaxSamples);
       onIdentityProfileChange();
     } catch (requestError) {
-      setError(requestError.message || "Could not save your local face reference.");
+      reportError(requestError.message || "Could not save your local face reference.");
     } finally {
       setBusy("");
     }
@@ -129,7 +135,6 @@ export default function VisualMemoryPanel({
     }
 
     setBusy("delete-identity");
-    setError("");
     try {
       const response = await authFetch(
         `/api/visual-memory/identity?personalityId=${encodeURIComponent(personalityId)}`,
@@ -140,7 +145,7 @@ export default function VisualMemoryPanel({
       setIdentityReady(false);
       onIdentityProfileChange();
     } catch (requestError) {
-      setError(requestError.message || "Could not delete the local identity profile.");
+      reportError(requestError.message || "Could not delete the local identity profile.");
     } finally {
       setBusy("");
     }
@@ -149,7 +154,6 @@ export default function VisualMemoryPanel({
   async function createDraft() {
     if (!latestFrame || busy) return;
     setBusy("draft");
-    setError("");
     setDraft(null);
     try {
       const response = await authFetch("/api/visual-memory/draft", {
@@ -164,7 +168,7 @@ export default function VisualMemoryPanel({
         sourceModel: payload.sourceModel || "",
       });
     } catch (requestError) {
-      setError(requestError.message || "Could not draft a visual observation.");
+      reportError(requestError.message || "Could not draft a visual observation.");
     } finally {
       setBusy("");
     }
@@ -173,7 +177,6 @@ export default function VisualMemoryPanel({
   async function approveDraft() {
     if (!draft || busy) return;
     setBusy("approve");
-    setError("");
     try {
       const response = await authFetch("/api/visual-memory/approve", {
         method: "POST",
@@ -195,7 +198,7 @@ export default function VisualMemoryPanel({
       }
       setDraft(null);
     } catch (requestError) {
-      setError(requestError.message || "Could not save the approved observation.");
+      reportError(requestError.message || "Could not save the approved observation.");
     } finally {
       setBusy("");
     }
@@ -205,7 +208,6 @@ export default function VisualMemoryPanel({
     if (busy) return;
     if (!window.confirm("Delete this approved visual observation?")) return;
     setBusy(`delete-${id}`);
-    setError("");
     try {
       const response = await authFetch(
         `/api/visual-memory/observations/${encodeURIComponent(id)}?personalityId=${encodeURIComponent(personalityId)}`,
@@ -214,7 +216,7 @@ export default function VisualMemoryPanel({
       await readResponse(response);
       setObservations((current) => current.filter((item) => item.id !== id));
     } catch (requestError) {
-      setError(requestError.message || "Could not delete the observation.");
+      reportError(requestError.message || "Could not delete the observation.");
     } finally {
       setBusy("");
     }
@@ -222,32 +224,56 @@ export default function VisualMemoryPanel({
 
   return (
     <section
+      className="visual-memory-panel"
       aria-label="Visual memory"
       style={{
         margin: "10px 0 16px",
-        padding: "12px 14px",
+        padding: "10px 14px",
         border: "1px solid rgba(98, 231, 245, 0.2)",
         borderRadius: 12,
         background: "rgba(8, 15, 29, 0.72)",
         color: "#e9f1ff",
+        alignSelf: "start",
       }}
     >
       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
         <strong style={{ fontSize: 12, letterSpacing: "0.08em", textTransform: "uppercase" }}>
           Visual memory
         </strong>
-        <button
-          type="button"
-          disabled={!latestFrame || Boolean(busy)}
-          onClick={() => void createDraft()}
-          style={{ padding: "6px 10px", cursor: latestFrame && !busy ? "pointer" : "not-allowed" }}
-        >
-          {busy === "draft" ? "Drafting…" : "Draft from latest frame"}
-        </button>
+        <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+          <span style={{ color: "#8998b2", fontSize: 11 }}>
+            {observations.length > 0
+              ? `${observations.length} saved`
+              : autoMemoryEnabled
+                ? "Auto-memory on"
+                : "No saved notes"}
+          </span>
+          <button
+            type="button"
+            aria-expanded={expanded}
+            onClick={() => setExpanded((value) => !value)}
+            style={{ padding: "6px 10px", cursor: "pointer" }}
+          >
+            {expanded ? "Hide" : "Show"}
+          </button>
+        </div>
       </div>
-      <p style={{ margin: "7px 0 10px", color: "#aab8cf", fontSize: 12 }}>
-        Live frames are temporary. Drafting sends one selected frame to the configured vision model; only text you approve is stored as a visual note.
-      </p>
+      {expanded && (
+        <div
+          id="visual-memory-body"
+          style={{ marginTop: 10, maxHeight: "min(55vh, 520px)", overflowY: "auto", paddingRight: 4 }}
+        >
+          <button
+            type="button"
+            disabled={!latestFrame || Boolean(busy)}
+            onClick={() => void createDraft()}
+            style={{ marginBottom: 10, padding: "6px 10px", cursor: latestFrame && !busy ? "pointer" : "not-allowed" }}
+          >
+            {busy === "draft" ? "Drafting…" : "Draft from latest frame"}
+          </button>
+          <p style={{ margin: "0 0 10px", color: "#aab8cf", fontSize: 12 }}>
+            Live frames are temporary. Drafting sends one selected frame to the configured vision model; only text you approve is stored as a visual note.
+          </p>
 
       <label style={{ display: "flex", alignItems: "flex-start", gap: 8, marginBottom: 12, fontSize: 12 }}>
         <input
@@ -330,8 +356,6 @@ export default function VisualMemoryPanel({
         </div>
       )}
 
-      {error && <p role="alert" style={{ margin: "8px 0", color: "#ffaaaa", fontSize: 12 }}>{error}</p>}
-
       {observations.length > 0 && (
         <ul style={{ display: "grid", gap: 8, margin: 0, paddingLeft: 18 }}>
           {observations.map((observation) => (
@@ -356,6 +380,8 @@ export default function VisualMemoryPanel({
             </li>
           ))}
         </ul>
+      )}
+        </div>
       )}
     </section>
   );

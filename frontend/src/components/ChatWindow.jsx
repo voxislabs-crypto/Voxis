@@ -964,8 +964,9 @@ const chatStyles = `
 
   .voice-panel-header {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
-    justify-content: space-between;
+    justify-content: flex-start;
     gap: 10px;
     margin-bottom: 12px;
   }
@@ -1048,6 +1049,29 @@ const chatStyles = `
   .voice-open-lab:hover {
     background: rgba(0, 180, 255, 0.12);
     box-shadow: 0 0 10px rgba(0, 200, 255, 0.14);
+  }
+
+  .voice-panel-toggle {
+    padding: 4px 10px;
+    border-radius: 999px;
+    border: 1px solid rgba(120, 240, 255, 0.32);
+    background: rgba(0, 234, 255, 0.10);
+    color: #8ef2ff;
+    font-size: 0.72rem;
+    font-weight: 800;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    cursor: pointer;
+    transition: background 150ms ease, box-shadow 150ms ease;
+  }
+
+  .voice-panel-toggle:hover {
+    background: rgba(0, 234, 255, 0.18);
+    box-shadow: 0 0 10px rgba(0, 200, 255, 0.2);
+  }
+
+  .voice-panel-collapsed .voice-panel-header {
+    margin-bottom: 0;
   }
 
   .voice-toggles {
@@ -1376,18 +1400,48 @@ const chatStyles = `
   /* Cyberpunk control deck overrides */
   .chat-card {
     display: grid;
-    grid-template-columns: 190px minmax(0, 1fr) 280px;
-    grid-template-rows: auto minmax(680px, auto) auto;
+    grid-template-columns: minmax(0, 1fr) 280px;
+    grid-template-rows: auto auto auto;
     border-radius: 24px;
     border: 1px solid rgba(16, 226, 255, 0.16);
     background: linear-gradient(180deg, rgba(3, 10, 20, 0.96), rgba(3, 8, 18, 0.92));
     box-shadow: 0 18px 48px rgba(0, 0, 0, 0.45), 0 0 18px rgba(0, 234, 255, 0.04);
   }
 
-  /* ── Ambient Avatar Panel ───────────────────────────────────── */
+  /* Right rail: avatar panel above Quick Voice */
+  .chat-side-column {
+    grid-column: 2;
+    grid-row: 2 / span 2;
+    align-self: start;
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    min-width: 0;
+    margin: 16px 16px 0 0;
+  }
+
+  .chat-side-column > .voice-panel {
+    grid-column: auto;
+    grid-row: auto;
+    align-self: stretch;
+    margin: 0;
+  }
+
+  .chat-side-column > .avatar-panel {
+    grid-column: auto;
+    grid-row: auto;
+    order: -1;
+    align-self: stretch;
+    border: 1px solid rgba(0, 234, 255, 0.12);
+    border-radius: 18px;
+    background: linear-gradient(180deg, rgba(5, 14, 28, 0.96), rgba(4, 10, 22, 0.90));
+    box-shadow: inset 0 0 18px rgba(0, 234, 255, 0.04);
+  }
+
   .avatar-panel {
     grid-column: 1;
-    grid-row: 2;
+    grid-row: 2 / span 2;
+    align-self: start;
     display: flex;
     flex-direction: column;
     align-items: center;
@@ -1667,9 +1721,16 @@ const chatStyles = `
     letter-spacing: 0.06em;
   }
 
+  .visual-memory-panel {
+    grid-column: 1;
+    grid-row: 2;
+  }
+
   .message-list {
-    grid-column: 2;
-    min-height: 680px;
+    grid-column: 1;
+    grid-row: 3;
+    /* Keep the composer in view and leave room under the card for the Vision launcher. */
+    min-height: clamp(140px, calc(100vh - 520px), 560px);
     max-height: min(88vh, 980px);
     padding: 16px 18px;
     background:
@@ -1698,7 +1759,7 @@ const chatStyles = `
 
   .voice-panel {
     grid-column: 3;
-    grid-row: 2;
+    grid-row: 2 / span 2;
     align-self: start;
     margin: 16px 16px 0 0;
     padding: 14px;
@@ -1945,13 +2006,27 @@ const chatStyles = `
       display: none;
     }
 
+    .chat-side-column {
+      display: contents;
+    }
+
+    .chat-side-column > .voice-panel {
+      margin: 0 16px 16px;
+    }
+
     .message-list {
       grid-column: 1;
+      grid-row: 3;
+    }
+
+    .visual-memory-panel {
+      grid-column: 1;
+      grid-row: 2;
     }
 
     .voice-panel {
       grid-column: 1;
-      grid-row: auto;
+      grid-row: 4;
       margin: 0 16px 16px;
     }
 
@@ -1968,6 +2043,20 @@ const chatStyles = `
 
     .live-call-hud {
       max-width: calc(100% - 8px);
+    }
+  }
+
+  @media (min-width: 981px) {
+    /* Core widget lives inside the right rail, under Quick Voice. */
+    .chat-side-column > .neural-hud {
+      position: static;
+      width: 100%;
+      align-items: center;
+    }
+
+    .chat-side-column .neural-mini-preview,
+    .chat-side-column .neural-tip {
+      display: none;
     }
   }
 `;
@@ -2381,6 +2470,7 @@ export default function ChatWindow({
   const [activePersonalityEvents, setActivePersonalityEvents] = useState([]);
   const [debugMode, setDebugMode] = useState(false);
   const [sysObserverOpen, setSysObserverOpen] = useState(false);
+  const [voicePanelExpanded, setVoicePanelExpanded] = useState(false);
   const [performanceText, setPerformanceText] = useState(null); // EPF text to perform
   const [emotionDrift, setEmotionDrift] = useState([]);
   const [zoneShiftActive, setZoneShiftActive] = useState(false);
@@ -5494,21 +5584,6 @@ export default function ChatWindow({
       )}
       <div className="chat-shell">
         <div className={`chat-card${!disableNeuronMap3d && neuralActivity > 0.4 ? " neural-active" : ""}`}>
-          <NeuralCore
-            personality={personality}
-            mode={activeMode || "scientist"}
-            latestDebug={displayDebug}
-            displayedMood={indicatorMood}
-            livePhase={livePhase}
-            liveSeq={liveSeq}
-            performanceTier={performanceTier}
-            voiceNarrationEnabled={Boolean(neuralProfile?.voiceNarrationEnabled)}
-            allowThreeD={!disableNeuronMap3d}
-            defaultLayoutView={disableNeuronMap3d}
-            onActivityUpdate={handleBrainActivity}
-            onUpdateMemory={handleNeuralMemoryUpdate}
-            onOpenPersonaEditor={handleOpenEditorTarget}
-          />
           <div className="chat-header">
             <div className="chat-header-top">
               <h3>
@@ -5612,7 +5687,9 @@ export default function ChatWindow({
             </>
           )}
 
-          <div className="voice-panel">
+          {/* Right rail: avatar panel above Quick Voice */}
+          <div className="chat-side-column">
+          <div className={`voice-panel${voicePanelExpanded ? "" : " voice-panel-collapsed"}`}>
             <div className="voice-panel-header">
               <div className="voice-panel-label">
           {sysObserverOpen && (
@@ -5894,10 +5971,22 @@ export default function ChatWindow({
                 QUICK VOICE
               </div>
               <span className={`voice-provider-badge ${providerBadge.tone}`.trim()}>{providerBadge.label}</span>
-              <button type="button" className="voice-open-lab" onClick={onOpenVoiceLab}>
-                ⚗ Full Voice Lab
+              <button
+                type="button"
+                className="voice-panel-toggle"
+                aria-expanded={voicePanelExpanded}
+                onClick={() => setVoicePanelExpanded((value) => !value)}
+              >
+                {voicePanelExpanded ? "Hide" : "Show"}
               </button>
+              {voicePanelExpanded && (
+                <button type="button" className="voice-open-lab" onClick={onOpenVoiceLab}>
+                  ⚗ Full Voice Lab
+                </button>
+              )}
             </div>
+
+            <div className="voice-panel-body" style={{ display: voicePanelExpanded ? undefined : "none" }}>
 
             <div className="voice-toggles">
               <label className="voice-toggle">
@@ -6334,9 +6423,24 @@ export default function ChatWindow({
                 )}
               </div>
             ) : null}
+            </div>
           </div>
 
-          {/* ── Ambient Avatar Panel ──────────────────────────────── */}
+          <NeuralCore
+            personality={personality}
+            mode={activeMode || "scientist"}
+            latestDebug={displayDebug}
+            displayedMood={indicatorMood}
+            livePhase={livePhase}
+            liveSeq={liveSeq}
+            performanceTier={performanceTier}
+            voiceNarrationEnabled={Boolean(neuralProfile?.voiceNarrationEnabled)}
+            allowThreeD={!disableNeuronMap3d}
+            defaultLayoutView={disableNeuronMap3d}
+            onActivityUpdate={handleBrainActivity}
+            onUpdateMemory={handleNeuralMemoryUpdate}
+            onOpenPersonaEditor={handleOpenEditorTarget}
+          />
           <div className="avatar-panel">
             <div className={`avatar-panel-orb${neuralActivity > 0.45 ? " thinking-tilt" : ""}`}>
               <AvatarCore
@@ -6425,6 +6529,7 @@ export default function ChatWindow({
                 {livePhase || "idle"}
               </span>
             </div>
+          </div>
           </div>
 
           <div className="message-list" ref={messageListRef} onScroll={handleMessageListScroll}>

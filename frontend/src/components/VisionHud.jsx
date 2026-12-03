@@ -701,8 +701,8 @@ export default function VisionHud({
   }
   const [size, setSize] = useState(initialSizeRef.current);
   const [position, setPosition] = useState(() => getInitialPosition(initialSizeRef.current));
-  const [hidden, setHidden] = useState(false);
-  const [minimized, setMinimized] = useState(false);
+  const [hidden, setHidden] = useState(true);
+  const [minimized, setMinimized] = useState(true);
   const [clock, setClock] = useState(Date.now());
   const [inspectedFrame, setInspectedFrame] = useState(null);
   const dragRef = useRef(null);
