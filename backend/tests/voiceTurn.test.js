@@ -72,6 +72,7 @@ vi.mock("../services/moodEngine.js", () => ({
 
 vi.mock("../services/ttsService.js", () => ({
   generateSpeechAudio: mockGenerateSpeechAudio,
+  isGatewayFishTts: vi.fn(() => false),
 }));
 
 vi.mock("../services/turnMood.js", () => ({
@@ -819,4 +820,43 @@ describe("voice turn route", () => {
       content: "The harbor can wait.",
     }));
   });
+it("batches a multi-sentence reply into one TTS call on Gateway Fish while keeping delivery acks", async () => {
+  const { isGatewayFishTts } = await import("../services/ttsService.js");
+  vi.mocked(isGatewayFishTts).mockReturnValue(true);
+
+  mockGenerateChatCompletionStreamWithMeta.mockImplementation(async (_messages, onToken) => {
+    await onToken("First sentence. ");
+    await onToken("Second sentence.");
+    return { reply: "First sentence. Second sentence.", model: "test" };
+  });
+  const chunks = [];
+  const res = {
+    status() { return this; },
+    setHeader() {},
+    flushHeaders() {},
+    write(chunk) { chunks.push(String(chunk)); return true; },
+    end() { this.writableEnded = true; },
+    on() {}, once() {}, off() {},
+  };
+  await voiceTurnHandler({
+    voiceAudioOwnerId: 7,
+    body: { stream: true, deliveryTracking: true, turnId: "fish-batch", personalityId: 7, transcript: "hello" },
+  }, res, vi.fn());
+
+  // One combined TTS request for the whole reply instead of one per sentence.
+  expect(mockGenerateSpeechAudio).toHaveBeenCalledTimes(1);
+  expect(mockGenerateSpeechAudio.mock.calls[0][0].text).toBe("First sentence. Second sentence.");
+
+  // Single segment still registered for delivery + acknowledged once; not yet completed.
+  expect(mockDeliveryStore.addSegment.mock.calls.map(([segment]) => segment)).toEqual([
+    { turnId: "fish-batch", ownerId: 7, index: 0, text: "First sentence. Second sentence." },
+  ]);
+  expect(mockDeliveryStore.generationComplete).toHaveBeenCalledTimes(1);
+  expect(mockCreateChatMessage).not.toHaveBeenCalled();
+
+  const body = chunks.join("");
+  expect((body.match(/"event":"audio_segment"/g) || []).length).toBe(1);
+  expect((body.match(/"event":"text_segment"/g) || []).length).toBe(1);
+  expect(body).toContain('"event":"turn_complete"');
+});
 });

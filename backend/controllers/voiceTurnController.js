@@ -1,5 +1,5 @@
 import { getPersonalityById } from "../models/personalityModel.js";
-import { generateSpeechAudio } from "../services/ttsService.js";
+import { generateSpeechAudio, isGatewayFishTts } from "../services/ttsService.js";
 import { sanitizeVoiceProfile } from "../services/voiceProfileSanitizer.js";
 import { finishAdvancedChatTurn, internalChatHandler, persistAdvancedChatTurn, prepareInternalChatTurn } from "./internalChatController.js";
 import { voiceDeliveryStore } from "../models/voiceDeliveryModel.js";
@@ -10,6 +10,7 @@ import { readVoiceAudio, storeVoiceAudio } from "../services/voiceAudioStore.js"
 import { getAuthenticatedActor, resolveOwnedPersona } from "../gatekeeper/authorization.js";
 import {
   createNdjsonResponseWriter,
+  isFishTtsBatchEnabled,
   isVoiceTurnStreamRequested,
   runProgressiveSpeechTurn,
 } from "../services/voiceTurnStream.js";
@@ -349,9 +350,14 @@ async function handleStreamingVoiceTurn(req, res, next) {
 
     const writeEvent = createNdjsonResponseWriter(res);
     const segmentTexts = new Map();
+    // TEMPORARY Gateway Fish rate-limit workaround: on Gateway Fish TTS, batch
+    // sentence packets into one TTS request per reply. See voiceTurnStream.js
+    // (FISH_TTS_BATCH flag). Everything else keeps per-sentence packets.
+    const batchSpeech = isFishTtsBatchEnabled() && isGatewayFishTts(voiceProfile, personality);
     const result = await runProgressiveSpeechTurn({
       turnId,
       prepared,
+      batchSpeech,
       emitTextDelta: tracking,
       signal: abortController.signal,
       writeEvent: async (event) => {

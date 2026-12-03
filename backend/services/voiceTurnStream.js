@@ -16,6 +16,34 @@ export function isVoiceTurnStreamRequested(body) {
   return body?.stream === true;
 }
 
+// ---------------------------------------------------------------------------
+// TEMPORARY Gateway Fish TTS packet batching.
+//
+// Fish Audio `fish-audio/s3-pro` through the Vercel AI Gateway allows only
+// 5 TTS requests per minute. A live-call reply split into one TTS call per
+// sentence burns that budget after five sentences and kills the stream.
+//
+// When the active TTS provider for this turn is the Gateway Fish path
+// (voiceTurnController -> `batchSpeech` = isFishTtsBatchEnabled() &&
+// isGatewayFishTts(voiceProfile, personality)), we concatenate the full reply
+// (all speech-safe sentence packets) into ONE TTS request instead of one per
+// sentence. Only the TTS request count changes: text_segment/audio_segment
+// still fire, delivery acknowledgements (/voice-turn/delivery, one ack for the
+// single segment index 0), interrupt reconciliation, cancellation, and
+// turn-state are unchanged, and the single audio response can still be
+// interrupted. Non-Gateway-Fish providers keep the per-sentence packet path.
+//
+// The batching decision lives in voiceTurnController.handleStreamingVoiceTurn;
+// the implementation is `batchSpeech` here in runProgressiveSpeechTurn.
+// Disable it when the rate limit is raised or the free period ends by setting
+// env `FISH_TTS_BATCH=false` (also "0"/"off"/"no"); default is on. -----------
+export const FISH_TTS_BATCH_ENV = "FISH_TTS_BATCH";
+
+export function isFishTtsBatchEnabled(env = process.env) {
+  const value = String(env?.[FISH_TTS_BATCH_ENV] ?? "").trim().toLowerCase();
+  return !["0", "false", "off", "no"].includes(value);
+}
+
 export function describeAudioPayload(buffer, contentType) {
   const bytes = Buffer.isBuffer(buffer) ? buffer : Buffer.from(buffer || []);
   const described = {
@@ -120,6 +148,7 @@ export async function runProgressiveSpeechTurn({
   emitStage = null,
   queueCapacity = VOICE_TURN_QUEUE_CAPACITY,
   emitTextDelta = false,
+  batchSpeech = false,
 } = {}) {
   const startedAt = monotonicNow();
   const offset = () => Math.round(monotonicNow() - startedAt);
@@ -143,6 +172,10 @@ export async function runProgressiveSpeechTurn({
   const slotWaiters = [];
   const idleWaiters = [];
   const segmenter = createSpeechSegmenter();
+  // TEMPORARY Gateway Fish batching (`batchSpeech`): accumulate speech-safe
+  // packets here instead of queueing one TTS call per sentence; one combined
+  // packet is queued after generation finishes. Non-batch mode is unchanged.
+  const batchedPieces = [];
   let pumpTask = null;
 
   function stage(name, extra = {}) {
@@ -417,6 +450,12 @@ export async function runProgressiveSpeechTurn({
           stage("llm.first_token");
         }
         const pieces = segmenter.push(delta);
+        if (batchSpeech) {
+          for (const text of pieces) {
+            batchedPieces.push(text);
+          }
+          return;
+        }
         for (const text of pieces) {
           await queueText(text);
           if (stopReason || failure) {
@@ -431,10 +470,23 @@ export async function runProgressiveSpeechTurn({
     );
 
     if (!stopReason && !failure) {
-      for (const text of segmenter.flush()) {
-        await queueText(text);
-        if (stopReason || failure) {
-          break;
+      const flushed = segmenter.flush();
+      if (batchSpeech) {
+        for (const text of flushed) {
+          batchedPieces.push(text);
+        }
+        // One combined speech-safe packet => one TTS request for the whole reply.
+        const combined = batchedPieces.join(" ").replace(/\s+/g, " ").trim();
+        batchedPieces.length = 0;
+        if (combined) {
+          await queueText(combined);
+        }
+      } else {
+        for (const text of flushed) {
+          await queueText(text);
+          if (stopReason || failure) {
+            break;
+          }
         }
       }
     }

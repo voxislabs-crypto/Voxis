@@ -1019,6 +1019,14 @@ export function resolveSpeechEngine(voiceProfile, personality, options = {}) {
   return "cartesia";
 }
 
+// True when this turn's active TTS engine is Fish Audio. Fish Audio is only
+// served through the Vercel AI Gateway path (fishAudioAdapter -> Gateway speech
+// model), so this doubles as "Gateway Fish TTS is active." Used to temporarily
+// batch sentence packets into one TTS request for the Gateway rate limit.
+export function isGatewayFishTts(voiceProfile, personality, options = {}) {
+  return resolveSpeechEngine(voiceProfile, personality, options) === "fish";
+}
+
 // RVC is a local process. When it is down, keep speaking with a local engine
 // instead of failing the turn. OpenVoice keeps the cloned clip. Kokoro and
 // Piper are the next local voices.

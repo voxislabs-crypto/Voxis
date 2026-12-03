@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { describeAudioPayload, runProgressiveSpeechTurn } from "../services/voiceTurnStream.js";
+import { describeAudioPayload, isFishTtsBatchEnabled, runProgressiveSpeechTurn } from "../services/voiceTurnStream.js";
 import {
   VOICE_TURN_STREAM_EVENTS,
   createVoiceTurnEventReducer,
@@ -304,3 +304,96 @@ describe("synthetic stream overlap", () => {
     console.log(`synthetic-stream-latency ${JSON.stringify(marks)}`);
   });
 });
+
+
+describe("Gateway Fish TTS packet batching", () => {
+  it("isFishTtsBatchEnabled defaults on; FISH_TTS_BATCH=false/0/off/no disables it", () => {
+    expect(isFishTtsBatchEnabled({})).toBe(true);
+    expect(isFishTtsBatchEnabled({ FISH_TTS_BATCH: "true" })).toBe(true);
+    expect(isFishTtsBatchEnabled({ FISH_TTS_BATCH: "1" })).toBe(true);
+    expect(isFishTtsBatchEnabled({ FISH_TTS_BATCH: "false" })).toBe(false);
+    expect(isFishTtsBatchEnabled({ FISH_TTS_BATCH: "0" })).toBe(false);
+    expect(isFishTtsBatchEnabled({ FISH_TTS_BATCH: "off" })).toBe(false);
+    expect(isFishTtsBatchEnabled({ FISH_TTS_BATCH: "no" })).toBe(false);
+    expect(isFishTtsBatchEnabled({ FISH_TTS_BATCH: "FALSE" })).toBe(false);
+  });
+
+  it("with batchSpeech, a multi-sentence reply is one TTS call and one audio segment", async () => {
+    const synthTexts = [];
+    const persisted = [];
+    const { events, result } = await runTurn({
+      batchSpeech: true,
+      persist: (_prepared, text) => {
+        persisted.push(text);
+      },
+      synthesize: async (text, context) => {
+        synthTexts.push({ text, index: context.index, segmentId: context.segmentId });
+        return { buffer: wavBuffer(), contentType: "audio/wav" };
+      },
+    });
+
+    // One concatenated TTS request for the whole reply, not one per sentence.
+    expect(synthTexts).toHaveLength(1);
+    expect(synthTexts[0].text).toBe("Hello there. Second line.");
+    expect(synthTexts[0].index).toBe(0);
+    expect(synthTexts[0].segmentId).toBe("turn-1:s0");
+
+    const byEvent = (name) => events.filter((event) => event.event === name);
+    expect(byEvent("text_segment")).toHaveLength(1);
+    expect(byEvent("audio_segment")).toHaveLength(1);
+    expect(byEvent("segment_complete")).toHaveLength(1);
+    expect(byEvent("audio_segment")[0].payload.index).toBe(0);
+    expect(byEvent("text_segment")[0].payload).toEqual({ index: 0, text: "Hello there. Second line." });
+    expect(byEvent("audio_segment")[0].segmentId).toBe("turn-1:s0");
+    expect(byEvent("turn_complete")).toHaveLength(1);
+    expect(byEvent("turn_complete")[0].payload.segmentCount).toBe(1);
+    expect(result.status).toBe("complete");
+    expect(result.deliveredSegments).toBe(1);
+    expect(persisted).toEqual(["Hello there. Second line."]); // turn-state unchanged
+    expect(events.every((event, index) => event.sequence === index + 1)).toBe(true);
+  });
+
+  it("batched speech can still be interrupted before the single segment is delivered", async () => {
+    const controller = new AbortController();
+    const persisted = [];
+    const { events, result } = await runTurn({
+      batchSpeech: true,
+      signal: controller.signal,
+      persist: () => persisted.push("nope"),
+      synthesize: () => new Promise((resolve) => {
+        controller.abort("client_disconnect");
+        resolve({ buffer: wavBuffer(), contentType: "audio/wav" });
+      }),
+    });
+    expect(result.status).toBe("cancelled");
+    expect(persisted).toEqual([]);
+    expect(events.some((event) => event.event === "audio_segment")).toBe(false);
+    expect(events.some((event) => event.event === "turn_complete")).toBe(false);
+    expect(events.filter((event) => event.event === "cancelled")).toHaveLength(1);
+    expect(events.at(-1).payload.reason).toBe("client_disconnect");
+  });
+
+  it("without batchSpeech, sentence packets keep one TTS call per sentence", async () => {
+    const synthTexts = [];
+    await runTurn({
+      batchSpeech: false,
+      synthesize: async (text) => {
+        synthTexts.push(text);
+        return { buffer: wavBuffer(), contentType: "audio/wav" };
+      },
+    });
+    expect(synthTexts).toEqual(["Hello there.", "Second line."]);
+  });
+
+  it("non-Fish providers are unaffected because batchSpeech defaults off", async () => {
+    const synthTexts = [];
+    await runTurn({
+      synthesize: async (text) => {
+        synthTexts.push(text);
+        return { buffer: wavBuffer(), contentType: "audio/wav" };
+      },
+    });
+    expect(synthTexts).toEqual(["Hello there.", "Second line."]);
+  });
+});
+
