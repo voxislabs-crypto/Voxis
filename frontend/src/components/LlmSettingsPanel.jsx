@@ -39,7 +39,8 @@ const FISH_VOICE_PRESETS = [
 ];
 
 const FISH_MODEL_PRESETS = [
-  { id: "s2.1-pro-free", label: "s2.1-pro-free ($0)" },
+  { id: "fish-audio/s3-pro", label: "s3-pro (Gateway, free through 2026-12-31)" },
+  { id: "fish-audio/s3-pro-free", label: "s3-pro-free (slower free endpoint)" },
 ];
 
 function ttsVoicePresets(providerId) {
@@ -339,7 +340,7 @@ function getTtsModelHelpText(providerId, options, providerName) {
   }
 
   if (providerId === "fish") {
-    return "Keep s2.1-pro-free. A blank or unknown model stays on that free model. A paid model is sent only when FISH_ALLOW_PAID_MODEL is set on the server.";
+    return "Speech uses Vercel AI Gateway. fish-audio/s3-pro is free through 2026-12-31. Set FISH_GATEWAY_MODEL to swap the model string after that. fish-audio/s3-pro-free is the slower free endpoint.";
   }
 
   return options?.error || `Auto-loaded from your ${providerName || "provider"} key when available.`;
@@ -1747,7 +1748,7 @@ export default function LlmSettingsPanel({ onStatus }) {
           <span className="settings-section-tag">Speech To Text</span>
           <h3>STT Runtime</h3>
           <p className="settings-section-copy">
-            Configure voice transcription provider used by the new /stt/transcribe endpoint.
+            Live-call finals and /stt/transcribe use Fish Audio Transcribe 2 Pro with the keyterms Voxis and Ara. Keyterm-bearing requests go straight to the Fish Audio ASR endpoint; the Vercel AI Gateway URL, model, and key fields below are not sent for those. The enabled switch still turns that request off.
           </p>
         </div>
         <div className="llm-grid">
