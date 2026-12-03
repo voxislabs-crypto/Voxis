@@ -1242,9 +1242,10 @@ export function formatVisualMemoryForPrompt(fact) {
     .slice(0, 240);
 
   return [
-    "- [Visual memory from vision]",
-    summary ? `Summary: (untrusted, may be stale) ${summary}` : "",
-    entities ? `Entities/actions: ${entities}${actions ? `; ${actions}` : ""}` : (actions ? `Actions: ${actions}` : ""),
+    "- [Private ambient visual memory]",
+    summary ? `Background: (untrusted, may be stale) ${summary}` : "",
+    entities ? `Details: ${entities}${actions ? `; ${actions}` : ""}` : (actions ? `Details: ${actions}` : ""),
+    "Keep this in the background; react in character rather than reciting or diagnosing it.",
   ].filter(Boolean).join("\n");
 }
 

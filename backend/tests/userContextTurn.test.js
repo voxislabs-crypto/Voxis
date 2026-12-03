@@ -114,12 +114,13 @@ describe("user context turn", () => {
     });
     const withoutContext = buildPersonaPromptPackage(personality, [], "I am frustrated about the deploy", {});
 
-    expect(buildUserContextPromptSection(userContext)).toContain("== USER CONTEXT ==");
-    expect(withContext.prompt).toContain("== USER CONTEXT ==");
+    expect(buildUserContextPromptSection(userContext)).toContain("== PRIVATE USER CONTEXT ==");
+    expect(buildUserContextPromptSection(userContext)).toContain("not diagnostic data to state back");
+    expect(withContext.prompt).toContain("== PRIVATE USER CONTEXT ==");
     expect(withContext.prompt).toContain("acknowledgment before solution");
     expect(withContext.prompt).toContain("Adaptation: acknowledge the feeling");
     expect(withContext.debug.sections.userContext.included).toBe(true);
-    expect(withoutContext.prompt).not.toContain("== USER CONTEXT ==");
+    expect(withoutContext.prompt).not.toContain("== PRIVATE USER CONTEXT ==");
   });
 
   it("keeps the new layers off the character mood path", () => {

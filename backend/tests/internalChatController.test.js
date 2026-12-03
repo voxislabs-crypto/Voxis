@@ -292,7 +292,7 @@ describe("internalChatHandler", () => {
     const [llmMessages] = mockGenerateChatCompletionWithMeta.mock.calls[0];
     expect(llmMessages).toContainEqual(expect.objectContaining({
       role: "system",
-      content: expect.stringContaining("== LIVE VISION CONTEXT =="),
+      content: expect.stringContaining("== PRIVATE LIVE VISION CONTEXT =="),
     }));
     expect(llmMessages.at(-1)).toEqual({
       role: "user",

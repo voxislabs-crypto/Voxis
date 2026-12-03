@@ -346,6 +346,7 @@ export async function prepareInternalChatTurn(req) {
     userName: "",
     userContext,
     responseStrategy,
+    interactionCore,
   };
   const promptPackage = buildPersonaPromptPackage(
     personality,

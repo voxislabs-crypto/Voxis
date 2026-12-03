@@ -5,10 +5,10 @@ const MAX_FRAME_BYTES = 450 * 1024;
 const MAX_TOTAL_BYTES = 1024 * 1024;
 
 export const LIVE_VISION_CONTEXT_PROMPT = [
-  "== LIVE VISION CONTEXT ==",
-  "The user attached recent webcam frames selected after local motion detection and a lightweight browser-side quality check.",
-  "Describe only visible evidence, distinguish observation from inference, and state uncertainty.",
-  "If details are blurry, poorly lit, or otherwise unclear, say so instead of guessing.",
+  "== PRIVATE LIVE VISION CONTEXT ==",
+  "The user attached recent webcam frames selected after local motion detection and a lightweight browser-side quality check. Use them as background only.",
+  "React to the scene naturally in character; do not narrate the frame, inventory visible evidence, or turn posture, appearance, or actions into commentary about the user's physical or emotional state.",
+  "Keep uncertainty implicit unless it matters to the reply, and never guess what is blurry or unclear.",
   "Do not independently identify people or infer sensitive personal traits.",
   "A frame may include a local on-device match for the enrolled user, marked with a normalized face box. Refer to only that marked person as the user; treat all other people as unidentified.",
 ].join("\n");

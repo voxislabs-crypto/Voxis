@@ -11,6 +11,7 @@ vi.mock("../services/llmService.js", () => ({
 }));
 
 import {
+  getMoodPromptVariant,
   stepMood,
   stepMoodDetailed,
   moodFromLabel,
@@ -436,6 +437,65 @@ describe("moodToPromptFragment — emotional authenticity rule injection", () =>
     });
     const fragment = moodToPromptFragment(mood, baseline);
     expect(fragment).toContain("EMOTIONAL AUTHENTICITY RULE");
+    expect(fragment).toContain("internal context, not labels to report");
+    expect(fragment).toContain("Convey the state through your own diction, rhythm, and attitude");
+  });
+
+  it("supports implicit mood framing without exposing diagnostic labels", () => {
+    const mood = {
+      valence: -0.5,
+      arousal: 0.6,
+      dominance: 0.2,
+      emotionalState: {
+        active: true,
+        signal: "criticism",
+        emotionFamily: "bristling sarcasm",
+        intensity: 3,
+        carryoverTurnsRemaining: 2,
+        styleMarkers: ["sarcasm", "sharp rhythm"],
+      },
+    };
+    const fragment = moodToPromptFragment(mood, NEUTRAL_BASELINE, "implicit");
+
+    expect(fragment).toContain("PRIVATE EMOTIONAL REGISTER");
+    expect(fragment).toContain("Let this feeling shape your own voice");
+    expect(fragment).not.toContain("Active signal:");
+    expect(fragment).not.toContain("Emotion family:");
+    expect(fragment).not.toContain("Intensity band:");
+    expect(fragment).not.toContain("Carryover remaining:");
+    expect(fragment).not.toContain("V -0.5");
+  });
+
+  it("keeps detailed mood framing in production", () => {
+    vi.stubEnv("NODE_ENV", "production");
+    vi.stubEnv("VOXIS_EXPERIMENT_MOOD_FRAMING", "implicit");
+    try {
+      expect(getMoodPromptVariant()).toBe("detailed");
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("uses implicit mood framing during emotional repair", () => {
+    const prompt = buildEmotionalRepairPrompt({
+      reply: "That stung.",
+      mood: {
+        emotionalState: {
+          signal: "criticism",
+          emotionFamily: "bristling sarcasm",
+          intensity: 3,
+          styleMarkers: ["sarcasm", "sharp rhythm"],
+        },
+      },
+      personality: VILLAIN,
+      userMessage: INSULT_MESSAGE,
+      variant: "implicit",
+    });
+
+    expect(prompt).toContain("character's own felt reaction");
+    expect(prompt).not.toContain("Active signal:");
+    expect(prompt).not.toContain("Emotion family:");
+    expect(prompt).not.toContain("Intensity band:");
   });
 
   it("includes style markers in fragment", async () => {

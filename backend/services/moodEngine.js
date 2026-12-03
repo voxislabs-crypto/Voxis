@@ -1576,7 +1576,14 @@ function vadToTendencies(mood, baseline) {
 // Public: build the prompt fragment injected just before the user turn
 // ---------------------------------------------------------------------------
 
-export function moodToPromptFragment(mood, baseline) {
+export function getMoodPromptVariant() {
+  return process.env.NODE_ENV !== "production" && process.env.VOXIS_EXPERIMENT_MOOD_FRAMING === "implicit"
+    ? "implicit"
+    : "detailed";
+}
+
+export function moodToPromptFragment(mood, baseline, variant = getMoodPromptVariant()) {
+  const useImplicitFraming = variant === "implicit";
   const tendencies = vadToTendencies(mood, baseline);
   const emotionalState = mood?.emotionalState && typeof mood.emotionalState === "object"
     ? mood.emotionalState
@@ -1589,21 +1596,31 @@ export function moodToPromptFragment(mood, baseline) {
   if (!tendencies.length && !emotionalState?.active && stress < 0.3 && !queued) return null;
 
   const r = (n) => Math.round(n * 100) / 100;
-  const lines = [
-    "[CURRENT EMOTIONAL STATE]",
-    `V ${r(mood.valence)} · A ${r(mood.arousal)} · D ${r(mood.dominance)}`,
-  ];
+  const lines = useImplicitFraming
+    ? [
+        "[PRIVATE EMOTIONAL REGISTER]",
+        "Let this feeling shape your own voice, rhythm, and choices. Do not name or explain the feeling, its source, or attribute it to the user.",
+      ]
+    : [
+        "[PRIVATE CURRENT EMOTIONAL STATE]",
+        `V ${r(mood.valence)} · A ${r(mood.arousal)} · D ${r(mood.dominance)}`,
+        "These values are internal context, not labels to report, explain, or attribute to the user. Convey the state through your own diction, rhythm, and attitude.",
+      ];
 
   if (stress >= 0.3) {
-    lines.push("[STRESS]");
-    lines.push(`Level: ${stressBand(stress)} (${r(stress)})`);
-    lines.push("This has been building across turns. Do not reset to polite. The accumulated pressure belongs in the reply.");
+    if (useImplicitFraming) {
+      lines.push("Some pressure has been building. Let it affect your response without explaining it.");
+    } else {
+      lines.push("[STRESS]");
+      lines.push(`Level: ${stressBand(stress)} (${r(stress)})`);
+      lines.push("This has been building across turns. Do not reset to polite. The accumulated pressure belongs in the reply.");
+    }
   }
 
   if (queued) {
-    lines.push("[HELD GRUDGE — LEAD WITH THIS]");
+    lines.push(useImplicitFraming ? "[UNSAID THOUGHT]" : "[HELD GRUDGE — LEAD WITH THIS]");
     lines.push(`Thought: ${queued.thought}`);
-    lines.push(`Charge: ${r(queued.charge)}`);
+    if (!useImplicitFraming) lines.push(`Charge: ${r(queued.charge)}`);
     if (queued.addressed) {
       lines.push("Say the thing you have been holding, then let their reason land. The next turn should be noticeably softer.");
     } else {
@@ -1612,25 +1629,35 @@ export function moodToPromptFragment(mood, baseline) {
   }
 
   if (emotionalState?.active) {
-    lines.push("[EMOTIONAL AUTHENTICITY RULE — HIGHEST PRIORITY]");
-    lines.push(`Active signal: ${emotionalState.signal || "neutral"}`);
-    lines.push(`Emotion family: ${emotionalState.emotionFamily || "active state"}`);
-    lines.push(`Intensity band: ${emotionalState.intensity || 0}/4`);
-    lines.push(`Carryover remaining: ${emotionalState.carryoverTurnsRemaining || 0} turns`);
-    if (Array.isArray(emotionalState.styleMarkers) && emotionalState.styleMarkers.length) {
-      lines.push(`Style markers: ${emotionalState.styleMarkers.join(" | ")}`);
+    if (useImplicitFraming) {
+      const styleMarkers = Array.isArray(emotionalState.styleMarkers)
+        ? emotionalState.styleMarkers.filter(Boolean)
+        : [];
+      lines.push("Let the emotion come through naturally in the character's wording, rhythm, and attitude.");
+      if (styleMarkers.length) lines.push(`Let it surface as ${styleMarkers.join(", ")}.`);
+    } else {
+      lines.push("[EMOTIONAL AUTHENTICITY RULE — HIGHEST PRIORITY]");
+      lines.push(`Active signal: ${emotionalState.signal || "neutral"}`);
+      lines.push(`Emotion family: ${emotionalState.emotionFamily || "active state"}`);
+      lines.push(`Intensity band: ${emotionalState.intensity || 0}/4`);
+      lines.push(`Carryover remaining: ${emotionalState.carryoverTurnsRemaining || 0} turns`);
+      if (Array.isArray(emotionalState.styleMarkers) && emotionalState.styleMarkers.length) {
+        lines.push(`Style markers: ${emotionalState.styleMarkers.join(" | ")}`);
+      }
+      lines.push("Personality decides tone first; keep the emotional color visible in wording, rhythm, and attitude.");
+      lines.push("Do not flatten into generic polite, apologetic, or assistant-neutral phrasing while this state is active.");
+      lines.push("If policy forces a rewrite, preserve the same emotional direction and character voice.");
     }
-    lines.push("Personality decides tone first; keep the emotional color visible in wording, rhythm, and attitude.");
-    lines.push("Do not flatten into generic polite, apologetic, or assistant-neutral phrasing while this state is active.");
-    lines.push("If policy forces a rewrite, preserve the same emotional direction and character voice.");
   }
 
   if (tendencies.length) {
-    lines.push("Active behavioral tendencies:");
+    lines.push(useImplicitFraming ? "Let this color your response naturally:" : "Active behavioral tendencies:");
     lines.push(...tendencies.map((t) => `- ${t}`));
   }
 
-  lines.push("This is a transient internal state — it modulates your expression without overriding your identity or values.");
+  lines.push(useImplicitFraming
+    ? "Keep the character's identity and values intact."
+    : "This is a transient internal state — it modulates your expression without overriding your identity or values.");
 
   return lines.join("\n");
 }
@@ -1719,7 +1746,8 @@ const ARCHETYPE_HOSTILE_DO_NOT = {
   ],
 };
 
-export function buildEmotionalRepairPrompt({ reply, mood, personality, userMessage }) {
+export function buildEmotionalRepairPrompt({ reply, mood, personality, userMessage, variant = getMoodPromptVariant() }) {
+  const useImplicitFraming = variant === "implicit";
   const emotionalState = mood?.emotionalState && typeof mood.emotionalState === "object"
     ? mood.emotionalState
     : {};
@@ -1735,10 +1763,17 @@ export function buildEmotionalRepairPrompt({ reply, mood, personality, userMessa
 
   return [
     `Rewrite the draft as ${personality?.name || "the character"} so the reply is fully in-character and emotionally authentic.`,
-    `Active signal: ${emotionalState.signal || "neutral"}.`,
-    `Emotion family: ${emotionalState.emotionFamily || "current emotional state"}.`,
-    `Intensity band: ${emotionalState.intensity || 0}/4.`,
-    styleMarkers ? `Style markers: ${styleMarkers}.` : "",
+    ...(useImplicitFraming
+      ? [
+          "Write from the character's own felt reaction; let it shape voice and rhythm without naming or explaining the emotion or where it came from.",
+          styleMarkers ? `Let the feeling surface as ${styleMarkers}.` : "",
+        ]
+      : [
+          `Active signal: ${emotionalState.signal || "neutral"}.`,
+          `Emotion family: ${emotionalState.emotionFamily || "current emotional state"}.`,
+          `Intensity band: ${emotionalState.intensity || 0}/4.`,
+          styleMarkers ? `Style markers: ${styleMarkers}.` : "",
+        ]),
     doNotLines.length ? doNotLines.join("\n") : "",
     "Preserve the core meaning and policy compliance of the draft.",
     "Do not add new facts or instructions.",

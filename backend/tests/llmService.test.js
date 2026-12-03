@@ -773,10 +773,11 @@ describe("llmService model fallback", () => {
       memoryType: "vision_observation",
       content: "Vision observation: A blue mug sits beside a keyboard.\nEntities: blue mug (object; confidence 0.91)\nActions: sitting beside keyboard (inferred)",
     });
-    expect(visionLine).toContain("[Visual memory from vision]");
+    expect(visionLine).toContain("[Private ambient visual memory]");
     expect(visionLine).toContain("A blue mug sits beside a keyboard.");
     expect(visionLine).toContain("blue mug");
     expect(visionLine).toContain("sitting beside keyboard");
+    expect(visionLine).toContain("react in character rather than reciting or diagnosing it");
 
     expect(formatVisualMemoryForPrompt({
       sourceType: "",

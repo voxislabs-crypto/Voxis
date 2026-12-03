@@ -1,7 +1,8 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   buildInteractionCoreContext,
   buildInteractionCorePromptSection,
+  getInteractionRealityOverlayEnabled,
 } from "../services/interactionCoreService.js";
 
 describe("interaction core", () => {
@@ -16,10 +17,11 @@ describe("interaction core", () => {
 
     expect(context).toMatchObject({
       mode: "scene",
-      grounding: "Recent visual evidence (machine-generated, possibly stale): A mug is beside the keyboard.",
+      grounding: "Ambient visual context (machine-generated, possibly stale): A mug is beside the keyboard.",
       interactionPolicy: { allowVisionQuestion: true, maxCharacterTheatricality: 1 },
     });
     expect(context.constraints).toContain("Keep fictional scene content distinct from claims about the real world.");
+    expect(buildInteractionCorePromptSection(context)).toContain("Private ambient context");
   });
 
   it("defaults to revisable mixed mode with explicit real-human constraints", () => {
@@ -53,9 +55,36 @@ describe("interaction core", () => {
       personaFrameOverlaysReality: true,
       userIsAlwaysReal: true,
     });
-    expect(section).toContain("a lens on reality; address the actual person and situation");
+    expect(section).toContain("a lens on reality; address the actual person and situation directly");
+    expect(section).toContain("without defaulting to careful, clinical, or therapeutic phrasing");
     expect(section).toContain("not a character from the persona's original story or realm");
     expect(section).toContain("NPC, sidekick or stand-in");
+    expect(section).toContain("do not recite observations or analyze the user's body or mental state");
+  });
+
+  it("can omit the explicit reality overlay while retaining factual and vision constraints", () => {
+    const context = buildInteractionCoreContext({
+      requestedMode: "mixed",
+      realityOverlayEnabled: false,
+    });
+    const section = buildInteractionCorePromptSection(context);
+
+    expect(context.interactionPolicy.realityOverlayEnabled).toBe(false);
+    expect(section).not.toContain("user is always real");
+    expect(section).not.toContain("Treat the user as a real person");
+    expect(section).not.toContain("a lens on reality");
+    expect(section).toContain("Do not invent real-world facts");
+    expect(section).toContain("Keep visual observations in the background");
+  });
+
+  it("keeps the reality overlay enabled in production", () => {
+    vi.stubEnv("NODE_ENV", "production");
+    vi.stubEnv("VOXIS_EXPERIMENT_REALITY_OVERLAY", "off");
+    try {
+      expect(getInteractionRealityOverlayEnabled()).toBe(true);
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it("allows invited scene roles without assigning the user a written character", () => {

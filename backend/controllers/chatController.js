@@ -33,6 +33,7 @@ import {
 import { writeExtractedPersonalityMemories } from "../services/personalityMemoryWrite.js";
 import {
   moodFromLabel,
+  getMoodPromptVariant,
   moodToPromptFragment,
   moodToLabel,
   shouldRegenerateEmotionalResponse,
@@ -1322,6 +1323,10 @@ export async function chatHandler(req, res, next) {
       visionObservations: workingVisionObservations,
       allowVisionQuestion: Boolean(targetedVisionQuestion),
     });
+    const promptExperiments = {
+      realityOverlay: interactionCore.interactionPolicy.realityOverlayEnabled ? "on" : "off",
+      moodFraming: getMoodPromptVariant(),
+    };
     streamedDebugData.visionQuestion = {
       enabled: Boolean(targetedVisionQuestion),
       askedThisTurn: Boolean(targetedVisionQuestion),
@@ -1657,6 +1662,7 @@ export async function chatHandler(req, res, next) {
       residualNoteInjected: Boolean(residualNote),
       microVariationInjected: Boolean(microVariation.note),
       singingInstructionInjected: Boolean(singingInstruction),
+      promptExperiments,
       historyMessages: history.length,
       visionFramesAttached: visionFrames.length,
       memoryExtractionSkippedForVision: visionFrames.length > 0,
@@ -2071,6 +2077,7 @@ export async function chatHandler(req, res, next) {
         rateLimitFallbackDelivered: Boolean(rateLimit?.fallbackDelivered),
         emotionalRepairApplied,
         cadenceRegulationAdjusted: cadenceRegulation.adjusted,
+        promptExperiments,
       },
     };
 

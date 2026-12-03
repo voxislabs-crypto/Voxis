@@ -9,8 +9,8 @@ export function buildUserContextPromptSection(userContext) {
   if (!userContext || typeof userContext !== "object") return "";
 
   const lines = [
-    "== USER CONTEXT ==",
-    "This is read-only context about the user. It does not change your own mood or identity.",
+    "== PRIVATE USER CONTEXT ==",
+    "This is background for the persona, not diagnostic data to state back. Do not label, analyze, or explain the user's affect or inferred state. Respond naturally in character and let relevant context shape your own reaction.",
   ];
   const affect = userContext.affect;
   if (affect && typeof affect === "object") {
