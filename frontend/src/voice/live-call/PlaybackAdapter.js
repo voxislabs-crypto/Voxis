@@ -34,7 +34,7 @@ function srcIs(audio, url) {
 
 const PLAY_START_TIMEOUT_MS = 8000;
 const PLAYBACK_WATCHDOG_SLACK_MS = 1000;
-const PLAYBACK_WATCHDOG_LIMIT_MS = 45000;
+const UNKNOWN_DURATION_WATCHDOG_MS = 45000;
 
 export function createLiveCallPlaybackAdapter({
   createAudioElement = defaultCreateAudioElement,
@@ -309,6 +309,7 @@ export function createLiveCallPlaybackAdapter({
     const clip = ++clipSerial;
     let heard = false;
     let clipFinished = false;
+    let lastWatchdogPosition = 0;
     clearClipTimers();
     prepareClip(audio, url, playbackRate);
 
@@ -330,9 +331,17 @@ export function createLiveCallPlaybackAdapter({
       }
       const duration = Number(audio.duration);
       const rate = Number(audio.playbackRate) > 0 ? Number(audio.playbackRate) : 1;
+      const position = Number.isFinite(Number(audio.currentTime)) ? Number(audio.currentTime) : 0;
+      lastWatchdogPosition = position;
+      if (watchdogAudio && watchdogListener) {
+        watchdogAudio.removeEventListener?.("loadedmetadata", watchdogListener);
+        watchdogAudio.removeEventListener?.("durationchange", watchdogListener);
+        watchdogAudio = null;
+        watchdogListener = null;
+      }
       let waitMs = null;
       if (Number.isFinite(duration) && duration > 0) {
-        waitMs = Math.min(PLAYBACK_WATCHDOG_LIMIT_MS, Math.ceil((duration / rate) * 1000) + PLAYBACK_WATCHDOG_SLACK_MS);
+        waitMs = Math.ceil((Math.max(0, duration - position) / rate) * 1000) + PLAYBACK_WATCHDOG_SLACK_MS;
       } else if (typeof audio.addEventListener === "function") {
         const onMeta = () => {
           try {
@@ -351,7 +360,7 @@ export function createLiveCallPlaybackAdapter({
         watchdogListener = onMeta;
         audio.addEventListener("loadedmetadata", onMeta);
         audio.addEventListener("durationchange", onMeta);
-        waitMs = PLAYBACK_WATCHDOG_LIMIT_MS;
+        waitMs = UNKNOWN_DURATION_WATCHDOG_MS;
       }
       if (waitMs == null) {
         return;
@@ -359,6 +368,12 @@ export function createLiveCallPlaybackAdapter({
       clearHandle(watchdogTimer);
       watchdogTimer = scheduleStall?.(() => {
         watchdogTimer = null;
+        if (clip !== clipSerial || token !== playToken || clipFinished) return;
+        const currentPosition = Number(audio.currentTime);
+        if (!audio.ended && Number.isFinite(currentPosition) && currentPosition > lastWatchdogPosition) {
+          armWatchdog();
+          return;
+        }
         if (requirePlaybackEvidence) {
           failPlayback(new Error("The reply audio did not finish."), playToken, turnIdValue, startedAt);
         } else {

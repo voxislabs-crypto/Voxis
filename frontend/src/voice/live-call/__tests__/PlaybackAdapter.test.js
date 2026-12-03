@@ -346,6 +346,75 @@ test("a missing ended event still releases the call after the clip duration", as
   assert.equal(adapter.isPlaying(), false);
 });
 
+test("plays a long reply for its full duration and only acknowledges its actual end", async () => {
+  const pending = [];
+  const delivered = [];
+  const { adapter, element, state } = createPlaybackAdapter({
+    requirePlaybackEvidence: true,
+    getPlaybackRate: () => 1,
+    onSegmentDelivered: (segment) => delivered.push(segment),
+    scheduleStall: (fn, ms) => { pending.push({ fn, ms }); return pending.length - 1; },
+    clearStall: (id) => { pending[id] = null; },
+  });
+  element.duration = 90;
+  adapter.enqueueSegment({ url: "blob:long-reply", turnId: "long", index: 0, text: "Full reply." });
+  adapter.completeTurn("long");
+  await flush();
+  const timer = pending.find((entry) => entry?.ms > 8000);
+  assert.equal(timer.ms, 91000);
+  assert.equal(adapter.isPlaying(), true);
+  assert.deepEqual(delivered, []);
+  element.currentTime = 90;
+  element.onended();
+  assert.equal(state.errors.length, 0);
+  assert.equal(state.ended.length, 1);
+  assert.equal(delivered.length, 1);
+});
+
+test("a watchdog rechecks playback that is still progressing", async () => {
+  const pending = [];
+  const { adapter, element, state } = createPlaybackAdapter({
+    requirePlaybackEvidence: true,
+    getPlaybackRate: () => 1,
+    scheduleStall: (fn, ms) => { pending.push({ fn, ms }); return pending.length - 1; },
+    clearStall: (id) => { pending[id] = null; },
+  });
+  element.duration = 60;
+  adapter.start("blob:slow-reply", "slow");
+  await flush();
+  const timer = pending.find((entry) => entry?.ms === 61000);
+  element.currentTime = 30;
+  timer.fn();
+  assert.equal(adapter.isPlaying(), true);
+  assert.equal(state.errors.length, 0);
+  assert.equal(pending.at(-1).ms, 31000);
+  element.currentTime = 60;
+  element.onended();
+  assert.equal(state.ended.length, 1);
+});
+
+test("unknown-duration audio keeps playing while it makes progress", async () => {
+  const pending = [];
+  const { adapter, element, state } = createPlaybackAdapter({
+    requirePlaybackEvidence: true,
+    scheduleStall: (fn, ms) => { pending.push({ fn, ms }); return pending.length - 1; },
+    clearStall: (id) => { pending[id] = null; },
+  });
+  element.addEventListener = () => {};
+  element.removeEventListener = () => {};
+  element.duration = NaN;
+  adapter.start("blob:unknown", "unknown");
+  await flush();
+  const timer = pending.find((entry) => entry?.ms === 45000);
+  element.currentTime = 40;
+  timer.fn();
+  assert.equal(adapter.isPlaying(), true);
+  assert.equal(state.errors.length, 0);
+  assert.equal(pending.at(-1).ms, 45000);
+  element.onended();
+  assert.equal(state.ended.length, 1);
+});
+
 test("does not acknowledge a segment when playback completion cannot be verified", async () => {
   const pending = [];
   const delivered = [];
