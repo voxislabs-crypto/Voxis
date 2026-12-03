@@ -184,7 +184,17 @@ export function textAfterWake(text, phrase) {
 // Chrome it then ends the session. That gap is not the user going quiet.
 // The live call keeps collecting until this much silence passes while the
 // recognizer is actually listening, then sends one final transcript.
-export const LIVE_CALL_ENDPOINT_SILENCE_MS = 1000;
+const DEFAULT_LIVE_CALL_ENDPOINT_SILENCE_MS = 2200;
+
+function configuredEndpointSilenceMs() {
+  const configured = Number(import.meta.env?.VITE_LIVE_CALL_ENDPOINT_SILENCE_MS);
+  if (!Number.isFinite(configured) || configured <= 0) {
+    return DEFAULT_LIVE_CALL_ENDPOINT_SILENCE_MS;
+  }
+  return Math.min(5000, Math.max(1000, configured));
+}
+
+export const LIVE_CALL_ENDPOINT_SILENCE_MS = configuredEndpointSilenceMs();
 
 function normalizeEchoText(value) {
   return String(value || "")
@@ -493,6 +503,8 @@ export function createLiveKitVoiceSession({
       } else {
         assistantTurn.status = "interrupted";
         assistantTurn.interruptedAt = new Date(now()).toISOString();
+        assistantTurn.interjectionText = "";
+        assistantTurn.interjectionFinal = false;
         interruptedTurn = assistantTurn;
       }
       reconcileForActiveTurn = null;
@@ -578,6 +590,7 @@ export function createLiveKitVoiceSession({
     interruptedTurn = null;
     if (previousInterruptedTurn) {
       previousInterruptedTurn.interjectionText = transcript;
+      previousInterruptedTurn.interjectionFinal = true;
     }
     reconcileForActiveTurn = previousInterruptedTurn;
     if (trackDelivery) {
@@ -588,6 +601,8 @@ export function createLiveKitVoiceSession({
         fullText: null,
         committedText: "",
         committedSegmentIds: [],
+        interjectionText: "",
+        interjectionFinal: false,
       };
       assistantTurns.set(turnId, assistantTurn);
       if (assistantTurns.size > 40) assistantTurns.delete(assistantTurns.keys().next().value);
@@ -1062,7 +1077,7 @@ export function createLiveKitVoiceSession({
       // waits the configured commit delay, so the next phrase can append.
       scheduleEndpoint(true, { endpointed: segment ? false : endpointed });
     } else {
-      scheduleEndpoint(false);
+      clearEndpoint();
     }
   }
 

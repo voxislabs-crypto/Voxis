@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 
 import {
   LIVEKIT_TURN_POLICY,
+  LIVE_CALL_ENDPOINT_SILENCE_MS,
   containsWake,
   createLiveCallHearing,
   createLiveKitVoiceSession,
@@ -137,12 +138,15 @@ test("freezes an interrupted draft and passes acknowledged speech and interjecti
     committedText: "",
     committedSegmentIds: [],
     interruptedAt: new Date(timers.now()).toISOString(),
+    interjectionText: "",
+    interjectionFinal: false,
   });
   session.noteSegmentAcknowledged({ turnId: firstTurn.turnId, segmentId: "s0", text: "First." });
   session.noteTranscript({ text: "Wait, change it", final: true });
   timers.advance(600);
   await flushMicrotasks();
   assert.equal(calls[1].previousInterruptedTurn.interjectionText, "Wait, change it");
+  assert.equal(calls[1].previousInterruptedTurn.interjectionFinal, true);
   assert.equal(calls[1].previousInterruptedTurn.fullText, "First. Unheard");
   assert.equal(calls[1].previousInterruptedTurn.committedText, "First.");
   assert.deepEqual(calls[1].previousInterruptedTurn.committedSegmentIds, ["s0"]);
@@ -470,12 +474,133 @@ test("keeps silence already accumulated across a recognizer restart and commits 
   timers.advance(1000);
   assert.equal(calls, 0);
   hearing.resumeListening();
-  timers.advance(99);
+  timers.advance(LIVE_CALL_ENDPOINT_SILENCE_MS - 901);
   assert.equal(calls, 0);
   timers.advance(1);
   await flushMicrotasks();
   assert.equal(calls, 1);
 
+  session.stop();
+});
+
+test("accumulates three speech segments across natural pauses and recognizer restarts", async () => {
+  const timers = createFakeTimers();
+  const transcripts = [];
+  const session = createLiveKitVoiceSession({
+    turn: async ({ transcript }) => {
+      transcripts.push(transcript);
+      return { text: "Understood.", audioUrl: "/a" };
+    },
+    setTimer: timers.setTimer,
+    clearTimer: timers.clearTimer,
+    now: timers.now,
+  });
+  const hearing = createLiveCallHearing({
+    now: timers.now,
+    setTimer: timers.setTimer,
+    clearTimer: timers.clearTimer,
+    onTranscript: (utterance) => session.noteTranscript(utterance),
+  });
+
+  hearing.pushResults([{ 0: { transcript: "hey voxis I wanted to tell you something." }, isFinal: true }]);
+  hearing.pushResults([{ 0: { transcript: "hey voxis I wanted to tell you something." }, isFinal: true }]);
+  timers.advance(1500);
+  hearing.finishSegment();
+  hearing.resumeListening();
+
+  hearing.pushResults([{ 0: { transcript: "It concerns the new vision system." }, isFinal: true }]);
+  timers.advance(1500);
+  hearing.finishSegment();
+  hearing.resumeListening();
+
+  hearing.pushResults([{ 0: { transcript: "And how it affects persona continuity." }, isFinal: true }]);
+  timers.advance(LIVE_CALL_ENDPOINT_SILENCE_MS);
+  await flushMicrotasks();
+
+  assert.deepEqual(transcripts, [
+    "I wanted to tell you something. It concerns the new vision system. And how it affects persona continuity.",
+  ]);
+  session.stop();
+});
+
+test("starts a new turn id after a completed conversational turn", async () => {
+  const timers = createFakeTimers();
+  const calls = [];
+  const session = createLiveKitVoiceSession({
+    turn: async (args) => {
+      calls.push(args);
+      return { text: `Reply to ${args.transcript}.`, audioUrl: "/a" };
+    },
+    policy: { wakePhrase: "" },
+    setTimer: timers.setTimer,
+    clearTimer: timers.clearTimer,
+    now: timers.now,
+  });
+
+  session.noteTranscript({ text: "First topic", final: true, endpointed: true });
+  timers.advance(0);
+  await flushMicrotasks();
+  session.notifyPlaybackEnded();
+  session.noteTranscript({ text: "A separate question", final: true, endpointed: true });
+  timers.advance(0);
+  await flushMicrotasks();
+
+  assert.equal(calls.length, 2);
+  assert.notEqual(calls[0].turnId, calls[1].turnId);
+  assert.deepEqual(calls[1].messages, [
+    { role: "user", content: "First topic" },
+    { role: "assistant", content: "Reply to First topic." },
+  ]);
+  session.stop();
+});
+
+test("accumulates multi-segment interjection while interrupted-turn recovery is pending", async () => {
+  const timers = createFakeTimers();
+  const calls = [];
+  let interruptedTurnId;
+  const session = createLiveKitVoiceSession({
+    turn: async (args) => {
+      calls.push(args);
+      if (calls.length === 1) {
+        interruptedTurnId = args.turnId;
+        args.onTextDelta("The first point is delivered. The next point is");
+        args.beginSpeaking();
+        return { text: "The first point is delivered. The next point is", streamed: true };
+      }
+      return { text: "I understand.", streamed: true };
+    },
+    trackDelivery: true,
+    policy: { wakePhrase: "" },
+    setTimer: timers.setTimer,
+    clearTimer: timers.clearTimer,
+    now: timers.now,
+  });
+
+  session.noteTranscript({ text: "Explain the system", final: true, endpointed: true });
+  timers.advance(0);
+  await flushMicrotasks();
+  session.noteSegmentDelivered({ turnId: interruptedTurnId, segmentId: "s0", text: "The first point is delivered." });
+  session.noteSegmentAcknowledged({ turnId: interruptedTurnId, segmentId: "s0", text: "The first point is delivered." });
+
+  session.noteSpeechStart({ utteranceId: 1 });
+  session.notePartial("Wait, I have a question", { utteranceId: 1 });
+  session.noteSegment({ text: "Wait, I have a question", utteranceId: 1, final: true });
+  timers.advance(300);
+  session.noteSpeechStart({ utteranceId: 2 });
+  session.notePartial("about the first point", { utteranceId: 2 });
+  session.noteSegment({ text: "about the first point", utteranceId: 2, final: true });
+  timers.advance(500);
+  await flushMicrotasks();
+
+  assert.equal(calls[1].transcript, "Wait, I have a question about the first point");
+  assert.equal(calls[1].previousInterruptedTurn.interjectionText, calls[1].transcript);
+  assert.equal(calls[1].previousInterruptedTurn.interjectionFinal, true);
+  assert.equal(calls[1].previousInterruptedTurn.status, "interrupted");
+  assert.equal(calls[1].previousInterruptedTurn.committedText, "The first point is delivered.");
+  assert.deepEqual(calls[1].messages.at(-1), {
+    role: "assistant",
+    content: "[Partial] The first point is delivered.",
+  });
   session.stop();
 });
 
