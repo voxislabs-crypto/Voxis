@@ -43,6 +43,14 @@ export default defineConfig(({ command }) => ({
         changeOrigin: true,
         secure: false,
       },
+      // Visual memory is mounted on the backend at /api/visual-memory.
+      // The generic /api proxy strips the prefix, so give this mount its own
+      // entry (like /api/internal and /api/voxis) and forward the path intact.
+      "/api/visual-memory": {
+        target: backendUrl,
+        changeOrigin: true,
+        secure: false,
+      },
       "/api": {
         target: backendUrl,
         changeOrigin: true,
