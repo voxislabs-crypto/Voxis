@@ -1,5 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { createPortal } from "react-dom";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { useAuth } from "@clerk/react";
 import { useAuthFetch } from "../hooks/useAuthFetch.js";
 import { getApiErrorMessage, readApiResponsePayload } from "../lib/apiResponse.js";
@@ -1803,10 +1802,15 @@ const chatStyles = `
   }
 
   .composer {
+    position: relative;
     grid-column: 1 / -1;
     padding: 14px 18px 18px;
     border-top: 1px solid rgba(0, 234, 255, 0.08);
     background: rgba(0, 234, 255, 0.02);
+  }
+
+  .composer.has-context-meter {
+    padding-bottom: 34px;
   }
 
   .composer textarea {
@@ -1838,34 +1842,51 @@ const chatStyles = `
   }
 
   .context-meter {
-    position: relative;
+    position: absolute;
     z-index: 4;
-    width: min(280px, 100%);
-    padding: 10px 12px;
-    border-radius: 12px;
+    left: 18px;
+    bottom: 3px;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 140ms ease;
+  }
+
+  .chat-card:hover .context-meter,
+  .chat-card:focus-within .context-meter,
+  .context-meter.is-open {
+    opacity: 1;
+    pointer-events: auto;
+  }
+
+  @media (hover: none) {
+    .context-meter {
+      opacity: 1;
+      pointer-events: auto;
+    }
+  }
+
+  .context-meter-summary {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    width: fit-content;
+    padding: 3px 8px;
     border: 1px solid rgba(0, 234, 255, 0.22);
+    border-radius: 999px;
     background: rgba(4, 12, 26, 0.94);
-    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.32);
-    backdrop-filter: blur(4px);
+    cursor: pointer;
   }
 
-  .composer > .context-meter {
-    grid-column: 1 / -1;
-    width: auto;
+  .context-meter-summary:focus-visible {
+    outline: 2px solid rgba(120, 224, 255, 0.8);
+    outline-offset: 2px;
   }
 
-  .context-meter.is-docked {
-    position: fixed;
-    z-index: 40;
-    width: auto;
-    margin: 0;
-  }
-
-  .context-meter.warn {
+  .context-meter.warn .context-meter-summary {
     border-color: rgba(255, 177, 77, 0.45);
   }
 
-  .context-meter.danger {
+  .context-meter.danger .context-meter-summary {
     border-color: rgba(255, 107, 120, 0.58);
   }
 
@@ -1875,12 +1896,6 @@ const chatStyles = `
     align-items: baseline;
     gap: 10px;
     margin-bottom: 8px;
-  }
-
-  .context-meter-actions {
-    display: inline-flex;
-    align-items: center;
-    gap: 8px;
   }
 
   .context-meter-label {
@@ -1922,32 +1937,11 @@ const chatStyles = `
     font-variant-numeric: tabular-nums;
   }
 
-  .context-meter-info {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 18px;
-    height: 18px;
-    border: 1px solid rgba(135, 222, 255, 0.28);
-    border-radius: 999px;
-    background: rgba(10, 26, 44, 0.92);
-    color: #8fe8ff;
-    font-size: 0.68rem;
-    font-weight: 800;
-    cursor: help;
-  }
-
-  .context-meter-info:focus-visible {
-    outline: 2px solid rgba(120, 224, 255, 0.8);
-    outline-offset: 2px;
-  }
-
   .context-meter-details {
     position: absolute;
     left: 0;
-    right: 0;
-    bottom: calc(100% + 8px);
-    width: auto;
+    bottom: 100%;
+    width: min(280px, calc(100vw - 56px));
     padding: 10px 12px;
     border-radius: 12px;
     border: 1px solid rgba(0, 234, 255, 0.2);
@@ -1959,11 +1953,19 @@ const chatStyles = `
     transition: opacity 140ms ease, transform 140ms ease;
   }
 
-  .context-meter:hover .context-meter-details,
-  .context-meter:focus-within .context-meter-details {
+  .context-meter.is-open .context-meter-details {
     opacity: 1;
     pointer-events: auto;
     transform: translateY(0);
+  }
+
+  @media (hover: hover) {
+    .context-meter:hover .context-meter-details,
+    .context-meter-summary:focus-visible + .context-meter-details {
+      opacity: 1;
+      pointer-events: auto;
+      transform: translateY(0);
+    }
   }
 
   .context-meter-details-title {
@@ -2516,7 +2518,6 @@ export default function ChatWindow({
   const phonePlaybackAdapterRef = useRef(null);
   const phoneBrainRef = useRef(null);
   const phonePlaybackTurnIdRef = useRef(null);
-  const composerRef = useRef(null);
   const personalityIdRef = useRef(personality?.id ?? null);
   personalityIdRef.current = personality?.id ?? null;
   const micAudioContextRef = useRef(null);
@@ -2713,7 +2714,8 @@ export default function ChatWindow({
   );
 
   const activeUsage = liveUsage || latestAssistantUsage;
-  const [contextMeterBox, setContextMeterBox] = useState(null);
+  const [contextMeterOpen, setContextMeterOpen] = useState(false);
+  const contextMeterDetailsId = useId();
   const usagePercent = useMemo(() => {
     const ratio = Number(activeUsage?.percentUsed);
     if (Number.isFinite(ratio) && ratio >= 0) {
@@ -2735,71 +2737,6 @@ export default function ChatWindow({
   const usageSourceLabel = useMemo(() => {
     return activeUsage?.source === "provider" ? "Provider-reported" : "Live estimate";
   }, [activeUsage]);
-
-  useEffect(() => {
-    const composer = composerRef.current;
-    if (!composer || !activeUsage) {
-      setContextMeterBox(null);
-      return undefined;
-    }
-
-    let frame = 0;
-    const measure = () => {
-      frame = 0;
-      const sidebar = document.querySelector(".workspace .sidebar");
-      const anchor = composer.querySelector(".composer-input-wrap") || composer;
-      const sidebarRect = sidebar?.getBoundingClientRect();
-      const anchorRect = anchor.getBoundingClientRect();
-      const sidebarOpen = Boolean(
-        sidebar
-        && !sidebar.classList.contains("collapsed")
-        && sidebarRect
-        && sidebarRect.width >= 220
-        && sidebarRect.right <= anchorRect.left + 8,
-      );
-      if (!sidebarOpen) {
-        setContextMeterBox(null);
-        return;
-      }
-      const next = {
-        top: Math.round(anchorRect.top),
-        left: Math.round(sidebarRect.left + 16),
-        width: Math.round(Math.max(180, sidebarRect.width - 32)),
-      };
-      setContextMeterBox((current) => (
-        current
-        && current.top === next.top
-        && current.left === next.left
-        && current.width === next.width
-          ? current
-          : next
-      ));
-    };
-    const schedule = () => {
-      if (frame) {
-        return;
-      }
-      frame = window.requestAnimationFrame(measure);
-    };
-
-    measure();
-    window.addEventListener("scroll", schedule, true);
-    window.addEventListener("resize", schedule);
-    const observer = new ResizeObserver(schedule);
-    observer.observe(composer);
-    const sidebar = document.querySelector(".workspace .sidebar");
-    if (sidebar) {
-      observer.observe(sidebar);
-    }
-    return () => {
-      window.removeEventListener("scroll", schedule, true);
-      window.removeEventListener("resize", schedule);
-      observer.disconnect();
-      if (frame) {
-        window.cancelAnimationFrame(frame);
-      }
-    };
-  }, [activeUsage, personality?.id]);
 
   const providerBadge = useMemo(() => {
     const chosenEngine = String(
@@ -5536,36 +5473,40 @@ export default function ChatWindow({
 
   const contextMeter = activeUsage ? (
     <div
-      className={`context-meter${usagePercent >= 90 ? " danger" : usagePercent >= 75 ? " warn" : ""}${contextMeterBox ? " is-docked" : ""}`}
-      style={contextMeterBox ? {
-        top: contextMeterBox.top,
-        left: contextMeterBox.left,
-        width: contextMeterBox.width,
-      } : undefined}
-      title="Estimated context window usage for this chat turn."
+      className={`context-meter${usagePercent >= 90 ? " danger" : usagePercent >= 75 ? " warn" : ""}${contextMeterOpen ? " is-open" : ""}`}
+      onBlur={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget)) setContextMeterOpen(false);
+      }}
+      onKeyDown={(event) => {
+        if (event.key === "Escape" && contextMeterOpen) {
+          setContextMeterOpen(false);
+          event.currentTarget.querySelector("button")?.focus();
+        }
+      }}
     >
-      <div className="context-meter-header">
+      <button
+        type="button"
+        className="context-meter-summary"
+        aria-expanded={contextMeterOpen}
+        aria-controls={contextMeterDetailsId}
+        title="Estimated context window usage for this chat turn."
+        onClick={() => setContextMeterOpen((open) => !open)}
+      >
         <span className="context-meter-label">Context Window</span>
-        <span className="context-meter-actions">
+        <span className="context-meter-value">{usagePercent}%</span>
+      </button>
+      <div id={contextMeterDetailsId} className="context-meter-details" aria-hidden={!contextMeterOpen}>
+        <div className="context-meter-header">
+          <span className="context-meter-details-title">Turn Usage Breakdown</span>
           <span className="context-meter-value">{usagePercent}%</span>
-          <button
-            type="button"
-            className="context-meter-info"
-            aria-label="Show context usage details"
-          >
-            i
-          </button>
-        </span>
-      </div>
-      <div className="context-meter-track" aria-hidden="true">
-        <div className="context-meter-fill" style={{ width: `${usagePercent}%` }} />
-      </div>
-      <div className="context-meter-meta">
-        <span>{Number(activeUsage.totalTokens || 0).toLocaleString()} / {Number(activeUsage.maxTokens || 0).toLocaleString()} tokens</span>
-        <span>{String(activeUsage.source || "estimate")}</span>
-      </div>
-      <div className="context-meter-details" role="tooltip">
-        <div className="context-meter-details-title">Turn Usage Breakdown</div>
+        </div>
+        <div className="context-meter-track" aria-hidden="true">
+          <div className="context-meter-fill" style={{ width: `${usagePercent}%` }} />
+        </div>
+        <div className="context-meter-meta">
+          <span>{Number(activeUsage.totalTokens || 0).toLocaleString()} / {Number(activeUsage.maxTokens || 0).toLocaleString()} tokens</span>
+          <span>{String(activeUsage.source || "estimate")}</span>
+        </div>
         <dl className="context-meter-details-grid">
           <dt>Model</dt>
           <dd>{usageModelLabel}</dd>
@@ -6679,17 +6620,14 @@ export default function ChatWindow({
             )}
           </div>
 
-          {contextMeterBox ? createPortal(contextMeter, document.body) : null}
-
           <form
-            ref={composerRef}
-            className={`composer ${isDragging ? "dragging" : ""}`}
+            className={`composer${isDragging ? " dragging" : ""}${activeUsage ? " has-context-meter" : ""}`}
             onSubmit={handleSubmit}
             onDragOver={handleDragOver}
             onDragLeave={handleDragLeave}
             onDrop={handleDrop}
           >
-            {contextMeterBox ? null : contextMeter}
+            {contextMeter}
             {isLiveCallActive ? (
               <div className="live-call-hud">
                 <div className="live-call-hud-head">

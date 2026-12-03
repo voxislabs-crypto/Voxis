@@ -846,7 +846,7 @@ const appStyles = `
     background: #0a1323;
   }
 
-  .main-content button:not(.tab):not(.sidebar-toggle):not(.debug-toggle):not(.context-meter-info):not(.popup-close-btn):not(.house-tree-child):not(.house-tree-parent):not(.vlab-tab-btn) {
+  .main-content button:not(.tab):not(.sidebar-toggle):not(.debug-toggle):not(.context-meter-summary):not(.popup-close-btn):not(.house-tree-child):not(.house-tree-parent):not(.vlab-tab-btn) {
     border-radius: 12px;
     border: 1px solid rgba(0, 245, 255, 0.3);
     background:
@@ -863,7 +863,7 @@ const appStyles = `
     transition: transform 180ms ease, box-shadow 180ms ease, border-color 180ms ease;
   }
 
-  .main-content button:not(.tab):not(.sidebar-toggle):not(.debug-toggle):not(.context-meter-info):not(.popup-close-btn):not(.house-tree-child):not(.house-tree-parent):not(.vlab-tab-btn):hover {
+  .main-content button:not(.tab):not(.sidebar-toggle):not(.debug-toggle):not(.context-meter-summary):not(.popup-close-btn):not(.house-tree-child):not(.house-tree-parent):not(.vlab-tab-btn):hover {
     transform: translateY(-2px);
     border-color: rgba(170, 245, 255, 0.68);
     box-shadow:
@@ -872,7 +872,7 @@ const appStyles = `
       0 0 20px rgba(0, 245, 255, 0.24);
   }
 
-  .main-content button:not(.tab):not(.sidebar-toggle):not(.debug-toggle):not(.context-meter-info):not(.popup-close-btn):not(.house-tree-child):not(.house-tree-parent):not(.vlab-tab-btn):active {
+  .main-content button:not(.tab):not(.sidebar-toggle):not(.debug-toggle):not(.context-meter-summary):not(.popup-close-btn):not(.house-tree-child):not(.house-tree-parent):not(.vlab-tab-btn):active {
     transform: translateY(1px) scale(0.992);
   }
 
