@@ -206,5 +206,16 @@ export function getLatestModeForUserPersonality(userId, personalityId) {
 }
 
 export function clearChatMessagesForPersonality(personalityId) {
+  // chat_attachments references both personalities(id) and chat_messages(id)
+  // with no ON DELETE CASCADE; with PRAGMA foreign_keys=ON, clearing messages
+  // would otherwise throw `FOREIGN KEY constraint failed`. Guard for databases
+  // that never created the table.
+  const hasAttachments = Boolean(
+    db.prepare(`SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = 'chat_attachments'`).get(),
+  );
+  if (hasAttachments) {
+    db.prepare(`DELETE FROM chat_attachments WHERE personality_id = ?`).run(personalityId);
+    db.prepare(`DELETE FROM chat_attachments WHERE message_id IN (SELECT id FROM chat_messages WHERE personalityId = ?)`).run(personalityId);
+  }
   db.prepare(`DELETE FROM chat_messages WHERE personalityId = ?`).run(personalityId);
 }

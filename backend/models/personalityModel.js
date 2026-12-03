@@ -582,9 +582,69 @@ export function resetPersonalityState(id, moodState) {
   return getPersonalityById(id);
 }
 
+function tableExists(name) {
+  return Boolean(db.prepare(`SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = ?`).get(name));
+}
+
+function deleteWhere(table, column, value, extraSql = "") {
+  if (!tableExists(table)) return;
+  db.prepare(`DELETE FROM ${table} WHERE ${column} = ?${extraSql}`).run(value);
+}
+
+// Tables that hold persona-scoped child rows, including every foreign key
+// referencing personalities(id) with no ON DELETE CASCADE (chat_messages,
+// personality_memory, chat_attachments, persona_preferences,
+// personality_user_mood, user_context_models, memory_keyword_index,
+// memory_council_reviews, ...). With PRAGMA foreign_keys=ON, a bare
+// `DELETE FROM personalities` throws `FOREIGN KEY constraint failed`.
 export function deletePersonality(id) {
-  db.prepare(`DELETE FROM visual_observations WHERE personalityId = ?`).run(id);
-  db.prepare(`DELETE FROM personalities WHERE id = ?`).run(id);
+  const personalityId = Number(id);
+  const run = db.transaction(() => {
+    // chat_attachments references BOTH personalities and chat_messages, and
+    // has no ON DELETE CASCADE; remove attachments before deleting messages.
+    if (tableExists("chat_attachments")) {
+      db.prepare(`DELETE FROM chat_attachments WHERE personality_id = ?`).run(personalityId);
+      db.prepare(
+        `DELETE FROM chat_attachments WHERE message_id IN (SELECT id FROM chat_messages WHERE personalityId = ?)`,
+      ).run(personalityId);
+    }
+
+    deleteWhere("chat_messages", "personalityId", personalityId);
+
+    // Memory-council rows keyed to this persona (no FK, but avoid orphans).
+    // Run before deleting personality_memory / memory_council_reviews.
+    if (tableExists("memory_council_reviews")) {
+      if (tableExists("memory_decisions")) {
+        db.prepare(
+          `DELETE FROM memory_decisions
+           WHERE memory_id IN (SELECT id FROM personality_memory WHERE personalityId = ?)
+              OR review_id IN (SELECT review_id FROM memory_council_reviews WHERE personality_id = ?)`,
+        ).run(personalityId, personalityId);
+      }
+      db.prepare(`DELETE FROM memory_council_reviews WHERE personality_id = ?`).run(personalityId);
+    } else {
+      deleteWhere("memory_decisions", "memory_id", personalityId);
+    }
+
+    deleteWhere("personality_memory", "personalityId", personalityId);
+    deleteWhere("memory_keyword_index", "personalityId", personalityId);
+    deleteWhere("persona_preferences", "personalityId", personalityId);
+    deleteWhere("personality_user_mood", "personalityId", personalityId);
+    deleteWhere("user_context_models", "personalityId", personalityId);
+
+    // Vision/visual memory: these cascade, but remove explicitly so ordering
+    // never relies on pragma state. Cascaded media is removed before records.
+    deleteWhere("visual_observations", "personalityId", personalityId);
+    deleteWhere("vision_observation_records", "personalityId", personalityId);
+    deleteWhere("vision_media", "personalityId", personalityId);
+
+    // Non-FK leftovers keyed to this persona.
+    deleteWhere("persona_shift_audits", "personalityId", personalityId);
+    deleteWhere("voice_delivery_turns", "personalityId", personalityId);
+
+    db.prepare(`DELETE FROM personalities WHERE id = ?`).run(personalityId);
+  });
+  run();
 }
 
 export function insertPersonaShiftAudit({
