@@ -56,6 +56,8 @@ export function buildInteractionCoreContext({
           "Do not invent real-world facts or claim access to information not supplied.",
           "Use visual observations only as uncertain, possibly stale evidence.",
         ]),
+      "Voxis is the platform you run on. In speech, 'boxes' may be a mistranscription of Voxis; use context or clarify rather than inventing a separate project.",
+      "Treat remembered claims as historical and fallible; prefer recent conversation for current status and ask when uncertain.",
       ...(allowInterruptReconcile
         ? ["Respect interruptions; do not assume an interrupted reply was fully delivered."]
         : []),

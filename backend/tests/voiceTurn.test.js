@@ -26,6 +26,7 @@ const mockAdvanceTurnMood = vi.fn();
 const mockRunUserContextTurn = vi.fn();
 const mockCreateChatMessage = vi.fn();
 const mockEmbedChatMessageAsync = vi.fn();
+const mockGetRecentChatMessagesForUser = vi.fn();
 const mockCaptureStructuredVisionObservations = vi.fn();
 const mockDeliveryStore = {
   start: vi.fn(),
@@ -53,6 +54,7 @@ vi.mock("../models/memoryModel.js", () => ({
 vi.mock("../models/chatModel.js", () => ({
   createChatMessage: (...args) => mockCreateChatMessage(...args),
   embedChatMessageAsync: (...args) => mockEmbedChatMessageAsync(...args),
+  getRecentChatMessagesForUser: (...args) => mockGetRecentChatMessagesForUser(...args),
 }));
 
 vi.mock("../services/llmService.js", () => ({
@@ -141,6 +143,7 @@ describe("voice turn route", () => {
     vi.clearAllMocks();
     resetVoiceAudioStore();
     mockGetPersonalityById.mockReturnValue(personality());
+    mockGetRecentChatMessagesForUser.mockReturnValue([]);
     mockGetAuthenticatedActor.mockReturnValue({ localUserId: 7, clerkUserId: "user_7" });
     mockResolveOwnedPersona.mockReturnValue(personality());
     mockGetRelevantPersonalityMemory.mockResolvedValue([{ content: "likes rain", importance: 5 }]);
@@ -267,6 +270,42 @@ describe("voice turn route", () => {
     expect(Buffer.from(audioRes.body).toString()).toBe("audio-bytes");
     expect(audioRes.headers["Content-Type"]).toBe("audio/mpeg");
     expect(audioRes.headers["Cache-Control"]).toBe("no-store");
+  });
+
+  it("adds scoped stored conversation to a new call and avoids duplicating its in-session overlap", async () => {
+    mockGetRecentChatMessagesForUser.mockReturnValue([
+      { role: "user", content: "Forge used to fail." },
+      { role: "assistant", content: "[Partial] We investigated.", deliveryStatus: "partial" },
+      { role: "user", content: "Forge works now." },
+      { role: "assistant", content: "Good, it works now." },
+    ]);
+    const res = mockRes();
+    await voiceTurnHandler({
+      voiceAudioOwnerId: 7,
+      body: {
+        personalityId: 7,
+        transcript: "What is the status?",
+        messages: [
+          { role: "user", content: "Forge works now." },
+          { role: "assistant", content: "Good, it works now." },
+          { role: "user", content: "OHA inspection is complete." },
+        ],
+      },
+    }, res, vi.fn());
+
+    expect(res.statusCode).toBe(200);
+    expect(mockGetRecentChatMessagesForUser).toHaveBeenCalledWith(7, 7, 10);
+    const [llmMessages] = mockGenerateChatCompletionWithMeta.mock.calls[0];
+    expect(llmMessages.slice(-6)).toEqual([
+      { role: "user", content: "Forge used to fail." },
+      { role: "assistant", content: "[Partial] We investigated." },
+      { role: "user", content: "Forge works now." },
+      { role: "assistant", content: "Good, it works now." },
+      { role: "user", content: "OHA inspection is complete." },
+      { role: "user", content: "What is the status?" },
+    ]);
+    expect(llmMessages[0].content).toContain("Voxis is the platform you run on");
+    expect(llmMessages[0].content).toContain("prefer recent conversation for current status");
   });
 
   it("passes validated current vision frames into the live voice model context", async () => {
@@ -621,6 +660,10 @@ describe("voice turn route", () => {
   });
 
   it("registers streamed audio for acknowledgement without writing a completed reply", async () => {
+    mockGetRecentChatMessagesForUser.mockReturnValue([
+      { role: "user", content: "What were we discussing?" },
+      { role: "assistant", content: "[Partial] Before.", deliveryStatus: "partial" },
+    ]);
     mockGenerateChatCompletionStreamWithMeta.mockImplementation(async (_messages, onToken) => {
       await onToken("First sentence. ");
       await onToken("Second sentence.");
@@ -654,6 +697,11 @@ describe("voice turn route", () => {
     const messages = mockGenerateChatCompletionStreamWithMeta.mock.calls[0][0];
     expect(messages[0].content).toContain('Only delivered: "Before."');
     expect(messages[1].content).toBe("YOU ARE ARA");
+    expect(messages.slice(-3)).toEqual([
+      { role: "user", content: "What were we discussing?" },
+      { role: "assistant", content: "[Partial] Before." },
+      { role: "user", content: "hello" },
+    ]);
     expect(chunks.join("")).toContain('"event":"text_delta"');
     expect(chunks.join("")).toContain('"event":"turn_complete"');
   });

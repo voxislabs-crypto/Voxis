@@ -95,8 +95,8 @@ export function buildUserMemoryPromptSection(userMemories = []) {
 
   return [
     "== USER CONTEXT ==",
-    "Known user preferences/facts from prior conversations (non-sensitive):",
+    "Remembered user preferences and claims from prior conversations (non-sensitive); they may have changed:",
     lines,
-    "Use these only when relevant to the current turn.",
+    "Use these only when relevant; prefer newer conversation and ask when current status is unclear.",
   ].join("\n");
 }

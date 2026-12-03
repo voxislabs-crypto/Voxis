@@ -159,6 +159,16 @@ export function getRecentChatMessages(personalityId, limit = 10) {
   return statement.all(personalityId, limit).reverse();
 }
 
+export function getRecentChatMessagesForUser(personalityId, userId, limit = 10) {
+  return db.prepare(`
+    SELECT id, role, content, deliveryStatus, createdAt
+    FROM chat_messages
+    WHERE personalityId = ? AND userId IS ?
+    ORDER BY id DESC
+    LIMIT ?
+  `).all(personalityId, userId, limit).reverse();
+}
+
 export function getChatMessages(personalityId, limit = 50) {
   const statement = db.prepare(`
     SELECT id, personalityId, role, content, deliveryStatus, createdAt

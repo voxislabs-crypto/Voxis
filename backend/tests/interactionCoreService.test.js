@@ -41,6 +41,9 @@ describe("interaction core", () => {
     expect(section).toContain("interrupt reconciliation allowed yes");
     expect(section).toContain("do not assume an interrupted reply was fully delivered");
     expect(section).toContain(interruptionContext);
+    expect(section).toContain("Voxis is the platform you run on");
+    expect(section).toContain("'boxes' may be a mistranscription");
+    expect(section).toContain("prefer recent conversation for current status");
   });
 
   it.each(["genuine", "mixed"])("treats the persona frame as a lens in %s mode", (mode) => {

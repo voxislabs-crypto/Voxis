@@ -1,4 +1,4 @@
-import { createChatMessage, embedChatMessageAsync } from "../models/chatModel.js";
+import { createChatMessage, embedChatMessageAsync, getRecentChatMessagesForUser } from "../models/chatModel.js";
 import { getPersonalityById } from "../models/personalityModel.js";
 import { getRelevantPersonalityMemory } from "../models/memoryModel.js";
 import { getRelevantUserMemory } from "../models/userMemoryModel.js";
@@ -32,7 +32,30 @@ const MAX_MESSAGES = 40;
 const MAX_MESSAGE_CHARS = 16000;
 const MAX_EXTRA_CHARS = 24000;
 const MEMORY_RETRIEVAL_LIMIT = 5;
+const VOICE_HISTORY_LIMIT = 10;
 const ALLOWED_ROLES = new Set(["system", "user", "assistant"]);
+
+function mergeVoiceHistory(stored, messages) {
+  const prior = messages.slice(0, -1);
+  let overlapStart = -1;
+  let overlapLength = 0;
+  for (let start = 0; start < prior.length; start += 1) {
+    for (let length = Math.min(stored.length, prior.length - start); length > overlapLength; length -= 1) {
+      const match = stored.slice(-length).every((item, index) => (
+        item.role === prior[start + index].role && item.content === prior[start + index].content
+      ));
+      if (match) {
+        overlapStart = start;
+        overlapLength = length;
+        break;
+      }
+    }
+  }
+  const earlier = overlapStart < 0
+    ? stored
+    : overlapStart === 0 ? stored.slice(0, stored.length - overlapLength) : [];
+  return [...earlier, ...messages];
+}
 
 function hasVad(value) {
   return Boolean(value) && typeof value === "object" && "valence" in value;
@@ -183,7 +206,7 @@ export async function prepareInternalChatTurn(req) {
     return { ok: false, status: 400, error: visionError };
   }
 
-  const { messages } = normalizedMessages;
+  let { messages } = normalizedMessages;
   const { extraContext } = normalizedExtra;
   const queryText = [...messages].reverse().find((message) => message.role === "user")?.content
     || messages[messages.length - 1].content;
@@ -195,6 +218,12 @@ export async function prepareInternalChatTurn(req) {
       status: 401,
       error: "Vision frames require a user-scoped observation owner.",
     };
+  }
+  if (req.isVoiceTurn === true) {
+    const stored = getRecentChatMessagesForUser(personalityId, moodUserId, VOICE_HISTORY_LIMIT)
+      .filter((item) => item.role === "user" || item.role === "assistant")
+      .map(({ role, content }) => ({ role, content }));
+    messages = mergeVoiceHistory(stored, messages);
   }
 
   let memoryFacts = [];

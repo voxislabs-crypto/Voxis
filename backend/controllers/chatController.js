@@ -1412,12 +1412,16 @@ export async function chatHandler(req, res, next) {
     console.log("[VOXIS DEBUG] Top 3 traits:", (personality.traits || []).slice(0, 3));
     console.log("[VOXIS DEBUG] Behavioral directives sent to LLM (first 300 chars):", (personality.behaviorRules || []).join(" ").substring(0, 300));
     console.log("[VOXIS MEMORY DEBUG] Selected memory used in prompt:", (promptPackage.debug?.injectedMemories || []).map(m => ({ content: m.content, injectedAs: m.injectedAs })));
-    console.log("[VOXIS MEMORY DEBUG] Final memory block injected into LLM (first 400 chars):", systemPrompt.substring(systemPrompt.indexOf("== IMMUTABLE IDENTITY ANCHORS =="), systemPrompt.indexOf("== IMMUTABLE IDENTITY ANCHORS ==") + 400));
+    const memoryBlockIndex = systemPrompt.indexOf("== HIGH-PRIORITY MEMORIES ==");
+    const contextBlockIndex = systemPrompt.indexOf("== REMEMBERED CONTEXT ==");
+    const memoryBlockStart = memoryBlockIndex >= 0 ? memoryBlockIndex : contextBlockIndex;
+    const memoryPromptSection = memoryBlockStart >= 0 ? systemPrompt.slice(memoryBlockStart, memoryBlockStart + 400) : "";
+    console.log("[VOXIS MEMORY DEBUG] Final memory block injected into LLM (first 400 chars):", memoryPromptSection);
 
     observeMemoryInjection(sessionId, {
       retrieved: memoryFacts,
       injected: promptPackage.debug?.injectedMemories || [],
-      promptSection: systemPrompt.substring(systemPrompt.indexOf("== IMMUTABLE IDENTITY ANCHORS =="), systemPrompt.indexOf("== IMMUTABLE IDENTITY ANCHORS ==") + 400),
+      promptSection: memoryPromptSection,
     });
 
     observePromptConstruction(sessionId, {

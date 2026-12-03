@@ -636,6 +636,25 @@ describe("llmService model fallback", () => {
     ]);
   });
 
+  it("labels retrieved memories as historical even when they are high priority", async () => {
+    const { buildPersonaPromptPackage } = await import("../services/llmService.js");
+    const { prompt } = buildPersonaPromptPackage(
+      { name: "Ara", description: "A thoughtful companion.", traits: [], quirks: [], values: [], goals: [] },
+      [
+        { content: "Forge exited with code 1.", importance: 9, createdAt: "2025-01-02 12:00:00" },
+        { content: "OHA inspection is pending.", importance: 5, memoryType: "event", createdAt: "2025-02-03 12:00:00" },
+      ],
+      "What's the status?",
+    );
+    expect(prompt).toContain("== HIGH-PRIORITY MEMORIES ==");
+    expect(prompt).toContain("not necessarily permanent identity facts or current events");
+    expect(prompt).toContain("(recorded 2025-01-02) Forge exited with code 1.");
+    expect(prompt).toContain("== REMEMBERED CONTEXT ==");
+    expect(prompt).toContain("past remembered claims, not confirmed current facts");
+    expect(prompt).toContain("(recorded 2025-02-03) OHA inspection is pending.");
+    expect(prompt).not.toContain("IMMUTABLE IDENTITY ANCHORS");
+  });
+
   it("injects an active response lens into the persona prompt package", async () => {
     const { buildPersonaPromptPackage } = await import("../services/llmService.js");
 

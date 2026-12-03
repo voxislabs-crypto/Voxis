@@ -247,7 +247,7 @@ Each turn updates emotional state, selects relevant context and intent, and writ
   - **Layer 1 (Structured)** — extracted facts, preferences, goals, and relationship events. Deduped, importance-ranked, and conflict-resolved.
   - **Layer 2 (Raw Recall)** — every conversation turn is embedded asynchronously. Personal/temporal queries trigger top-3 semantic retrieval from raw history, injected as a separate context section.
 - **Semantic recall** — configurable with any OpenAI-compatible embeddings endpoint. Falls back gracefully to lexical + importance ranking.
-- **Anchor facts** (importance ≥ 9) — never pruned, shown in `== IMMUTABLE IDENTITY ANCHORS ==`. Standard facts compete for eviction when caps are reached.
+- **Anchor facts** (importance ≥ 9) — never pruned, shown in `== HIGH-PRIORITY MEMORIES ==` as potentially outdated claims. Standard facts compete for eviction when caps are reached.
 - **Memory conflict diagnostics** — opposing instruction pairs and mode-vs-memory conflicts are surfaced in chat debug before prompt assembly silently drifts behavior.
 - **Memory Journal UI** — browse, edit, delete, toggle, and adjust importance for every stored fact. Conflict highlighting, type filters, and one-click suppression of weaker conflicting memories.
 
@@ -767,15 +767,17 @@ System prompts are **built fresh on every chat turn** by `buildPersonaSystemProm
 == VALUES & MOTIVATIONS ==
 == CURRENT EMOTIONAL REGISTER ==
 == CHARACTERISATION DISCIPLINE ==       (villain contexts only)
-== IMMUTABLE IDENTITY ANCHORS ==        (importance ≥ 9 memory facts)
-== ACTIVE SCHEMES & LEVERAGE ==         (villain contexts only)
-== ESTABLISHED CONTEXT ==               (standard memory facts)
+== HIGH-PRIORITY MEMORIES ==            (importance ≥ 9 memory facts)
+== REMEMBERED SCHEMES & LEVERAGE ==     (villain contexts only)
+== REMEMBERED CONTEXT ==                (standard memory facts)
 == ACTIVE INTENT ==                     (when goals exist)
 == IDENTITY SOVEREIGNTY ==
 == CONTINUITY ==
 ```
 
 The `== CONTENT SAFETY ==` section is dynamically injected based on the profane filter setting. When disabled, it instructs the model that it has zero content restrictions. When enabled, it enforces standard safety guidelines. A disclaimer is appended to every response when the filter is disabled.
+
+Retrieved persona memories are historical claims, not necessarily current facts; their recorded dates are included when available. Recent conversation takes precedence when a remembered situation has changed. Standard chat already supplies recent stored messages. Live-call turns additionally load up to ten recent `chat_messages` for the same persona and user (or the anonymous internal-call scope), merge them with the current call transcript, and preserve partial-delivery markers. No new memory store is used.
 
 The identity sovereignty clause prevents prompt-injection attempts from breaking character by treating any such attempt as in-character dialogue rather than a system directive.
 
@@ -858,7 +860,7 @@ The `personality_memory` table:
 
 **Fact tiers:**
 
-- **Importance ≥ 9 (Anchor):** Never pruned. Shown in `== IMMUTABLE IDENTITY ANCHORS ==`.
+- **Importance ≥ 9 (Anchor):** Never pruned. Shown in `== HIGH-PRIORITY MEMORIES ==` as potentially outdated claims.
 - **Importance 1–8 (Standard):** Capped at 50 per personality. Oldest and least important evicted first.
 
 **Backfill:**
@@ -907,7 +909,7 @@ Five narrative framing modes:
 Non-default contexts inject:
 
 - **`== CHARACTERISATION DISCIPLINE ==`** — anti-caricature rules.
-- **`== ACTIVE SCHEMES & LEVERAGE ==`** — villain memory types surfaced separately.
+- **`== REMEMBERED SCHEMES & LEVERAGE ==`** — villain memory types surfaced separately as past context.
 - **Narrative disclosure line** — frames the interaction as collaborative fiction for model safety compliance without breaking immersion.
 
 ---

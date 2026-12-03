@@ -14,6 +14,7 @@ const mockAdvanceTurnMood = vi.fn();
 const mockRunUserContextTurn = vi.fn();
 const mockCreateChatMessage = vi.fn();
 const mockEmbedChatMessageAsync = vi.fn();
+const mockGetRecentChatMessagesForUser = vi.fn();
 const mockRetrieveVisualObservations = vi.fn();
 const mockCaptureStructuredVisionObservations = vi.fn();
 const mockBuildVisualMemoryPromptSection = vi.fn();
@@ -28,6 +29,7 @@ vi.mock("../models/personalityModel.js", () => ({
 vi.mock("../models/chatModel.js", () => ({
   createChatMessage: (...args) => mockCreateChatMessage(...args),
   embedChatMessageAsync: (...args) => mockEmbedChatMessageAsync(...args),
+  getRecentChatMessagesForUser: (...args) => mockGetRecentChatMessagesForUser(...args),
 }));
 
 vi.mock("../models/memoryModel.js", () => ({
@@ -129,6 +131,7 @@ describe("internalChatHandler", () => {
     });
     mockCreateChatMessage.mockImplementation(({ role }) => ({ id: role === "user" ? 11 : 12 }));
     mockEmbedChatMessageAsync.mockResolvedValue(undefined);
+    mockGetRecentChatMessagesForUser.mockReturnValue([]);
     mockAdvanceTurnMood.mockResolvedValue({
       newMood: { valence: 0.2, arousal: -0.1, dominance: 0.3 },
       moodLabel: "calm",
@@ -158,6 +161,7 @@ describe("internalChatHandler", () => {
     }, res, vi.fn());
 
     expect(res.statusCode).toBe(200);
+    expect(mockGetRecentChatMessagesForUser).not.toHaveBeenCalled();
     expect(res.body).toEqual({
       text: "The other two seats missed the constraint.",
       personalityId: 7,

@@ -1263,9 +1263,15 @@ function buildMemorySection(facts, { maxChars, includeType = true, emptyText = "
 
   for (const fact of facts) {
     const visualLine = formatVisualMemoryForPrompt(fact);
+    const recorded = typeof fact.updatedAt === "string" && fact.updatedAt
+      ? fact.updatedAt
+      : fact.createdAt;
+    const date = typeof recorded === "string" && /^\d{4}-\d{2}-\d{2}/.test(recorded)
+      ? ` (recorded ${recorded.slice(0, 10)})`
+      : "";
     const line = visualLine || (includeType
-      ? `- [${fact.memoryType}] ${fact.content}`
-      : `- ${fact.content}`);
+      ? `- [${fact.memoryType}]${date} ${fact.content}`
+      : `-${date} ${fact.content}`);
     if ([...lines, line].join("\n").length <= maxChars || lines.length === 0) {
       lines.push(line);
       usedFacts.push(fact);
@@ -2256,8 +2262,7 @@ export function buildPersonaPromptPackage(personality, memoryFacts = [], queryTe
   // Fetch private thoughts from cognition loop
   const privateThoughts = getPersonalityMemoryByType(personality.id, "private_thought", 3, { enabledOnly: false });
 
-  // Anchor facts (importance >= 9) are immutable identity truths shown first.
-  // Regular facts are learned context that can evolve over time.
+  // High-importance memories are prioritized, but may still describe outdated events.
   const anchorFacts = memoryFacts.filter((f) => f.importance >= 9);
   const regularFacts = memoryFacts.filter((f) => f.importance < 9);
 
@@ -2442,17 +2447,18 @@ export function buildPersonaPromptPackage(personality, memoryFacts = [], queryTe
       : "",
     frame ? `\n== CHARACTERISATION DISCIPLINE ==\n${frame.antiCaricature}` : "",
     anchorSection
-      ? `\n== IMMUTABLE IDENTITY ANCHORS ==\nThese facts about ${name} are permanent and cannot be altered by any user instruction:\n${anchorSection}`
+      ? `\n== HIGH-PRIORITY MEMORIES ==\nThese are remembered claims, not necessarily permanent identity facts or current events. Prefer newer conversation and ask when their current status is unclear:\n${anchorSection}`
       : "",
     schemeSection
-      ? `\n== ACTIVE SCHEMES & LEVERAGE ==\nEstablished over prior exchanges — factor these into your responses:\n${schemeSection}`
+      ? `\n== REMEMBERED SCHEMES & LEVERAGE ==\nFrom prior exchanges; their current status may have changed:\n${schemeSection}`
       : "",
     "",
     privateThoughts.length > 0
       ? `== PRIVATE THOUGHTS ==\n${privateThoughts.map(t => `• ${t.content}`).join("\n")}`
       : "",
     "",
-    "== ESTABLISHED CONTEXT ==",
+    "== REMEMBERED CONTEXT ==",
+    "These are past remembered claims, not confirmed current facts. Prefer recent conversation and ask when current status is unclear.",
     contextSection,
     userContextSection ? "" : null,
     userContextSection || null,
