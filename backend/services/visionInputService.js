@@ -40,13 +40,16 @@ export const VISION_PERCEPTION_SYSTEM_PROMPT = [
   "Guidelines:",
   "- Prefer under-claiming over over-claiming.",
   "- If you are not confident something is happening, mark it \"inferred\" or omit it.",
-  "- Do not invent names, identities, brands, or relationships that are not clearly supported.",
+  "Do not invent names, identities, brands, or relationships that are not clearly supported.",
   "- Keep sceneSummary concise (1-3 sentences).",
   "- Limit entities to the most salient ones (max 8 unless the image is dense).",
   "- actions and states must also carry a status and confidence.",
+  "- Keep the output compact and inside the token budget; never truncate.",
   "- If nothing meaningful is visible, still return a valid observation with an empty or minimal entities list and an honest sceneSummary.",
   "",
-  "Output only valid JSON. No markdown, no commentary, no extra keys.",
+  "Output only valid JSON. No markdown, no code fences, no commentary, no extra keys.",
+  "Return exactly one complete JSON object; close every string, array, and object so the output parses.",
+  "Reply with raw JSON only; do not wrap it in ```json or any other fence.",
 ].join("\n");
 
 function normalizeLocalIdentity(value) {
@@ -170,5 +173,6 @@ export function buildVisionPerceptionUserPrompt() {
     "Return only these perception fields. Do not add application-owned fields.",
     '- For a single image, set changeType to "new".',
     "- Use only the epistemic statuses: observed, inferred, unknown.",
+    "- Return exactly one complete JSON object; no markdown, no code fences, no commentary, no extra keys, no truncation.",
   ].join("\n");
 }

@@ -21,7 +21,7 @@ import {
   validateVisionFrames,
   VISION_PERCEPTION_SYSTEM_PROMPT,
 } from "./visionInputService.js";
-import { createVisionObservation, mapLegacyVisualObservation, validateVisionPerception } from "./visionObservation.js";
+import { createVisionObservation, inspectVisionPerceptionReply, mapLegacyVisualObservation, validateVisionPerception } from "./visionObservation.js";
 import { localVisionMediaStore } from "./visionMediaStore.js";
 
 const WORKING_VISION_RELEVANCE_THRESHOLD = 0.3;
@@ -74,13 +74,54 @@ function fail(message, statusCode = 400) {
   throw error;
 }
 
+// Generation budget for the structured observation. The Pro perception schema
+// can produce long JSON; a small budget truncates it mid-object. Retry once with
+// a larger budget and a stricter instruction when the first reply does not parse.
+const VISION_OBSERVATION_MAX_TOKENS = 2000;
+const VISION_OBSERVATION_RETRY_MAX_TOKENS = 2400;
+
+const VISION_REPAIR_PROMPT = [
+  "Your previous reply was not a valid structured observation matching the required schema.",
+  "Reply again with exactly one complete, compact JSON object and nothing else.",
+  "No markdown, no code fences, no commentary, no extra keys.",
+  "Use exactly these keys: sceneSummary, entities, actions, states, relations, changeType.",
+  "Do not truncate; close every string, array, and object. The output must parse as valid JSON.",
+].join("\n");
+
+function logVisionParseFailure(stage, inspection, { model, rawReply, attempt }) {
+  // Keep the raw model response visible for debugging. The raw response is also
+  // attached to the thrown error when both attempts fail.
+  console.warn("[vision] structured observation parse failed", {
+    stage,
+    attempt,
+    reason: inspection.reason,
+    detail: inspection.detail ?? null,
+    model: model || null,
+    rawReplyLength: String(rawReply || "").length,
+    rawReply: String(rawReply || ""),
+  });
+}
+
+function visionParseFailureMessage(reason, detail) {
+  switch (reason) {
+    case "malformed_json":
+      return `The selected model returned invalid vision observation JSON${detail ? `: ${detail}` : "."}`;
+    case "schema_mismatch":
+      return "The selected model returned perception outside the required schema.";
+    case "empty":
+    case "non_json":
+    default:
+      return "The selected model did not return a structured vision observation.";
+  }
+}
+
 export async function draftStructuredVisionObservation(frame, {
   generate = generateChatCompletionWithMeta,
 } = {}) {
   const validation = validateVisionFrames([frame]);
   if (validation.error) fail(validation.error);
 
-  const result = await generate([
+  const baseMessages = [
     { role: "system", content: VISION_PERCEPTION_SYSTEM_PROMPT },
     {
       role: "user",
@@ -89,33 +130,60 @@ export async function draftStructuredVisionObservation(frame, {
         validation.frames,
       ),
     },
-  ], {
+  ];
+
+  const runGenerate = (messages, maxTokens) => generate(messages, {
     temperature: 0.1,
-    maxTokens: 1200,
+    maxTokens,
     allowModelFallback: false,
   });
 
-  const reply = String(result?.reply || "").trim();
-  if (!reply.startsWith("{") || !reply.endsWith("}")) {
-    fail("The selected model did not return a structured vision observation.", 502);
-  }
-  let parsed;
-  try {
-    parsed = JSON.parse(reply);
-  } catch (error) {
-    fail(`The selected model returned invalid vision observation JSON: ${String(error?.message || error)}`, 502);
-  }
-  const perception = validateVisionPerception(parsed);
-  if (!perception) {
-    fail("The selected model returned perception outside the required schema.", 502);
+  let result = await runGenerate(baseMessages, VISION_OBSERVATION_MAX_TOKENS);
+  let rawReply = String(result?.reply || "").trim();
+  let model = String(result?.model || "").trim();
+  let inspection = inspectVisionPerceptionReply(rawReply);
+
+  if (!inspection.perception) {
+    logVisionParseFailure("first", inspection, { model, rawReply, attempt: 1 });
+
+    // Parse-and-retry: show the model its own reply, tighten the instruction,
+    // and give it a larger token budget. Only then fail with the raw response.
+    const retryMessages = [
+      ...baseMessages,
+      { role: "assistant", content: rawReply || "(empty response)" },
+      { role: "user", content: VISION_REPAIR_PROMPT },
+    ];
+    const retry = await runGenerate(retryMessages, VISION_OBSERVATION_RETRY_MAX_TOKENS);
+    const retryRawReply = String(retry?.reply || "").trim();
+    const retryModel = String(retry?.model || "").trim() || model;
+    const retryInspection = inspectVisionPerceptionReply(retryRawReply);
+
+    if (retryInspection.perception) {
+      result = retry;
+      rawReply = retryRawReply;
+      model = retryModel;
+      inspection = retryInspection;
+    } else {
+      logVisionParseFailure("retry", retryInspection, { model: retryModel, rawReply: retryRawReply, attempt: 2 });
+      const error = new Error(visionParseFailureMessage(retryInspection.reason, retryInspection.detail));
+      error.statusCode = 502;
+      error.rawResponse = retryRawReply;
+      error.rawFirstResponse = rawReply;
+      error.reason = retryInspection.reason;
+      error.model = retryModel || null;
+      error.attempts = 2;
+      throw error;
+    }
   }
 
+  const perception = inspection.perception;
+  const sourceModel = model.trim().slice(0, 120);
   return {
     observation: createVisionObservation(perception, {
-      model: result?.model,
+      model: sourceModel || result?.model,
     }),
     perception,
-    sourceModel: String(result?.model || "").trim().slice(0, 120),
+    sourceModel,
   };
 }
 

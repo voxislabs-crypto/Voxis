@@ -232,6 +232,64 @@ export function validateVisionPerception(value) {
   return value;
 }
 
+// Markdown code fences some models wrap around their JSON. The perception
+// prompts say not to emit them, but not every model obeys; strip them anyway.
+const OPENING_FENCE = /^```[a-zA-Z0-9]*[ \t]*\r?\n/;
+
+function stripCodeFences(text) {
+  let s = String(text || "").trim();
+  const open = s.match(OPENING_FENCE);
+  if (open) s = s.slice(open[0].length).trim();
+  // Tolerate a ```json opener with the JSON on the same line.
+  if (s.startsWith("```")) s = s.slice(3).replace(/^[a-zA-Z0-9]*[ \t]*/, "").trim();
+  if (s.endsWith("```")) s = s.slice(0, -3).trim();
+  return s.trim();
+}
+
+// Recover a JSON object string from raw model text: strip code fences, drop
+// prose before the first `{` and after the last `}`. Returns "" when there is
+// no JSON object. Strict JSON validation happens afterwards; this only locates
+// the candidate text.
+export function extractJsonObjectText(text) {
+  let s = stripCodeFences(String(text || "").trim());
+  if (!s) return "";
+  if (!s.startsWith("{")) {
+    const start = s.indexOf("{");
+    if (start < 0) return "";
+    s = s.slice(start);
+  }
+  if (!s.endsWith("}")) {
+    const end = s.lastIndexOf("}");
+    if (end < 0) return "";
+    s = s.slice(0, end + 1);
+  }
+  return s.trim();
+}
+
+// Classify a raw model reply without throwing. reason is one of:
+// "ok" | "empty" | "non_json" | "malformed_json" | "schema_mismatch".
+// "malformed_json" carries the JSON.parse message in `detail`.
+export function inspectVisionPerceptionReply(text) {
+  const raw = String(text || "").trim();
+  if (!raw) return { perception: null, reason: "empty", detail: null };
+  const jsonText = extractJsonObjectText(raw);
+  if (!jsonText) return { perception: null, reason: "non_json", detail: null };
+  let parsed;
+  try {
+    parsed = JSON.parse(jsonText);
+  } catch (error) {
+    return { perception: null, reason: "malformed_json", detail: String(error?.message || error) };
+  }
+  const perception = validateVisionPerception(parsed);
+  if (!perception) return { perception: null, reason: "schema_mismatch", detail: null, parsed };
+  return { perception, reason: "ok", detail: null };
+}
+
+// Parse a raw model reply into a canonical perception, or null when invalid.
+export function parseVisionPerceptionReply(text) {
+  return inspectVisionPerceptionReply(text).perception;
+}
+
 export function createVisionObservation(perception, {
   observationId = randomUUID(),
   mediaId = null,
