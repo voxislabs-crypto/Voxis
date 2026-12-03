@@ -13,5 +13,8 @@
   "devDependencies": {
     "concurrently": "^9.1.2",
     "wait-on": "^9.0.5"
+  },
+  "dependencies": {
+    "ai": "^7.0.188"
   }
 }

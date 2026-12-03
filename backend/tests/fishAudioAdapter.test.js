@@ -4,7 +4,8 @@
 import { afterEach, describe, expect, it } from "vitest";
 import {
   FISH_DEFAULT_REFERENCE_ID,
-  FISH_FREE_MODEL,
+  FISH_GATEWAY_MODEL,
+  FISH_GATEWAY_SLOW_FREE_MODEL,
   FISH_PARAGRAPH_CHAR_BUDGET,
   FISH_TTS_URL,
   resolveFishModel,
@@ -13,11 +14,15 @@ import {
   synthesizeFishSpeech,
 } from "../services/fishAudioAdapter.js";
 
-const TEST_KEY = "fish-test-key-not-real";
+const TEST_KEY = "gateway-test-key-not-real";
 
-function restorePaidFlag(previous) {
-  if (previous === undefined) delete process.env.FISH_ALLOW_PAID_MODEL;
-  else process.env.FISH_ALLOW_PAID_MODEL = previous;
+function restoreGatewayModel(previous) {
+  if (previous === undefined) delete process.env.FISH_GATEWAY_MODEL;
+  else process.env.FISH_GATEWAY_MODEL = previous;
+}
+
+function gatewayAudio(bytes) {
+  return JSON.stringify({ audio: Buffer.from(bytes).toString("base64") });
 }
 
 function jsonResponse({ ok = true, status = 200, body = "", chunks = null } = {}) {
@@ -59,18 +64,36 @@ function sentBody(call) {
 
 describe("resolveFishModel", () => {
   afterEach(() => {
-    delete process.env.FISH_ALLOW_PAID_MODEL;
+    delete process.env.FISH_GATEWAY_MODEL;
   });
 
-  it("keeps a blank or free model on s2.1-pro-free", () => {
-    expect(resolveFishModel("")).toEqual({ model: FISH_FREE_MODEL, modelCoerced: false });
-    expect(resolveFishModel(FISH_FREE_MODEL)).toEqual({ model: FISH_FREE_MODEL, modelCoerced: false });
+  it("keeps a blank request on the Gateway s3-pro model", () => {
+    expect(resolveFishModel("")).toEqual({ model: FISH_GATEWAY_MODEL, modelCoerced: false });
+    expect(resolveFishModel(FISH_GATEWAY_MODEL)).toEqual({ model: FISH_GATEWAY_MODEL, modelCoerced: false });
   });
 
-  it("sends a paid model only when the allow flag is on", () => {
-    expect(resolveFishModel("s2.1-pro")).toEqual({ model: FISH_FREE_MODEL, modelCoerced: true });
-    process.env.FISH_ALLOW_PAID_MODEL = "true";
-    expect(resolveFishModel("s2.1-pro")).toEqual({ model: "s2.1-pro", modelCoerced: false });
+  it("keeps the slower free endpoint when that Gateway id is requested", () => {
+    expect(resolveFishModel(FISH_GATEWAY_SLOW_FREE_MODEL)).toEqual({
+      model: FISH_GATEWAY_SLOW_FREE_MODEL,
+      modelCoerced: false,
+    });
+  });
+
+  it("maps a direct Fish model name onto the Gateway default", () => {
+    expect(resolveFishModel("s2.1-pro")).toEqual({ model: FISH_GATEWAY_MODEL, modelCoerced: true });
+    expect(resolveFishModel("s2.1-pro-free")).toEqual({ model: FISH_GATEWAY_MODEL, modelCoerced: true });
+  });
+
+  it("uses FISH_GATEWAY_MODEL when the operator swaps the string", () => {
+    process.env.FISH_GATEWAY_MODEL = FISH_GATEWAY_SLOW_FREE_MODEL;
+    expect(resolveFishModel("s2.1-pro")).toEqual({
+      model: FISH_GATEWAY_SLOW_FREE_MODEL,
+      modelCoerced: true,
+    });
+    expect(resolveFishModel(FISH_GATEWAY_SLOW_FREE_MODEL)).toEqual({
+      model: FISH_GATEWAY_SLOW_FREE_MODEL,
+      modelCoerced: false,
+    });
   });
 });
 
@@ -138,46 +161,47 @@ describe("speakFishParagraphs", () => {
 });
 
 describe("synthesizeFishSpeech", () => {
-  let previousPaid;
+  let previousGatewayModel;
 
   afterEach(() => {
-    restorePaidFlag(previousPaid);
+    restoreGatewayModel(previousGatewayModel);
   });
 
-  it("sends the free model header, wav, and the starting voice", async () => {
-    previousPaid = process.env.FISH_ALLOW_PAID_MODEL;
-    delete process.env.FISH_ALLOW_PAID_MODEL;
-    const { calls, fetchImpl } = captureFetch(jsonResponse({ body: "RIFF-audio" }));
+  it("sends the Gateway model, wav, and the starting voice", async () => {
+    previousGatewayModel = process.env.FISH_GATEWAY_MODEL;
+    delete process.env.FISH_GATEWAY_MODEL;
+    const { calls, fetchImpl } = captureFetch(jsonResponse({ body: gatewayAudio("RIFF-audio") }));
 
     const audio = await synthesizeFishSpeech({
       text: "Hello from Fish.",
       apiKey: TEST_KEY,
       speed: 1.25,
+      latency: "low",
+      referenceAudio: Buffer.from("raw-clip"),
       fetchImpl,
     });
 
     expect(calls).toHaveLength(1);
     expect(calls[0].url).toBe(FISH_TTS_URL);
-    expect(calls[0].init.headers.model).toBe(FISH_FREE_MODEL);
+    expect(calls[0].init.headers["ai-model-id"]).toBe(FISH_GATEWAY_MODEL);
+    expect(calls[0].init.headers["ai-speech-model-specification-version"]).toBe("4");
     expect(calls[0].init.headers.Authorization).toBe(`Bearer ${TEST_KEY}`);
-    expect(sentBody(calls[0])).toMatchObject({
+    expect(sentBody(calls[0])).toEqual({
       text: "Hello from Fish.",
-      reference_id: FISH_DEFAULT_REFERENCE_ID,
-      format: "wav",
-      latency: "balanced",
-      normalize: true,
-      prosody: { speed: 1.25, volume: 0 },
+      voice: FISH_DEFAULT_REFERENCE_ID,
+      outputFormat: "wav",
+      speed: 1.25,
     });
     expect(audio.engine).toBe("fish");
     expect(audio.contentType).toBe("audio/wav");
     expect(audio.voiceId).toBe(FISH_DEFAULT_REFERENCE_ID);
-    expect(audio.model).toBe(FISH_FREE_MODEL);
+    expect(audio.model).toBe(FISH_GATEWAY_MODEL);
     expect(audio.modelCoerced).toBe(false);
     expect(audio.buffer.toString()).toBe("RIFF-audio");
   });
 
   it("lets a reference id override the starting voice", async () => {
-    const { calls, fetchImpl } = captureFetch(jsonResponse({ body: "RIFF" }));
+    const { calls, fetchImpl } = captureFetch(jsonResponse({ body: gatewayAudio("RIFF") }));
     const voiceId = "abc123voice";
     await synthesizeFishSpeech({
       text: "Override.",
@@ -185,36 +209,36 @@ describe("synthesizeFishSpeech", () => {
       referenceId: `  ${voiceId}  `,
       fetchImpl,
     });
-    expect(sentBody(calls[0]).reference_id).toBe(voiceId);
+    expect(sentBody(calls[0]).voice).toBe(voiceId);
   });
 
-  it("keeps a paid model name off the request unless the flag is on", async () => {
-    previousPaid = process.env.FISH_ALLOW_PAID_MODEL;
-    delete process.env.FISH_ALLOW_PAID_MODEL;
-    const blocked = captureFetch(jsonResponse({ body: "RIFF" }));
+  it("maps a direct Fish model onto the Gateway model", async () => {
+    previousGatewayModel = process.env.FISH_GATEWAY_MODEL;
+    delete process.env.FISH_GATEWAY_MODEL;
+    const blocked = captureFetch(jsonResponse({ body: gatewayAudio("RIFF") }));
     const coerced = await synthesizeFishSpeech({
-      text: "Stay free.",
+      text: "Stay on the Gateway.",
       apiKey: TEST_KEY,
       model: "s2.1-pro",
       fetchImpl: blocked.fetchImpl,
     });
-    expect(blocked.calls[0].init.headers.model).toBe(FISH_FREE_MODEL);
+    expect(blocked.calls[0].init.headers["ai-model-id"]).toBe(FISH_GATEWAY_MODEL);
     expect(coerced.modelCoerced).toBe(true);
 
-    process.env.FISH_ALLOW_PAID_MODEL = "true";
-    const allowed = captureFetch(jsonResponse({ body: "RIFF" }));
-    const paid = await synthesizeFishSpeech({
-      text: "Paid opt in.",
+    process.env.FISH_GATEWAY_MODEL = FISH_GATEWAY_SLOW_FREE_MODEL;
+    const swapped = captureFetch(jsonResponse({ body: gatewayAudio("RIFF") }));
+    const slow = await synthesizeFishSpeech({
+      text: "Slower free endpoint.",
       apiKey: TEST_KEY,
       model: "s2.1-pro",
-      fetchImpl: allowed.fetchImpl,
+      fetchImpl: swapped.fetchImpl,
     });
-    expect(allowed.calls[0].init.headers.model).toBe("s2.1-pro");
-    expect(paid.modelCoerced).toBe(false);
+    expect(swapped.calls[0].init.headers["ai-model-id"]).toBe(FISH_GATEWAY_SLOW_FREE_MODEL);
+    expect(slow.modelCoerced).toBe(true);
   });
 
   it("clamps speed into the Fish range", async () => {
-    const { calls, fetchImpl } = captureFetch(jsonResponse({ body: "RIFF" }));
+    const { calls, fetchImpl } = captureFetch(jsonResponse({ body: gatewayAudio("RIFF") }));
     await synthesizeFishSpeech({
       text: "Fast.",
       apiKey: TEST_KEY,
@@ -222,13 +246,13 @@ describe("synthesizeFishSpeech", () => {
       latency: "nope",
       fetchImpl,
     });
-    expect(sentBody(calls[0]).prosody.speed).toBe(2);
-    expect(sentBody(calls[0]).latency).toBe("balanced");
+    expect(sentBody(calls[0]).speed).toBe(2);
+    expect(sentBody(calls[0]).latency).toBeUndefined();
   });
 
-  it("concatenates chunked audio in order", async () => {
+  it("decodes the Gateway audio string", async () => {
     const { fetchImpl } = captureFetch(jsonResponse({
-      chunks: [Buffer.from("RIFF"), Buffer.from("-part")],
+      body: gatewayAudio("RIFF-part"),
     }));
     const audio = await synthesizeFishSpeech({
       text: "Chunked.",
@@ -240,13 +264,13 @@ describe("synthesizeFishSpeech", () => {
     expect(audio.firstByteMs).toBeGreaterThanOrEqual(0);
   });
 
-  it("names Settings when the key is missing and does not call Fish", async () => {
-    const { calls, fetchImpl } = captureFetch(jsonResponse({ body: "RIFF" }));
+  it("names the Gateway key when it is missing and does not call the Gateway", async () => {
+    const { calls, fetchImpl } = captureFetch(jsonResponse({ body: gatewayAudio("RIFF") }));
     await expect(synthesizeFishSpeech({
       text: "No key.",
       apiKey: "   ",
       fetchImpl,
-    })).rejects.toThrow(/Voice Provider Credentials/);
+    })).rejects.toThrow(/AI_GATEWAY_API_KEY/);
     expect(calls).toHaveLength(0);
   });
 
@@ -272,7 +296,7 @@ describe("synthesizeFishSpeech", () => {
       expect(error.statusCode).toBe(402);
       expect(error.ttsProvider).toBe("fish");
       expect(error.message).not.toContain(TEST_KEY);
-      expect(error.message).toMatch(/did not switch to a paid model/);
+      expect(error.message).toMatch(/did not switch the Gateway model/);
     }
   });
 

@@ -5,6 +5,7 @@ import {
   SIDECAR_WS_URL,
   createSidecarCaptureAdapter,
   liveCallUsesSidecar,
+  pcm16ToWav,
   routeSidecarMessage,
 } from "../sidecarCapture.js";
 
@@ -77,6 +78,48 @@ test("sends microphone pcm only after the sidecar socket is open", async () => {
   assert.equal(stopped, false);
   capture.stop();
   assert.equal(stopped, true);
+});
+
+test("endpoint wav is the pcm captured after speech_start", async () => {
+  let push = null;
+  let socket = null;
+  let wav = null;
+  const capture = createSidecarCaptureAdapter({
+    active: () => true,
+    createSocket() {
+      socket = {
+        readyState: 1,
+        bufferedAmount: 0,
+        binaryType: "",
+        send() {},
+        close() {},
+      };
+      return socket;
+    },
+    openMicrophone: async ({ onPcm }) => {
+      push = onPcm;
+      return { stop() {} };
+    },
+    onEndpoint: (event) => {
+      wav = event.wav;
+    },
+  });
+
+  await capture.start();
+  push(Uint8Array.from([9, 9]).buffer);
+  socket.onmessage({ data: JSON.stringify({ event: "speech_start", utteranceId: 4 }) });
+  push(Uint8Array.from([1, 0, 2, 0]).buffer);
+  socket.onmessage({ data: JSON.stringify({ event: "endpoint", text: "hey boxes", utteranceId: 4 }) });
+  capture.stop();
+
+  assert.equal(wav instanceof ArrayBuffer, true);
+  assert.equal(wav.byteLength, 48);
+  const header = Buffer.from(wav).subarray(0, 4).toString("ascii");
+  assert.equal(header, "RIFF");
+  const samples = Buffer.from(wav).subarray(44);
+  assert.deepEqual([...samples], [1, 0, 2, 0]);
+  const direct = pcm16ToWav([Uint8Array.from([1, 0])]);
+  assert.equal(direct.byteLength, 46);
 });
 
 test("a sidecar that never opens reports one error and does not open the microphone", async () => {

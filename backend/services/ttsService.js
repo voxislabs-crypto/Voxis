@@ -23,6 +23,8 @@ import { soproChatEnabled, synthesizeSoproOrPiper } from "./soproAdapter.js";
 import {
   FISH_DEFAULT_REFERENCE_ID,
   FISH_FREE_MODEL,
+  FISH_GATEWAY_MODEL,
+  FISH_GATEWAY_SLOW_FREE_MODEL,
   resolveFishLatency,
   resolveFishModel,
   synthesizeFishSpeech,
@@ -2529,7 +2531,7 @@ function getFishConfig(voiceProfile = null) {
   const dbModel = cleanFishValue(dbCred?.model);
   const envModel = cleanFishValue(process.env.FISH_MODEL);
   return {
-    apiKey: cleanFishValue(dbCred?.apiKey) || cleanFishValue(process.env.FISH_API_KEY),
+    apiKey: cleanFishValue(process.env.AI_GATEWAY_API_KEY),
     voiceId: profileVoice || dbVoice || envVoice || FISH_DEFAULT_REFERENCE_ID,
     model: profileModel || dbModel || envModel || FISH_FREE_MODEL,
     latency: resolveFishLatency(process.env.FISH_LATENCY),
@@ -2567,12 +2569,15 @@ function fishStaticOptions() {
     voices,
     builtinVoices: voices,
     customVoices: [],
-    models: [{ id: FISH_FREE_MODEL, label: "s2.1-pro-free ($0)" }],
+    models: [
+      { id: FISH_GATEWAY_MODEL, label: "s3-pro (Gateway, free through 2026-12-31)" },
+      { id: FISH_GATEWAY_SLOW_FREE_MODEL, label: "s3-pro-free (slower free endpoint)" },
+    ],
     defaults: {
       voiceId: config.voiceId || FISH_DEFAULT_REFERENCE_ID,
-      model: FISH_FREE_MODEL,
+      model: resolveFishModel(config.model).model,
     },
-    error: config.apiKey ? "" : "No Fish Audio API key is configured.",
+    error: config.apiKey ? "" : "No AI Gateway API key is configured.",
   };
 }
 
@@ -2601,7 +2606,7 @@ export async function generateSpeechAudio({ personality, text, voiceProfile, spe
     const wanted = getRequestedEngine(voiceProfile);
     const error = new Error(
       wanted === "fish"
-        ? "Fish Audio needs an API key. Save it under Settings, LLM / Providers, Voice, Voice Provider Credentials, or set FISH_API_KEY."
+        ? "Fish Audio through AI Gateway needs AI_GATEWAY_API_KEY."
         : "No TTS engine is configured. Set TTS_API_KEY (cloud), PIPER_MODEL_PATH (piper), ELEVENLABS_API_KEY, or CARTESIA_API_KEY. Kokoro is always available as a built-in fallback.",
     );
     error.statusCode = 500;
@@ -3081,7 +3086,7 @@ export function listProviderStatus() {
     fish: {
       available: allowed.has("fish") && isFishConfigured(),
       disabledByDebugLock: !allowed.has("fish"),
-      requiresEnv: "FISH_API_KEY or Settings -> Voice",
+      requiresEnv: "AI_GATEWAY_API_KEY",
       capabilities: getEngineCapabilities("fish"),
     },
   };

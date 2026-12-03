@@ -1,0 +1,90 @@
+﻿VOXIS GIT BRANCH AUDIT
+Repository: X:/Voxis
+Date: 11/30/2026 21:09:10
+
+=== FETCH ===
+=== WORKING TREE STATUS ===
+## fix/live-call-owned-audio-graph...origin/fix/live-call-owned-audio-graph
+?? .cache/
+?? Music/
+?? Videos/
+?? backend/rvc-voice-packs/
+?? backend/voice-clone-scripts/__pycache__/
+?? backend/voice-clones/
+?? docs/commands/
+?? frontend/NUL.css
+?? mcps/
+?? zoe_database_sweep.json
+
+=== LOCAL BRANCHES ===
+  NeuronMap                       567bf0c04 Add Voxis neural mapping integration with new services and UI components
+  codex/voxis-platform-evolution  0ef6f39c0 Harden production edge access policies
+  emotion-mood-align              a2c418416 [origin/emotion-mood-align] Add optional narration mode, write personality memories on live calls, and let brief replies finish under a soft target instead of a 120-token cut.
+* fix/live-call-owned-audio-graph b39f1cf52 [origin/fix/live-call-owned-audio-graph] Commit pending live-call, voice pipeline, and memory council work
+  main                            aaa49df64 [origin/main: ahead 2] Extract live-call brain coordinator capture and playback layers
+  pc-merge-wip-2026-06-17         7f1181d09 WIP after Voxis-clean merge
+  response-length-strategy        4245bee8c Choose reply length from the turn instead of leaving it open.
+  user-context-layers             2e549efad Add user affect, theory of mind, and a per-user context model.
+
+=== ALL BRANCHES ===
+  NeuronMap
+  codex/voxis-platform-evolution
+  emotion-mood-align
+* fix/live-call-owned-audio-graph
+  main
+  pc-merge-wip-2026-06-17
+  response-length-strategy
+  user-context-layers
+  remotes/origin/HEAD -> origin/clean-main
+  remotes/origin/NeuronMap
+  remotes/origin/backup/pre-arch-upgrade-2026-04-10
+  remotes/origin/clean-main
+  remotes/origin/emotion-mood-align
+  remotes/origin/feature/cyberpunk-ui-redesign
+  remotes/origin/fix/live-call-owned-audio-graph
+  remotes/origin/from-laptop
+  remotes/origin/main
+  remotes/origin/pivot/new-approach-20260407
+  remotes/origin/rescue/do-neural-v2-20260408
+
+=== REMOTE DEFAULT HEAD ===
+refs/remotes/origin/clean-main
+
+=== DIVERGENCE REPORT ===
+
+----------------------------------------
+BRANCH: NeuronMap
+
+=== DEFAULT BRANCH RELATIONSHIPS ===
+
+=== RECENT GRAPH ===
+* 0cafcae75 (origin/clean-main, origin/HEAD) feat: add motion-gated Voxis Vision HUD
+* 86d060923 docs: add Voxis coding agent instructions
+| * b39f1cf52 (HEAD -> fix/live-call-owned-audio-graph, origin/fix/live-call-owned-audio-graph) Commit pending live-call, voice pipeline, and memory council work
+| * cb27092bd Document the current live-call, turn, and access status.
+| * aaa49df64 (main) Extract live-call brain coordinator capture and playback layers
+| * 16e139a17 Extract live-call brain turn into adapter
+| * 587bfe947 (origin/main) Show each Settings section in its own pane, and scroll Voice Lab to the real controls.
+| * 937337209 Let the current turn decide how strongly a persona performs.
+| * 5dcb88790 Give the guide a plain shaping voice on persona create and edit turns.
+| * a2c418416 (origin/emotion-mood-align, emotion-mood-align) Add optional narration mode, write personality memories on live calls, and let brief replies finish under a soft target instead of a 120-token cut.
+| * 22f11bc72 Step mood and user context with text chat on council, the guide, live calls, and blocked kids turns.
+| * 4245bee8c (response-length-strategy) Choose reply length from the turn instead of leaving it open.
+| * 2e549efad (user-context-layers) Add user affect, theory of mind, and a per-user context model.
+| * 0ef6f39c0 (codex/voxis-platform-evolution) Harden production edge access policies
+| * 2fcb45f97 Scope voice clones and packs to local owners
+| * 01e5babcb Authorize browser voice turns and audio
+| * a0236aaf5 Bind text turns to authenticated identity
+| * 8495d6f6d Authorize persona resources through Gatekeeper
+| * b5b377965 Centralize Gatekeeper self-service authorization
+| * 13b689a6f Keep Piper loaded between lines and stop an explicit Piper choice from speaking Cartesia.
+| * 6260e3873 Show live-call speech in the chat window and keep the local voice work.
+| * 4b1d79547 Keep local voice work and the source inspector on main.
+| * 8f4b62ae8 Add the local sidecar, looser mood, and a LiveKit phone path.
+| * 1e993443b Enable real Clerk Google sign-in in production builds.
+| * 34c3bf9c6 Initial commit: Voxis stateful LLM engine
+| * 134930507 Implement first 2 + start of 3rd for Voxis guide: robust confirmation UI with preview, better context passing (allPersonas + recent + current), enhanced neural handshake with ResponseLayer for SFX cues, wired into guide prompt and creation, UI home base header + improved history panel
+| * dd0b79cc7 (origin/from-laptop) Pivot: Enhance Voxis AI guide as meta-persona with interactive create/modify support. Updated voxisSystemPrompt, added guideMode in chat, action parsing in VoxisTab, caching indicator in ChatWindow.
+| * ddc110363 Fix: Preserve SFX metadata in TTS cache and fix blob URL lifecycle
+| * 539e4f3fa Add Voice Lab action to release saved provider key
+| * f6af662cf Fallback to env key when ElevenLabs saved key returns 401

@@ -141,6 +141,14 @@ export default defineConfig(({ command }) => ({
         changeOrigin: true,
         secure: false,
       },
+      // Live-call finals post the utterance wav here for Fish Transcribe 2 Pro.
+      "/stt": {
+        target: backendUrl,
+        changeOrigin: true,
+        secure: false,
+        timeout: 60000,
+        proxyTimeout: 60000,
+      },
       "/settings": {
         target: backendUrl,
         changeOrigin: true,

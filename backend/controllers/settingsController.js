@@ -347,8 +347,8 @@ const TTS_PROVIDER_META = {
   fish: {
     name: "Fish Audio",
     defaultVoiceId: "109e27449de94aa5bcc1e44857d0563b",
-    defaultModel: "s2.1-pro-free",
-    pricingNote: "s2.1-pro-free is $0. A missing model header is billed as paid s2.1-pro. Voxis sends the free model unless FISH_ALLOW_PAID_MODEL is set.",
+    defaultModel: "fish-audio/s3-pro",
+    pricingNote: "fish-audio/s3-pro is free on Vercel AI Gateway through 2026-12-31, then bills at normal rates. Set FISH_GATEWAY_MODEL to swap the model string. fish-audio/s3-pro-free is the slower free endpoint.",
     docsUrl: "https://docs.fish.audio/",
   },
 };

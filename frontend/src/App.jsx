@@ -1299,6 +1299,18 @@ export default function App() {
     }
   }, [selectedId]);
 
+  function showGlobalToast(toast) {
+    const body = String(toast?.body || "").trim();
+    if (!body) return;
+    setNeuralToast({
+      id: Date.now() + Math.random(),
+      kind: toast.kind || "info",
+      title: toast.title || "Notice",
+      location: toast.location || "Voxis",
+      body,
+    });
+  }
+
   useEffect(() => {
     if (!neuralToast) {
       return;
@@ -3456,6 +3468,7 @@ export default function App() {
                     onJumpToBuilder={() => setActiveView("builder")}
                     onOpenVoiceLab={() => setActiveView("voice")}
                     onStatus={setStatus}
+                    onToast={showGlobalToast}
                     onUpdateMemory={handlePersonaMemoryUpdate}
                     onOpenPersonaEditor={(target) => {
                       setPersonaEditorTarget(target);

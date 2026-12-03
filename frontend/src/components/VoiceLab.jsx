@@ -2685,7 +2685,7 @@ export default function VoiceLab({
                 ) : null}
                 {voiceProfile.engine === "fish" ? (
                   <small className="vlab-small">
-                    The key and voice come from Settings. A voice ID here overrides that voice for this character. The model stays s2.1-pro-free.
+                    The voice comes from Settings. A voice ID here overrides that voice for this character. Speech uses fish-audio/s3-pro on AI Gateway through 2026-12-31.
                   </small>
                 ) : null}
               </div>
@@ -3285,7 +3285,7 @@ export default function VoiceLab({
                   </>
                 ) : voiceProfile.engine === "fish" ? (
                   <small className="vlab-small">
-                    Fish stays on s2.1-pro-free. A paid model is sent only when FISH_ALLOW_PAID_MODEL is set on the server.
+                    Fish speech uses fish-audio/s3-pro on AI Gateway, free through 2026-12-31. Set FISH_GATEWAY_MODEL to swap the model string after that.
                   </small>
                 ) : (
                   <input

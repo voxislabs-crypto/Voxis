@@ -5,6 +5,57 @@
 export const SIDECAR_WS_URL = "ws://127.0.0.1:8765";
 export const SIDECAR_SAMPLE_RATE = 16000;
 const SEND_BUFFER_LIMIT = 256 * 1024;
+// One minute of 16 kHz mono s16le. Longer than a live-call turn needs to be.
+const MAX_UTTERANCE_PCM_BYTES = SIDECAR_SAMPLE_RATE * 2 * 60;
+
+export function pcm16ToWav(chunks, sampleRate = SIDECAR_SAMPLE_RATE) {
+  const parts = [];
+  let bytes = 0;
+  for (const chunk of chunks || []) {
+    if (!chunk || !chunk.byteLength) continue;
+    const view = chunk instanceof Uint8Array ? chunk : new Uint8Array(chunk);
+    const even = view.byteLength - (view.byteLength % 2);
+    if (even <= 0) continue;
+    const slice = even === view.byteLength ? view : view.subarray(0, even);
+    if (bytes + slice.byteLength > MAX_UTTERANCE_PCM_BYTES) {
+      const room = MAX_UTTERANCE_PCM_BYTES - bytes;
+      const fitted = room - (room % 2);
+      if (fitted <= 0) break;
+      parts.push(slice.subarray(0, fitted));
+      bytes += fitted;
+      break;
+    }
+    parts.push(slice);
+    bytes += slice.byteLength;
+  }
+  const buffer = new ArrayBuffer(44 + bytes);
+  const view = new DataView(buffer);
+  const write = (offset, text) => {
+    for (let index = 0; index < text.length; index += 1) {
+      view.setUint8(offset + index, text.charCodeAt(index));
+    }
+  };
+  write(0, "RIFF");
+  view.setUint32(4, 36 + bytes, true);
+  write(8, "WAVE");
+  write(12, "fmt ");
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, 1, true);
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, sampleRate * 2, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
+  write(36, "data");
+  view.setUint32(40, bytes, true);
+  const out = new Uint8Array(buffer);
+  let offset = 44;
+  for (const part of parts) {
+    out.set(part, offset);
+    offset += part.byteLength;
+  }
+  return buffer;
+}
 
 function viteEnv() {
   const env = import.meta.env;
@@ -123,6 +174,18 @@ export function createSidecarCaptureAdapter({
   let disposed = false;
   let closing = false;
   let reported = false;
+  // null until speech_start. Endpoint turns the captured frames into a wav
+  // for Fish Transcribe 2 Pro and then waits for the next phrase.
+  let utterancePcm = null;
+
+  function copyPcm(frame) {
+    if (!Array.isArray(utterancePcm) || !frame?.byteLength) return;
+    const view = new Uint8Array(frame.slice(0));
+    let used = 0;
+    for (const chunk of utterancePcm) used += chunk.byteLength;
+    if (used >= MAX_UTTERANCE_PCM_BYTES) return;
+    utterancePcm.push(view);
+  }
 
   function fail(message) {
     if (reported || disposed || closing) {
@@ -141,9 +204,20 @@ export function createSidecarCaptureAdapter({
         return;
       }
       routeSidecarMessage(message.data, {
-        onSpeechStart,
+        onSpeechStart: (event) => {
+          utterancePcm = [];
+          onSpeechStart?.(event);
+        },
         onPartial,
-        onEndpoint,
+        onEndpoint: (event) => {
+          const frames = utterancePcm;
+          utterancePcm = null;
+          const wav = frames?.length ? pcm16ToWav(frames) : null;
+          onEndpoint?.({
+            ...event,
+            ...(wav && wav.byteLength > 44 ? { wav } : {}),
+          });
+        },
         onError: (event) => fail(event?.message || "The live-audio sidecar reported an error."),
       });
     };
@@ -230,6 +304,7 @@ export function createSidecarCaptureAdapter({
           if (socket.bufferedAmount > SEND_BUFFER_LIMIT) {
             return;
           }
+          copyPcm(frame);
           socket.send(frame);
         },
       });

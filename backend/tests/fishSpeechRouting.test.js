@@ -34,7 +34,7 @@ vi.mock("../services/fishAudioAdapter.js", async () => {
         contentType: "audio/wav",
         engine: "fish",
         voiceId: args.referenceId,
-        model: "s2.1-pro-free",
+        model: "fish-audio/s3-pro",
         modelCoerced: false,
       };
     },
@@ -48,6 +48,8 @@ const ENV_KEYS = [
   "SOPRO_CHAT",
   "FISH_API_KEY",
   "FISH_ALLOW_PAID_MODEL",
+  "AI_GATEWAY_API_KEY",
+  "FISH_GATEWAY_MODEL",
 ];
 
 function snapshotEnv() {
@@ -78,8 +80,10 @@ describe("generateSpeechAudio fish", () => {
     process.env.TTS_DEBUG_PROVIDER_LOCK = "false";
     process.env.TTS_DISABLE_KOKORO = "true";
     delete process.env.SOPRO_CHAT;
-    process.env.FISH_API_KEY = "fish-test-key-not-real";
+    delete process.env.FISH_API_KEY;
     delete process.env.FISH_ALLOW_PAID_MODEL;
+    delete process.env.FISH_GATEWAY_MODEL;
+    process.env.AI_GATEWAY_API_KEY = "gateway-test-key-not-real";
   }
 
   it("returns Fish audio for an explicit Fish profile and does not call the network", async () => {
@@ -103,7 +107,7 @@ describe("generateSpeechAudio fish", () => {
     expect(audio.contentType).toBe("audio/wav");
     expect(fishCalls.count).toBe(1);
     expect(fishCalls.last.referenceId).toBe("profile-voice");
-    expect(fishCalls.last.apiKey).toBe("fish-test-key-not-real");
+    expect(fishCalls.last.apiKey).toBe("gateway-test-key-not-real");
     expect(getAutoEngineOrder({ engine: "fish" })).not.toContain("fish");
     expect(fetchSpy).not.toHaveBeenCalled();
   });

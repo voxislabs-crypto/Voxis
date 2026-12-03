@@ -1,14 +1,28 @@
-// Fish Audio HTTP speech. One prepared piece in, one WAV buffer out.
-// A long reply is split into paragraphs before this runs, so one ramble does
-// not have to finish inside a single request.
-// The model is a request header. A missing or unknown model stays on the free
-// model so a typo cannot fall through to paid s2.1-pro.
+// Fish Audio speech through Vercel AI Gateway. One prepared piece in, one WAV
+// buffer out. A long reply is split into paragraphs before this runs, so one
+// ramble does not have to finish inside a single request.
+//
+// fish-audio/s3-pro is free on the Gateway through 2026-12-31. After that date
+// the same id bills at normal Gateway rates. Set FISH_GATEWAY_MODEL to swap the
+// string without a code change. fish-audio/s3-pro-free is the slower free
+// endpoint. Stored direct-API names such as s2.1-pro-free are not Gateway ids
+// and stay on fish-audio/s3-pro. Voice ids are unchanged. Raw reference audio
+// is not sent: Gateway speech takes a voice id, speed, and output format.
 
 import { splitIntoChunks } from "./chunkSpeech.js";
 
-export const FISH_TTS_URL = "https://api.fish.audio/v1/tts";
-export const FISH_FREE_MODEL = "s2.1-pro-free";
+export const FISH_GATEWAY_URL = "https://ai-gateway.vercel.sh/v4/ai/speech-model";
+export const FISH_TTS_URL = FISH_GATEWAY_URL;
+export const FISH_GATEWAY_MODEL = "fish-audio/s3-pro";
+export const FISH_GATEWAY_SLOW_FREE_MODEL = "fish-audio/s3-pro-free";
+// The model a blank or legacy profile sends. Swap it with FISH_GATEWAY_MODEL.
+export const FISH_FREE_MODEL = FISH_GATEWAY_MODEL;
 export const FISH_DEFAULT_REFERENCE_ID = "109e27449de94aa5bcc1e44857d0563b";
+
+const GATEWAY_FISH_MODELS = new Set([
+  FISH_GATEWAY_MODEL,
+  FISH_GATEWAY_SLOW_FREE_MODEL,
+]);
 
 const FISH_LATENCY_MODES = new Set(["low", "normal", "balanced"]);
 // A paragraph around this size is one Fish call. Longer blocks are grouped
@@ -18,14 +32,9 @@ const FISH_PARAGRAPH_PAUSE_MS = 360;
 
 export function resolveFishModel(requested, env = process.env) {
   const raw = String(requested || "").trim();
-  const allowPaid = /^(1|true|on|yes)$/i.test(String(env?.FISH_ALLOW_PAID_MODEL || "").trim());
-  if (!raw || raw === FISH_FREE_MODEL) {
-    return { model: FISH_FREE_MODEL, modelCoerced: false };
-  }
-  if (allowPaid) {
-    return { model: raw, modelCoerced: false };
-  }
-  return { model: FISH_FREE_MODEL, modelCoerced: true };
+  const override = String(env?.FISH_GATEWAY_MODEL || "").trim();
+  const model = override || (GATEWAY_FISH_MODELS.has(raw) ? raw : FISH_GATEWAY_MODEL);
+  return { model, modelCoerced: Boolean(raw) && raw !== model };
 }
 
 export function resolveFishReferenceId(...candidates) {
@@ -229,14 +238,14 @@ function fishProviderCode(status) {
 
 function fishErrorMessage(status, safeBody) {
   const detail = safeBody ? `: ${safeBody.slice(0, 300)}` : "";
-  if (status === 401) return `Fish Audio rejected the API key${detail}`;
+  if (status === 401) return `AI Gateway rejected the API key${detail}`;
   if (status === 402) {
-    return `Fish Audio returned 402. Voxis did not switch to a paid model${detail}`;
+    return `AI Gateway returned 402. Voxis did not switch the Gateway model${detail}`;
   }
-  if (status === 400) return `Fish Audio rejected the speech request${detail}`;
-  if (status === 429) return `Fish Audio rate limit reached${detail}`;
-  if (status === 503) return `Fish Audio is unavailable${detail}`;
-  return `Fish Audio failed with ${status}${detail}`;
+  if (status === 400) return `AI Gateway rejected the speech request${detail}`;
+  if (status === 429) return `AI Gateway rate limit reached${detail}`;
+  if (status === 503) return `AI Gateway speech is unavailable${detail}`;
+  return `AI Gateway speech failed with ${status}${detail}`;
 }
 
 function fishError(message, statusCode, code) {
@@ -247,30 +256,25 @@ function fishError(message, statusCode, code) {
   return error;
 }
 
-async function readAudioBody(response, markFirstByte) {
-  const body = response?.body;
-  if (body && typeof body.getReader === "function") {
-    const reader = body.getReader();
-    const chunks = [];
-    while (true) {
-      const next = await reader.read();
-      if (next.done) break;
-      const value = next.value;
-      if (value && value.byteLength) {
-        markFirstByte();
-        chunks.push(Buffer.from(value));
-      }
-    }
-    return Buffer.concat(chunks);
+function decodeGatewayAudio(raw) {
+  let parsed;
+  try {
+    parsed = JSON.parse(String(raw || ""));
+  } catch {
+    throw fishError("AI Gateway returned a speech response that was not JSON.", 502, "bad_response");
   }
-
-  if (typeof response?.arrayBuffer === "function") {
-    const bytes = Buffer.from(await response.arrayBuffer());
-    if (bytes.length) markFirstByte();
-    return bytes;
+  const audioField = String(parsed?.audio || "").trim();
+  if (!audioField) {
+    throw fishError("AI Gateway returned an empty audio file.", 502, "empty_audio");
   }
-
-  throw fishError("Fish Audio response had no audio body.", 502, "empty_audio");
+  const base64 = audioField.startsWith("data:")
+    ? audioField.slice(audioField.indexOf(",") + 1)
+    : audioField;
+  const buffer = Buffer.from(base64, "base64");
+  if (!buffer.length) {
+    throw fishError("AI Gateway returned an empty audio file.", 502, "empty_audio");
+  }
+  return buffer;
 }
 
 export async function synthesizeFishSpeech({
@@ -280,6 +284,7 @@ export async function synthesizeFishSpeech({
   model,
   speed,
   latency,
+  referenceAudio,
   signal,
   timeoutMs,
   fetchImpl,
@@ -287,7 +292,7 @@ export async function synthesizeFishSpeech({
   const key = String(apiKey || "").trim();
   if (!key) {
     throw fishError(
-      "Fish Audio needs an API key. Save it under Settings, LLM / Providers, Voice, Voice Provider Credentials, or set FISH_API_KEY.",
+      "Fish Audio through AI Gateway needs AI_GATEWAY_API_KEY.",
       500,
       "missing_key",
     );
@@ -300,7 +305,10 @@ export async function synthesizeFishSpeech({
 
   const resolved = resolveFishModel(model);
   const voiceId = resolveFishReferenceId(referenceId);
-  const latencyMode = resolveFishLatency(latency);
+  // Latency, normalize, prosody volume, and raw reference audio are direct
+  // Fish fields. Gateway speech accepts voice, speed, and outputFormat.
+  void latency;
+  void referenceAudio;
   const prosodySpeed = clampFishSpeed(speed);
   const limitMs = Number.isFinite(Number(timeoutMs)) && Number(timeoutMs) > 0
     ? Math.round(Number(timeoutMs))
@@ -338,18 +346,15 @@ export async function synthesizeFishSpeech({
       headers: {
         Authorization: `Bearer ${key}`,
         "Content-Type": "application/json",
-        model: resolved.model,
+        "ai-gateway-protocol-version": "0.0.1",
+        "ai-speech-model-specification-version": "4",
+        "ai-model-id": resolved.model,
       },
       body: JSON.stringify({
         text: spoken,
-        reference_id: voiceId,
-        format: "wav",
-        latency: latencyMode,
-        normalize: true,
-        prosody: {
-          speed: prosodySpeed,
-          volume: 0,
-        },
+        voice: voiceId,
+        outputFormat: "wav",
+        speed: prosodySpeed,
       }),
       signal: controller.signal,
     });
@@ -368,10 +373,9 @@ export async function synthesizeFishSpeech({
       throw error;
     }
 
-    const buffer = await readAudioBody(response, markFirstByte);
-    if (!buffer.length) {
-      throw fishError("Fish Audio returned an empty audio file.", 502, "empty_audio");
-    }
+    const raw = typeof response.text === "function" ? await response.text() : "";
+    const buffer = decodeGatewayAudio(raw);
+    markFirstByte();
 
     return {
       buffer,
@@ -383,7 +387,6 @@ export async function synthesizeFishSpeech({
       model: resolved.model,
       voiceId,
       modelCoerced: resolved.modelCoerced,
-      latency: latencyMode,
       speed: prosodySpeed,
     };
   } catch (error) {

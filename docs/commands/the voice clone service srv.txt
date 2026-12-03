@@ -1,0 +1,2 @@
+PS X:\Voxis> cd X:\Voxis\voice-services\rvc-service
+PS X:\Voxis\voice-services\rvc-service> .\Scripts\python.exe -u .\service.py

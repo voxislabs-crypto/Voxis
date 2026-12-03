@@ -1,6 +1,7 @@
 node_modules/
 backend/.env
 frontend/.env
+.env.local
 backend/voxis.sqlite
 backend/voxis.sqlite-shm
 backend/voxis.sqlite-wal

@@ -1,0 +1,193 @@
+{
+  "reconciliation": {
+    "current_line": "fix/live-call-owned-audio-graph",
+    "current_tip": "b39f1cf52c86c4f8b540174ad3bda3f43d58fb2e",
+    "separate_lineage": "origin/clean-main",
+    "separate_tip": "0cafcae75db20ebb7f4c1086d445618993e26297",
+    "current_tracked_files": 472,
+    "clean_main_tracked_files": 106
+  },
+  "unique_to_clean_main": [
+    "AGENTS.md",
+    "Voxis Vision Cyberpunk HUD.png",
+    "backend/services/visionInputService.js",
+    "backend/tests/visionInputService.test.js",
+    "frontend/src/components/VisionCapture.jsx",
+    "frontend/src/components/VisionHud.jsx"
+  ],
+  "unique_to_current_line_count": 440,
+  "shared_modified_files_count": 60,
+  "features": [
+    {
+      "feature": "Voxis Vision (camera/motion/frames/multimodal chat)",
+      "current_status": "ABSENT",
+      "clean_main_status": "PRESENT",
+      "equivalence": "PRESENT_IN_CLEAN_MAIN",
+      "dependencies": ["browser getUserMedia", "canvas", "existing LLM multimodal image_url support"],
+      "adoption_recommendation": "ADOPT",
+      "adoption_method": "copy/adapt",
+      "risk": "medium",
+      "source_files": [
+        "backend/services/visionInputService.js",
+        "backend/tests/visionInputService.test.js",
+        "frontend/src/components/VisionCapture.jsx",
+        "frontend/src/components/VisionHud.jsx"
+      ],
+      "destination_integrations": [
+        "backend/controllers/chatController.js",
+        "frontend/src/components/ChatWindow.jsx"
+      ]
+    },
+    {
+      "feature": "AGENTS.md project instructions",
+      "current_status": "ABSENT",
+      "clean_main_status": "PRESENT",
+      "equivalence": "PRESENT_IN_CLEAN_MAIN",
+      "dependencies": [],
+      "adoption_recommendation": "ADOPT",
+      "adoption_method": "copy/adapt",
+      "risk": "low",
+      "source_files": ["AGENTS.md"]
+    },
+    {
+      "feature": "Personality/LLM platform core",
+      "current_status": "PRESENT (advanced)",
+      "clean_main_status": "PRESENT (leaner)",
+      "equivalence": "PRESENT_IN_BOTH_DIFFERENT_IMPLEMENTATIONS",
+      "dependencies": ["core backend"],
+      "adoption_recommendation": "REJECT clean-main version (regression risk)",
+      "adoption_method": "none",
+      "risk": "low"
+    },
+    {
+      "feature": "Mood/emotion engine",
+      "current_status": "PRESENT (advanced)",
+      "clean_main_status": "PRESENT (leaner)",
+      "equivalence": "PRESENT_IN_BOTH_DIFFERENT_IMPLEMENTATIONS",
+      "dependencies": ["moodEngine, services"],
+      "adoption_recommendation": "REJECT clean-main version",
+      "adoption_method": "none",
+      "risk": "low"
+    },
+    {
+      "feature": "TTS / voice pipeline",
+      "current_status": "PRESENT (advanced)",
+      "clean_main_status": "PRESENT (leaner)",
+      "equivalence": "PRESENT_IN_BOTH_DIFFERENT_IMPLEMENTATIONS",
+      "dependencies": ["ttsService, adapters"],
+      "adoption_recommendation": "REJECT clean-main version",
+      "adoption_method": "none",
+      "risk": "low"
+    },
+    {
+      "feature": "Memory system",
+      "current_status": "PRESENT (advanced)",
+      "clean_main_status": "PRESENT (leaner)",
+      "equivalence": "PRESENT_IN_BOTH_DIFFERENT_IMPLEMENTATIONS",
+      "dependencies": ["memory models/services"],
+      "adoption_recommendation": "REJECT clean-main version",
+      "adoption_method": "none",
+      "risk": "low"
+    },
+    {
+      "feature": "Auth / Gatekeeper",
+      "current_status": "PRESENT (advanced)",
+      "clean_main_status": "PRESENT (leaner)",
+      "equivalence": "PRESENT_IN_BOTH_DIFFERENT_IMPLEMENTATIONS",
+      "dependencies": ["requireAuth, gatekeeper"],
+      "adoption_recommendation": "REJECT clean-main version",
+      "adoption_method": "none",
+      "risk": "low"
+    },
+    {
+      "feature": "Neural UI",
+      "current_status": "PRESENT (advanced)",
+      "clean_main_status": "PRESENT (leaner)",
+      "equivalence": "PRESENT_IN_BOTH_DIFFERENT_IMPLEMENTATIONS",
+      "dependencies": ["frontend components"],
+      "adoption_recommendation": "REJECT clean-main version",
+      "adoption_method": "none",
+      "risk": "low"
+    },
+    {
+      "feature": "Chat controller (Vision hooks)",
+      "current_status": "PRESENT (no Vision hooks)",
+      "clean_main_status": "PRESENT (with Vision hooks)",
+      "equivalence": "PRESENT_IN_BOTH_DIFFERENT_IMPLEMENTATIONS",
+      "dependencies": ["chatController, visionInputService"],
+      "adoption_recommendation": "PORT Vision hooks only (not whole file)",
+      "adoption_method": "port/adapt",
+      "risk": "medium",
+      "source_files": ["origin/clean-main:backend/controllers/chatController.js (vision sections)"],
+      "destination": "backend/controllers/chatController.js"
+    },
+    {
+      "feature": "ChatWindow (VisionCapture render)",
+      "current_status": "PRESENT (no VisionCapture)",
+      "clean_main_status": "PRESENT (with VisionCapture render)",
+      "equivalence": "PRESENT_IN_BOTH_DIFFERENT_IMPLEMENTATIONS",
+      "dependencies": ["ChatWindow, VisionCapture"],
+      "adoption_recommendation": "PORT VisionCapture render only",
+      "adoption_method": "port/adapt",
+      "risk": "medium",
+      "source_files": ["origin/clean-main:frontend/src/components/ChatWindow.jsx (VisionCapture usage)"],
+      "destination": "frontend/src/components/ChatWindow.jsx"
+    },
+    {
+      "feature": "Vision correction saving (saveVisionCorrection)",
+      "current_status": "ABSENT",
+      "clean_main_status": "PRESENT (controller branch, gated)",
+      "equivalence": "PRESENT_IN_CLEAN_MAIN",
+      "dependencies": ["chatController, visionInputService"],
+      "adoption_recommendation": "ADOPT (as part of Vision porting)",
+      "adoption_method": "port/adapt",
+      "risk": "medium"
+    },
+    {
+      "feature": "Multimodal LLM content (buildVisionUserContent)",
+      "current_status": "ABSENT",
+      "clean_main_status": "PRESENT",
+      "equivalence": "PRESENT_IN_CLEAN_MAIN",
+      "dependencies": ["LLM service image_url support"],
+      "adoption_recommendation": "ADOPT (verify LLM supports image_url)",
+      "adoption_method": "copy/adapt",
+      "risk": "medium"
+    },
+    {
+      "feature": "Vision frame validation/bounds (validateVisionFrames)",
+      "current_status": "ABSENT",
+      "clean_main_status": "PRESENT",
+      "equivalence": "PRESENT_IN_CLEAN_MAIN",
+      "dependencies": ["visionInputService"],
+      "adoption_recommendation": "ADOPT (with tests)",
+      "adoption_method": "copy/adapt",
+      "risk": "low"
+    }
+  ],
+  "compatibility": {
+    "vision_isolation": "High — Vision is self-contained (service + 2 components) and integrates via existing chat controller and ChatWindow; empty default means no behavior change when absent.",
+    "vision_dependencies_new": [],
+    "vision_db_implications": "None (ephemeral frames; saveVisionCorrection gated but no DB path required for adoption).",
+    "shared_file_conflicts": "chatController.js and ChatWindow.jsx are heavily modified in current line; port Vision points carefully, do not replace wholesale."
+  },
+  "migration_strategy": {
+    "adopt": ["Voxis Vision (4 files + integration points)", "AGENTS.md"],
+    "reimplement": [],
+    "extract_standalone": ["visionInputService.js (already standalone)"],
+    "cherry_pick": "Not applicable (disjoint histories)",
+    "reject_or_defer": ["clean-main's slimmer shared-file versions (regression risk)", "clean-main as canonical (leaner, lacks current capabilities)"]
+  },
+  "risk_analysis": {
+    "vision_adoption_risk": "medium",
+    "vision_adoption_mitigation": "Isolation via empty default; existing test; manual camera/motion/frame tests.",
+    "ignore_clean_main_risk": "low",
+    "history_rewrite_risk": "high (not recommended)"
+  },
+  "recommended_adoption_strategy": [
+    "Preserve both lineages (no deletion).",
+    "Adopt Voxis Vision via copy/adapt + integration porting.",
+    "Adopt AGENTS.md.",
+    "Defer all other clean-main differences.",
+    "Validate with tests + manual Vision flow."
+  ]
+}

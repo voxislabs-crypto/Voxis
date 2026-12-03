@@ -1,0 +1,212 @@
+{
+  "audit": {
+    "repo": "X:/Voxis",
+    "remote": "https://github.com/voxislabs-crypto/Voxis.git",
+    "generated_for_task": "Voxis Git Branch Archaeology & Integration Audit",
+    "audit_mode": "read-only_except_fetch_and_report_writes"
+  },
+  "current_state": {
+    "branch": "fix/live-call-owned-audio-graph",
+    "head": "b39f1cf52c86c4f8b540174ad3bda3f43d58fb2e",
+    "head_subject": "Commit pending live-call, voice pipeline, and memory council work",
+    "head_date": "2026-11-30T18:26:31-06:00",
+    "origin_head": "refs/remotes/origin/clean-main",
+    "origin_head_tip": "0cafcae75db20ebb7f4c1086d445618993e26297",
+    "origin_head_subject": "feat: add motion-gated Voxis Vision HUD",
+    "origin_head_date": "2026-12-01T03:04:58Z",
+    "working_tree_clean": true,
+    "untracked_artifacts": [
+      ".cache/",
+      "Music/",
+      "Videos/",
+      "backend/rvc-voice-packs/",
+      "backend/voice-clone-scripts/__pycache__/",
+      "backend/voice-clones/",
+      "branch-audit-report.txt",
+      "docs/commands/",
+      "frontend/NUL.css",
+      "mcps/",
+      "zoe_database_sweep.json"
+    ]
+  },
+  "branch_counts": {
+    "local_branches": 8,
+    "remote_branches_including_symbolic_head": 11,
+    "total_branch_references_audited": 19
+  },
+  "history": {
+    "current_line_commits": 397,
+    "clean_main_commits": 57,
+    "merge_base_head_origin_clean_main": null,
+    "merge_base_head_origin_main": "587bfe9472c043684f48d6ac570fd1c85e01cec4",
+    "merge_base_main_origin_main": "587bfe9472c043684f48d6ac570fd1c85e01cec4",
+    "head_only_vs_origin_main": 4,
+    "origin_main_only_vs_head": 0,
+    "head_vs_origin_clean_main": { "head_only": 397, "clean_main_only": 57 },
+    "roots": {
+      "current_line": "775694714 Initial commit",
+      "clean_main": "0af93b80bInitial commit"
+    }
+  },
+  "branches": [
+    {
+      "name": "fix/live-call-owned-audio-graph",
+      "kind": "local",
+      "tip": "b39f1cf52c86c4f8b540174ad3bda3f43d58fb2e",
+      "subject": "Commit pending live-call, voice pipeline, and memory council work",
+      "date": "2026-11-30T18:26:31-06:00",
+      "upstream": "origin/fix/live-call-owned-audio-graph",
+      "tracking_status": "in_sync",
+      "unique_commits_vs_origin_main": 4,
+      "integration_status": "active_canonical_integration_line"
+    },
+    {
+      "name": "main",
+      "kind": "local",
+      "tip": "aaa49df647357e1f41ec65b616c3e6903e8dc328",
+      "subject": "Extract live-call brain coordinator capture and playback layers",
+      "date": "2026-11-19T19:01:57-06:00",
+      "upstream": "origin/main",
+      "tracking_status": "ahead_2",
+      "unique_commits_vs_origin_main": 2,
+      "integration_status": "absorbed_into_current_line"
+    },
+    {
+      "name": "origin/main",
+      "kind": "remote",
+      "tip": "587bfe9472c043684f48d6ac570fd1c85e01cec4",
+      "subject": "Show each Settings section in its own pane, and scroll Voice Lab to the real controls.",
+      "date": "2026-11-08T17:50:45-06:00",
+      "integration_status": "fully_integrated_into_current_line"
+    },
+    {
+      "name": "origin/clean-main",
+      "kind": "remote",
+      "tip": "0cafcae75db20ebb7f4c1086d445618993e26297",
+      "subject": "feat: add motion-gated Voxis Vision HUD",
+      "date": "2026-12-01T03:04:58Z",
+      "integration_status": "divergent_disjoint_history",
+      "unique_commits_vs_current_line": 57
+    },
+    {
+      "name": "origin/backup/pre-arch-upgrade-2026-04-10",
+      "kind": "remote",
+      "tip": "baffa2ab7c9af3d76b8770ef2bec81f98236c5ec",
+      "subject": "Snapshot: update workspace instructions + untracked assets before architecture upgrade",
+      "date": "2026-04-10T16:05:45Z",
+      "integration_status": "divergent_backup_snapshot",
+      "unique_commits_vs_current_line": 187
+    },
+    {
+      "name": "origin/feature/cyberpunk-ui-redesign",
+      "kind": "remote",
+      "tip": "dcbc7ab1429cbad4c4cdff33bf1434fb1a519562",
+      "subject": "feat(neural-v2): add CinematicRadialNode — orb fidelity for all peripheral nodes",
+      "date": "2026-04-08T19:55:08Z",
+      "integration_status": "divergent_wip_feature",
+      "unique_commits_vs_current_line": 145
+    },
+    {
+      "name": "origin/pivot/new-approach-20260407",
+      "kind": "remote",
+      "tip": "6ff5414cee3e391c80c5e1d4e6db05b7ba9eb9f6",
+      "subject": "style(neural-v2): larger HUD, brighter pulses, cinematic HUD enter",
+      "date": "2026-04-07T23:55:09Z",
+      "integration_status": "divergent_wip_feature",
+      "unique_commits_vs_current_line": 123
+    },
+    {
+      "name": "origin/rescue/do-neural-v2-20260408",
+      "kind": "remote",
+      "tip": "939710959b2131f4d747408757008ce6dbfc50c0",
+      "subject": "WIP: cyberpunk UI + neural core updates",
+      "date": "2026-04-07T19:05:07Z",
+      "integration_status": "divergent_wip",
+      "unique_commits_vs_current_line": 131
+    },
+    {
+      "name": "pc-merge-wip-2026-06-17",
+      "kind": "local",
+      "tip": "7f1181d096327ad70091b405d6fe645896011ad9",
+      "subject": "WIP after Voxis-clean merge",
+      "date": "2026-06-17T12:19:39-05:00",
+      "upstream": null,
+      "tracking_status": "local_only",
+      "merge_base_with_current": "67a0f90855988d61031818542fa411315960cfa2",
+      "unique_commits_vs_current": 1,
+      "integration_status": "divergent_wip"
+    },
+    {
+      "name": "origin/emotion-mood-align",
+      "kind": "remote",
+      "tip": "a2c4184164cb001927503ca1d99807809af7f630",
+      "subject": "Add optional narration mode, write personality memories on live calls, and let brief replies finish under a soft target instead of a 120-token cut.",
+      "date": "2026-11-07T12:50:22-06:00",
+      "integration_status": "integrated_into_current_line"
+    },
+    {
+      "name": "origin/from-laptop",
+      "kind": "remote",
+      "tip": "dd0b79cc7b9235e8de5be417ecfee80eba948cc1",
+      "subject": "Pivot: Enhance Voxis AI guide as meta-persona with interactive create/modify support. Updated voxisSystemPrompt, added guideMode in chat, action parsing in VoxisTab, caching indicator in ChatWindow.",
+      "date": "2026-06-22T14:59:21-05:00",
+      "integration_status": "integrated_into_current_line"
+    }
+  ],
+  "feature_workstreams": [
+    {
+      "workstream": "Core personality / LLM platform",
+      "branches": ["origin/clean-main", "fix/live-call-owned-audio-graph"],
+      "representative_commits": ["bdc4470e6 Build Voxis personality platform core", "786575334 feat: hybrid persona engine, VAD mood system, villain contexts, frontend exposure"],
+      "integration_status": "split_across_disjoint_lines"
+    },
+    {
+      "workstream": "AI orchestration / memory / mood / councils",
+      "branches": ["fix/live-call-owned-audio-graph", "emotion-mood-align", "user-context-layers", "response-length-strategy", "codex/voxis-platform-evolution"],
+      "representative_commits": ["b39f1cf52 Commit pending live-call, voice pipeline, and memory council work", "a2c418416 Add optional narration mode...", "2e549efad Add user affect, theory of mind, and a per-user context model.", "4245bee8c Choose reply length from the turn instead of leaving it open.", "0ef6f39c0 Harden production edge access policies"],
+      "integration_status": "largely_integrated_into_current_line"
+    },
+    {
+      "workstream": "Live-call / voice pipeline",
+      "branches": ["fix/live-call-owned-audio-graph", "main", "pc-merge-wip-2026-06-17"],
+      "representative_commits": ["16e139a17 Extract live-call brain turn into adapter", "aaa49df64 Extract live-call brain coordinator capture and playback layers", "cb27092bd Document the current live-call, turn, and access status.", "b39f1cf52 Commit pending live-call, voice pipeline, and memory council work", "7f1181d09 WIP after Voxis-clean merge"],
+      "integration_status": "current_line_canonical"
+    },
+    {
+      "workstream": "Neural / visual UI (cyberpunk, pivot, rescue, clean)",
+      "branches": ["origin/clean-main", "origin/feature/cyberpunk-ui-redesign", "origin/pivot/new-approach-20260407", "origin/rescue/do-neural-v2-20260408", "pc-merge-wip-2026-06-17"],
+      "representative_commits": ["0cafcae75 feat: add motion-gated Voxis Vision HUD", "dcbc7ab14 feat(neural-v2): add CinematicRadialNode...", "6ff5414ce style(neural-v2): larger HUD...", "939710959 WIP: cyberpunk UI + neural core updates", "7f1181d09 WIP after Voxis-clean merge"],
+      "integration_status": "divergent_or_wip"
+    }
+  ],
+  "findings": [
+    {
+      "id": "F-01",
+      "title": "Disjoint histories between current line and clean-main",
+      "severity": "high",
+      "detail": "No merge base exists between fix/live-call-owned-audio-graph (397 commits, root 775694714) and origin/clean-main (57 commits, root 0af93b80b).",
+      "evidence": "git merge-base HEAD origin/clean-main exited non-zero; --is-ancestor checks false for cross-line ancestors."
+    },
+    {
+      "id": "F-02",
+      "title": "origin/main fully integrated",
+      "severity": "low",
+      "detail": "origin/main is an ancestor of current HEAD; 0 commits unique to origin/main remain.",
+      "evidence": "merge-base HEAD origin/main == origin/main tip; rev-list count HEAD...origin/main = 4/0."
+    },
+    {
+      "id": "F-03",
+      "title": "Parallel/re-implemented early history in clean-main",
+      "severity": "medium",
+      "detail": "Early clean-main commit subjects mirror current-line subjects with different SHAs, suggesting re-implementation or rewrite.",
+      "evidence": "clean-main root 0af93b80b vs current-line root 775694714; parallel subjects e.g. 'Add avatar emotion transition graph states'."
+    },
+    {
+      "id": "F-04",
+      "title": "WIP branch divergence",
+      "severity": "medium",
+      "detail": "pc-merge-wip-2026-06-17 diverges from 67a0f9085 with 1 commit not in current line; current line is 41 commits beyond that base.",
+      "evidence": "rev-list counts and merge-base 67a0f9085."
+    }
+  ]
+}
