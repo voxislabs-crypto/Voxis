@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useAuth } from "@clerk/react";
 import { useAuthFetch } from "../hooks/useAuthFetch.js";
+import { groupModelsByVisionCapability } from "../utils/llmModelCapabilities.js";
 
 const CUSTOM_OPTION = "__custom__";
 const LLM_MODEL_FAVORITES_STORAGE_KEY = "voxis.llmModelFavorites.v1";
@@ -519,6 +520,14 @@ export default function LlmSettingsPanel({ onStatus }) {
       return !query || label.includes(query);
     });
   }, [ollamaModelQuery, sortedAvailableModels]);
+  const ollamaModelGroups = useMemo(
+    () => groupModelsByVisionCapability(ollamaModelChoices),
+    [ollamaModelChoices],
+  );
+  const availableModelGroups = useMemo(
+    () => groupModelsByVisionCapability(sortedAvailableModels),
+    [sortedAvailableModels],
+  );
 
   const favoriteModelEntries = useMemo(() => {
     if (!sortedAvailableModels.length || !activeModelFavorites.length) {
@@ -1560,10 +1569,14 @@ export default function LlmSettingsPanel({ onStatus }) {
                         ? "Choose an installed model"
                         : "No installed models match"}
                   </option>
-                  {ollamaModelChoices.map((candidate) => (
-                    <option key={candidate.id} value={candidate.id}>
-                      {modelMenuLabel(candidate, activeModelFavorites)}
-                    </option>
+                  {ollamaModelGroups.map((group) => (
+                    <optgroup key={group.id} label={`${group.label} (${group.models.length})`}>
+                      {group.models.map((candidate) => (
+                        <option key={candidate.id} value={candidate.id}>
+                          {modelMenuLabel(candidate, activeModelFavorites)}
+                        </option>
+                      ))}
+                    </optgroup>
                   ))}
                 </select>
                 <p className="llm-field-helper">
@@ -1583,10 +1596,14 @@ export default function LlmSettingsPanel({ onStatus }) {
                 disabled={isConnecting || isLoading}
               >
                 <option value="">Choose model</option>
-                {sortedAvailableModels.map((candidate) => (
-                  <option key={candidate.id} value={candidate.id}>
-                    {modelMenuLabel(candidate, activeModelFavorites)}
-                  </option>
+                {availableModelGroups.map((group) => (
+                  <optgroup key={group.id} label={`${group.label} (${group.models.length})`}>
+                    {group.models.map((candidate) => (
+                      <option key={candidate.id} value={candidate.id}>
+                        {modelMenuLabel(candidate, activeModelFavorites)}
+                      </option>
+                    ))}
+                  </optgroup>
                 ))}
               </select>
             ) : (
