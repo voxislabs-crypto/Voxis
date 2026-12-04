@@ -87,6 +87,39 @@ describe("per-user mood persistence", () => {
     clearUserMood();
   });
 
+  it("persists appraisal within the existing per-user mood state", () => {
+    ensurePersonality();
+    clearUserMood();
+    const moodState = {
+      valence: -0.3,
+      arousal: 0.4,
+      dominance: 0.2,
+      emotionalState: {
+        active: true,
+        appraisal: {
+          cue: "criticism",
+          cueStrength: "moderate",
+          personaRead: "bristling sarcasm",
+          continuity: "new",
+          counterSignal: false,
+        },
+      },
+    };
+
+    upsertUserMood(personalityId, userA, {
+      moodState,
+      moodHistory: [],
+      emotionDrift: {},
+    });
+
+    const loaded = getUserMood(personalityId, userA);
+    const otherUser = getUserMood(personalityId, userB);
+    expect(loaded.moodState.emotionalState.appraisal).toEqual(moodState.emotionalState.appraisal);
+    expect(otherUser).toBeNull();
+
+    clearUserMood();
+  });
+
   it("appends VAD history and drops the oldest past the cap", () => {
     ensurePersonality();
     clearUserMood();

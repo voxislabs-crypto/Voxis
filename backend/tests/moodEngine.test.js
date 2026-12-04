@@ -515,6 +515,13 @@ describe("moodToPromptFragment — emotional authenticity rule injection", () =>
           emotionFamily: "bristling sarcasm",
           intensity: 3,
           styleMarkers: ["sarcasm", "sharp rhythm"],
+          appraisal: {
+            cue: "criticism",
+            cueStrength: "moderate",
+            personaRead: "bristling sarcasm",
+            continuity: "continuing",
+            counterSignal: false,
+          },
         },
       },
       personality: VILLAIN,
@@ -525,6 +532,8 @@ describe("moodToPromptFragment — emotional authenticity rule injection", () =>
     expect(prompt).toContain("character's current inner perspective");
     expect(prompt).toContain("what it notices, considers, and chooses");
     expect(prompt).toContain("Do not claim human sensations or subjective experience as fact.");
+    expect(prompt).toContain("Private affective appraisal: criticism, read as bristling sarcasm");
+    expect(prompt).toContain("fallible context");
     expect(prompt).not.toContain("Active signal:");
     expect(prompt).not.toContain("Emotion family:");
     expect(prompt).not.toContain("Intensity band:");
@@ -566,6 +575,39 @@ describe("moodToPromptFragment — emotional authenticity rule injection", () =>
 
 // ────────────────────────────────────────────────────────────────────────────
 describe("stepMoodDetailed diagnostics", () => {
+  it("persists a bounded appraisal and revises it when a counter-signal arrives", async () => {
+    const baseline = moodFromLabel("pleasantly dangerous");
+    const first = await stepMoodDetailed({
+      currentMood: { ...baseline },
+      baseline,
+      message: INSULT_MESSAGE,
+      personality: VILLAIN,
+    });
+    const initialAppraisal = first.mood.emotionalState.appraisal;
+
+    expect(initialAppraisal).toMatchObject({
+      cue: "insult",
+      personaRead: first.mood.emotionalState.emotionFamily,
+      continuity: "new",
+      counterSignal: false,
+    });
+    expect(initialAppraisal.cueStrength).toMatch(/tentative|moderate|strong/);
+    expect(initialAppraisal).not.toHaveProperty("userText");
+
+    const countered = await stepMoodDetailed({
+      currentMood: first.mood,
+      baseline,
+      message: "Thanks, that helped.",
+      personality: VILLAIN,
+    });
+    expect(countered.mood.emotionalState.appraisal).toMatchObject({
+      cue: "warmth",
+      continuity: "countered",
+      counterSignal: true,
+    });
+    expect(moodToPromptFragment(countered.mood, baseline)).toContain("AFFECTIVE APPRAISAL");
+  });
+
   it("includes signal, decayRate, intensity, and carryover in diagnostics", async () => {
     const baseline = moodFromLabel("pleasantly dangerous");
     const { mood, diagnostics } = await stepMoodDetailed({

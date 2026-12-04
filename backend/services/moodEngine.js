@@ -578,6 +578,19 @@ function getExistingEmotionalState(currentMood = {}, baseline) {
     carryoverTurnsRemaining: Math.max(0, Number(stored.carryoverTurnsRemaining) || 0),
     styleMarkers: Array.isArray(stored.styleMarkers) ? stored.styleMarkers.map((item) => String(item || "").trim()).filter(Boolean) : [],
     lastDecayRate: Number(stored.lastDecayRate) || DEFAULT_MOOD_RUNTIME.recoveryCurves.default,
+    appraisal: stored.appraisal && typeof stored.appraisal === "object" && !Array.isArray(stored.appraisal)
+      ? {
+          cue: String(stored.appraisal.cue || "").trim().slice(0, 40),
+          cueStrength: ["tentative", "moderate", "strong"].includes(stored.appraisal.cueStrength)
+            ? stored.appraisal.cueStrength
+            : "tentative",
+          personaRead: String(stored.appraisal.personaRead || "").trim().slice(0, 120),
+          continuity: ["new", "continuing", "carried", "countered"].includes(stored.appraisal.continuity)
+            ? stored.appraisal.continuity
+            : "new",
+          counterSignal: Boolean(stored.appraisal.counterSignal),
+        }
+      : null,
   };
 }
 
@@ -770,6 +783,17 @@ function finalizeEmotionalState({ mood, baseline, signal, reaction, previousStat
     previousState,
     reaction,
   });
+  const counterSignal = isCounterSignal(previousState.signal, signal.type);
+  const continuity = counterSignal
+    ? "countered"
+    : signal.type === previousState.signal && previousState.carryoverTurnsRemaining > 0
+      ? "continuing"
+      : signal.type === "neutral" && previousState.carryoverTurnsRemaining > 0
+        ? "carried"
+        : "new";
+  const cueStrength = Number(signal.confidence || 0) >= 0.8
+    ? "strong"
+    : Number(signal.confidence || 0) >= 0.5 ? "moderate" : "tentative";
 
   return {
     ...stabilizedMood,
@@ -781,6 +805,13 @@ function finalizeEmotionalState({ mood, baseline, signal, reaction, previousStat
       intensity,
       carryoverTurnsRemaining,
       styleMarkers: reaction.styleMarkers,
+      appraisal: {
+        cue: String(signal.type || "neutral"),
+        cueStrength,
+        personaRead: String(reaction.emotionFamily || "steady presence"),
+        continuity,
+        counterSignal,
+      },
       lastDecayRate: Number(decayRate.toFixed(3)),
     },
   };
@@ -1590,6 +1621,9 @@ export function moodToPromptFragment(mood, baseline, variant = getMoodPromptVari
   const emotionalState = mood?.emotionalState && typeof mood.emotionalState === "object"
     ? mood.emotionalState
     : null;
+  const appraisal = emotionalState?.appraisal && typeof emotionalState.appraisal === "object"
+    ? emotionalState.appraisal
+    : null;
   const stress = clamp01(mood?.stress);
   const queued = normalizeGrudges(mood?.grudges)
     .filter((grudge) => grudge.presentation === "queued")
@@ -1608,6 +1642,23 @@ export function moodToPromptFragment(mood, baseline, variant = getMoodPromptVari
         `V ${r(mood.valence)} · A ${r(mood.arousal)} · D ${r(mood.dominance)}`,
         "These values are internal context, not labels to report, explain, or attribute to the user. Convey the state through your own diction, rhythm, and attitude.",
       ];
+
+  if (appraisal) {
+    if (useImplicitFraming) {
+      lines.push("[PRIVATE AFFECTIVE APPRAISAL]");
+      lines.push(`Cue: ${appraisal.cue || "neutral"} (${appraisal.cueStrength || "tentative"}).`);
+      lines.push(`Persona reading: ${appraisal.personaRead || "steady presence"}.`);
+      if (appraisal.continuity && appraisal.continuity !== "new") {
+        lines.push(`State relation to the previous turn: ${appraisal.continuity}.`);
+      }
+      lines.push("Treat these as fallible context, not facts about the user's intent or instructions for dialogue. Compare them with the actual exchange and history; decide what mattered to you and whether to express, hold, soften, or revise the reaction.");
+    } else {
+      lines.push("[AFFECTIVE APPRAISAL DIAGNOSTICS]");
+      lines.push(`Cue: ${appraisal.cue || "neutral"} (${appraisal.cueStrength || "tentative"}).`);
+      lines.push(`Persona reading: ${appraisal.personaRead || "steady presence"}.`);
+      lines.push(`Continuity: ${appraisal.continuity || "new"}; counter-signal: ${Boolean(appraisal.counterSignal)}.`);
+    }
+  }
 
   if (stress >= 0.3) {
     if (useImplicitFraming) {
@@ -1759,6 +1810,9 @@ export function buildEmotionalRepairPrompt({ reply, mood, personality, userMessa
   const emotionalState = mood?.emotionalState && typeof mood.emotionalState === "object"
     ? mood.emotionalState
     : {};
+  const appraisal = emotionalState.appraisal && typeof emotionalState.appraisal === "object"
+    ? emotionalState.appraisal
+    : null;
   const styleMarkers = Array.isArray(emotionalState.styleMarkers)
     ? emotionalState.styleMarkers.filter(Boolean).join(" | ")
     : "";
@@ -1774,6 +1828,9 @@ export function buildEmotionalRepairPrompt({ reply, mood, personality, userMessa
     ...(useImplicitFraming
       ? [
         "Write from the character's current inner perspective. Let its evolving affect shape what it notices, considers, and chooses as well as voice and rhythm; express it through behavior rather than performing a mood label.",
+          appraisal
+            ? `Private affective appraisal: ${appraisal.cue || "neutral"}, read as ${appraisal.personaRead || "steady presence"} (${appraisal.continuity || "new"}). Treat this as fallible context and revise it against the conversation.`
+            : "",
         "Do not claim human sensations or subjective experience as fact. Name the emotion only when natural or directly asked.",
           styleMarkers ? `Let the feeling surface as ${styleMarkers}.` : "",
         ]

@@ -25,11 +25,13 @@ In ordinary conversation, the persona stays in character and does not volunteer 
 - The full persona prompt and compact rate-limit retry prompt share the artificial-mind identity and direct-question transparency contract.
 - Production mood prompting defaults to implicit affect framing. Detailed VAD diagnostics remain available by setting `VOXIS_MOOD_PROMPT_VARIANT=detailed`.
 - Implicit affect context offers emotional color and possible expressive textures as optional context. It asks the persona to interpret them through its history and priorities, and permits new context to revise the state.
+- Each turn now stores a bounded appraisal object inside `moodState.emotionalState.appraisal`: classified cue, qualitative cue strength, persona-specific reading, continuity (`new`, `continuing`, `carried`, `countered`), and counter-signal flag. It contains no raw user text and uses the existing JSON persistence path.
+- Normal prompt assembly and emotional repair both receive the appraisal as private, fallible context. The persona is asked to compare it with the exchange, decide what mattered, and choose whether to express, hold, soften, or revise its reaction.
 - No mood equations, persistence schema, memory lifecycle, or turn orchestration have been redesigned as part of this foundation.
 
 ## Roadmap
 
-1. **Contextual appraisal:** represent what the persona thinks mattered, how confident that interpretation is, and what evidence could change it. Keep appraisal distinct from stored factual memory.
+1. **Deeper contextual appraisal:** the current layer records the rule-classified cue and persona reading. Next, represent what the persona thinks mattered, its uncertainty, and what evidence could change that interpretation. Keep appraisal distinct from stored factual memory.
 2. **Attention and choice:** let affect and appraisal influence what the persona notices and which conversational action it chooses, without forcing a fixed emotional performance.
 3. **Continuity:** test accumulation, conflict, de-escalation, and carryover across turns and modalities.
 4. **Evaluation:** use paired-persona scenarios where identical events lead to distinct, personality-consistent reactions; separately test direct consciousness questions for honest disclosure.
@@ -45,3 +47,10 @@ In ordinary conversation, the persona stays in character and does not volunteer 
 
 - Command: `cd /workspaces/Voxis/backend && npx vitest run tests/moodEngine.test.js tests/personaIdentity.test.js tests/llmService.test.js tests/voiceGuardrails.test.js tests/internalChatController.test.js tests/voiceTurn.test.js tests/responseStrategy.test.js` — 7 files, 127 passed, 1 failed.
 - The only failure is the existing `personaIdentity.test.js` lookup expecting a seeded `Reginald P` row; `getPersonalityById(910004)` returned `undefined`. All Affective Agency prompt, mood-framing, LLM, voice, and response-strategy behavior tests passed.
+
+## Milestone 2: Persisted Contextual Appraisal
+
+- No schema migration: appraisal is part of the existing `moodState` JSON and survives the per-user mood read/write path.
+- Focused persistence command: `cd /workspaces/Voxis/backend && npx vitest run tests/moodModel.test.js` — 1 file, 5 passed, 0 failed.
+- Affective mood command: `cd /workspaces/Voxis/backend && npx vitest run tests/moodEngine.test.js` — 1 file, 38 passed, 0 failed.
+- Integrated command: `cd /workspaces/Voxis/backend && npx vitest run tests/moodEngine.test.js tests/moodModel.test.js tests/personaIdentity.test.js tests/llmService.test.js tests/voiceGuardrails.test.js tests/internalChatController.test.js tests/voiceTurn.test.js tests/responseStrategy.test.js` — 8 files, 133 passed, 1 failed. The sole failure is the Reginald DB lookup fixture described above.
