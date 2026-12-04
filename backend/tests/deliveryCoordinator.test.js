@@ -10,6 +10,10 @@ import {
   createTextCanonicalResponse,
   createTextErrorCanonicalResponse,
 } from "../types/canonicalTextResponseAdapter.js";
+import {
+  adaptVoiceCanonicalResponseToNdjsonTerminal,
+  createVoiceCanonicalTerminalResponse,
+} from "../types/canonicalVoiceResponseAdapter.js";
 
 describe("delivery coordinator", () => {
   it("starts pending and resolves normal text delivery complete", () => {
@@ -42,6 +46,56 @@ describe("delivery coordinator", () => {
       .toEqual({ generationStatus: "cancelled", deliveryStatus: "cancelled" });
     expect(resolveDeliveryLifecycle({ generationStatus: "failed" }))
       .toEqual({ generationStatus: "failed", deliveryStatus: "failed" });
+  });
+
+  it("routes voice normal, interrupted, cancelled, and error terminals through the coordinator", () => {
+    const normal = createVoiceCanonicalTerminalResponse({
+      turnId: "voice-coordinator-normal",
+      event: "turn_complete",
+      payload: { text: "Spoken answer.", segmentCount: 1 },
+      textSegments: [{ index: 0, text: "Spoken answer." }],
+      audioSegments: [{ index: 0, delivered: true, acknowledged: false }],
+      deliveredSegments: 1,
+    });
+    expect(normal).toMatchObject({
+      generationStatus: "completed",
+      deliveryStatus: "partially_delivered",
+      channel: "voice",
+    });
+
+    const interrupted = createVoiceCanonicalTerminalResponse({
+      turnId: "voice-coordinator-interrupted",
+      event: "cancelled",
+      payload: { reason: "interrupted" },
+      generatedText: "Partial draft",
+      deliveredSegments: 1,
+    });
+    expect(interrupted.deliveryStatus).toBe("interrupted");
+
+    const cancelled = createVoiceCanonicalTerminalResponse({
+      turnId: "voice-coordinator-cancelled",
+      event: "cancelled",
+      payload: { reason: "client_disconnect" },
+      deliveredSegments: 0,
+    });
+    expect(cancelled.deliveryStatus).toBe("cancelled");
+
+    const failed = createVoiceCanonicalTerminalResponse({
+      turnId: "voice-coordinator-error",
+      event: "error",
+      payload: { stage: "tts", segmentIndex: 1 },
+      deliveredSegments: 1,
+      generatedText: "Partial draft",
+    });
+    expect(failed).toMatchObject({
+      generationStatus: "failed",
+      deliveryStatus: "partially_delivered",
+    });
+
+    expect(adaptVoiceCanonicalResponseToNdjsonTerminal(
+      { text: "Spoken answer.", segmentCount: 1 },
+      normal,
+    ).response).toBe(normal);
   });
 
   it("transitions an existing coordinator state", () => {

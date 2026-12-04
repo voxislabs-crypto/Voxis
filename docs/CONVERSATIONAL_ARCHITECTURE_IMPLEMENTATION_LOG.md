@@ -267,3 +267,32 @@ Status: implemented with text-only adaptation; awaiting owner review. Not commit
 
 - Voice is still a parallel canonical producer and is not yet routed through the shared coordinator.
 - No transport or ledger migration, frontend changes, or `chat_messages` timing changes.
+
+## Phase 8: Canonical Delivery Orchestration, Voice Adapter (Slice 5)
+
+Status: implemented with voice terminal and ledger status routed through the coordinator; awaiting owner review. Not committed.
+
+### Mapping Findings
+
+- Voice terminal completion occurs in `voiceTurnStream.js` through `turn_complete`, `cancelled`, and `error`; acknowledged-segment completion remains separately owned by `voiceDeliveryModel`.
+- Delivery-ledger terminal status in `voiceTurnController.js` previously selected interrupted, aborted, cancelled, or failed directly. It now receives the equivalent status from the shared coordinator.
+- NDJSON event names and envelopes, ledger writes, acknowledgement handling, barge-in, and playback queue behavior remain unchanged.
+
+### Changes
+
+- Updated `canonicalVoiceResponseAdapter.js` so normal, interrupted, cancelled, and error terminal responses resolve generation/delivery status through `resolveDeliveryLifecycle()`.
+- Updated `voiceTurnController.js` so terminal ledger status is derived from the coordinator before `voiceDeliveryStore.setStatus()` is called.
+- Extended `deliveryCoordinator.test.js` with normal, interrupted, cancelled, and partial-error voice terminal cases.
+- Text SSE construction and transport were not changed in this slice.
+
+### Verification
+
+- Focused command: `cd /workspaces/Voxis/backend && npx vitest run tests/deliveryCoordinator.test.js tests/canonicalResponseContract.test.js tests/canonicalTurnContract.test.js tests/canonicalTurnPreparationParity.test.js tests/voiceTurnStream.test.js tests/voiceTurn.test.js tests/voiceDeliveryModel.test.js` — 7 files passed, 74 tests passed.
+- Syntax checks: voice adapter and voice controller pass `node --check`.
+- Editor diagnostics: no errors in changed source/test files.
+- `git diff --check` is clean.
+
+### Deferred
+
+- No text changes, NDJSON envelope changes, ledger schema changes, acknowledgement semantic changes, frontend changes, or playback changes.
+- Existing acknowledgement and partial-history behavior remains owned by `voiceDeliveryModel`.

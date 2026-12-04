@@ -1,4 +1,5 @@
 import { createCanonicalResponse } from "./canonicalResponseContract.js";
+import { resolveDeliveryLifecycle } from "../services/deliveryCoordinator.js";
 
 export function addVoiceTextSegment(textSegments, { index, segmentId, text } = {}) {
   const normalizedIndex = Number.isInteger(index) ? index : textSegments.length;
@@ -37,6 +38,11 @@ export function createVoiceCanonicalTerminalResponse({
   generatedText = "",
 } = {}) {
   if (event === "turn_complete") {
+    const lifecycle = resolveDeliveryLifecycle({
+      generationStatus: "completed",
+      deliveredCount: 0,
+      expectedCount: Number(payload.segmentCount) || textSegments.length,
+    });
     return createCanonicalResponse({
       turnId,
       channel: "voice",
@@ -44,8 +50,8 @@ export function createVoiceCanonicalTerminalResponse({
       textSegments,
       audioSegments,
       sfxTimeline,
-      generationStatus: "completed",
-      deliveryStatus: deliveredSegments > 0 ? "partially_delivered" : "pending",
+      generationStatus: lifecycle.generationStatus,
+      deliveryStatus: lifecycle.deliveryStatus,
       channelMetadata: {
         acknowledgedIndexes: [],
         deliveredSegments,
@@ -54,6 +60,10 @@ export function createVoiceCanonicalTerminalResponse({
     });
   }
   if (event === "cancelled") {
+    const lifecycle = resolveDeliveryLifecycle({
+      generationStatus: "cancelled",
+      reason: payload.reason,
+    });
     return createCanonicalResponse({
       turnId,
       channel: "voice",
@@ -61,8 +71,8 @@ export function createVoiceCanonicalTerminalResponse({
       textSegments,
       audioSegments,
       sfxTimeline,
-      generationStatus: "cancelled",
-      deliveryStatus: payload.reason === "interrupted" ? "interrupted" : "cancelled",
+      generationStatus: lifecycle.generationStatus,
+      deliveryStatus: lifecycle.deliveryStatus,
       channelMetadata: {
         reason: payload.reason,
         acknowledgedIndexes: [],
@@ -71,6 +81,11 @@ export function createVoiceCanonicalTerminalResponse({
     });
   }
   if (event === "error") {
+    const lifecycle = resolveDeliveryLifecycle({
+      generationStatus: "failed",
+      deliveredCount: deliveredSegments,
+      expectedCount: payload.segmentIndex == null ? deliveredSegments : payload.segmentIndex + 1,
+    });
     return createCanonicalResponse({
       turnId,
       channel: "voice",
@@ -78,8 +93,8 @@ export function createVoiceCanonicalTerminalResponse({
       textSegments,
       audioSegments,
       sfxTimeline,
-      generationStatus: "failed",
-      deliveryStatus: deliveredSegments > 0 ? "partially_delivered" : "failed",
+      generationStatus: lifecycle.generationStatus,
+      deliveryStatus: deliveredSegments > 0 ? "partially_delivered" : lifecycle.deliveryStatus,
       channelMetadata: {
         stage: payload.stage,
         acknowledgedIndexes: [],
