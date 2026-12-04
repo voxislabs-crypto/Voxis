@@ -347,3 +347,161 @@ export function createVoiceTurnEventReducer(expectedTurnId) {
     return { accept: true, reason: "ok", terminal };
   };
 }
+
+function readAscii(bytes, offset, length) {
+  let text = "";
+  for (let index = 0; index < length; index += 1) {
+    text += String.fromCharCode(bytes[offset + index]);
+  }
+  return text;
+}
+
+// Fish Audio's Gateway WAV sets a chunk size near 0xFFFFFFFF (about 4GB) while
+// the file itself is only the spoken PCM. Chrome then stops pumping the
+// renderer and the tab dies with RESULT_CODE_HUNG. A header is safe to hand
+// to the audio element only when it is a plain PCM WAV whose sizes match the
+// bytes we actually have.
+const PCM_WAV_HEADER_BYTES = 44;
+const DATA_SCAN_WINDOW = 65536;
+
+function wavView(bytes) {
+  return new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+}
+
+function indexOfAscii(bytes, text, from, to) {
+  const start = Math.max(0, from);
+  const end = Math.min(bytes.byteLength - text.length, to);
+  for (let offset = start; offset <= end; offset += 1) {
+    let matched = true;
+    for (let index = 0; index < text.length; index += 1) {
+      if (bytes[offset + index] !== text.charCodeAt(index)) {
+        matched = false;
+        break;
+      }
+    }
+    if (matched) return offset;
+  }
+  return -1;
+}
+
+function readFmt(view, start) {
+  return {
+    format: view.getUint16(start, true),
+    channels: view.getUint16(start + 2, true),
+    sampleRate: view.getUint32(start + 4, true),
+    blockAlign: view.getUint16(start + 12, true),
+    bits: view.getUint16(start + 14, true),
+  };
+}
+
+export function pcmWavHeaderFits(prefix, fileSize) {
+  const bytes = prefix instanceof Uint8Array ? prefix : null;
+  const total = Number(fileSize);
+  if (!bytes || bytes.byteLength < PCM_WAV_HEADER_BYTES || !Number.isFinite(total) || total < PCM_WAV_HEADER_BYTES) {
+    return false;
+  }
+  if (readAscii(bytes, 0, 4) !== "RIFF" || readAscii(bytes, 8, 4) !== "WAVE") return false;
+  if (readAscii(bytes, 12, 4) !== "fmt " || readAscii(bytes, 36, 4) !== "data") return false;
+  const view = wavView(bytes);
+  if (view.getUint32(16, true) !== 16 || view.getUint16(20, true) !== 1) return false;
+  const blockAlign = view.getUint16(32, true);
+  const dataSize = view.getUint32(40, true);
+  if (blockAlign < 1 || dataSize % blockAlign !== 0) return false;
+  return view.getUint32(4, true) === total - 8 && dataSize === total - PCM_WAV_HEADER_BYTES;
+}
+
+export function wavDataChunkOverruns(prefix, fileSize) {
+  const bytes = prefix instanceof Uint8Array ? prefix : null;
+  const total = Number(fileSize);
+  if (!bytes || bytes.byteLength < PCM_WAV_HEADER_BYTES || !Number.isFinite(total) || total < PCM_WAV_HEADER_BYTES) {
+    return false;
+  }
+  if (readAscii(bytes, 0, 4) !== "RIFF" || readAscii(bytes, 8, 4) !== "WAVE") return false;
+  if (pcmWavHeaderFits(bytes, total)) return false;
+  return true;
+}
+
+export function repairWavChunkSizes(bytes) {
+  const playable = canonicalPcmWav(bytes);
+  if (playable === bytes) return false;
+  bytes.set(playable.subarray(0, Math.min(bytes.byteLength, playable.byteLength)));
+  return true;
+}
+
+function locatePcmPayload(bytes) {
+  const view = wavView(bytes);
+  let fmt = null;
+  let offset = 12;
+  while (offset + 8 <= bytes.byteLength) {
+    const id = readAscii(bytes, offset, 4);
+    const size = view.getUint32(offset + 4, true);
+    const start = offset + 8;
+    const remaining = bytes.byteLength - start;
+    if (id === "fmt " && remaining >= 16 && size >= 16) {
+      fmt = readFmt(view, start);
+    }
+    if (id === "data") {
+      return { fmt, start, size, remaining };
+    }
+    const next = start + size + (size % 2);
+    if (size > remaining || next <= offset || next > bytes.byteLength) {
+      const found = indexOfAscii(bytes, "data", offset + 4, offset + DATA_SCAN_WINDOW);
+      if (found < 0) return { fmt, start: -1, size: 0, remaining: 0 };
+      offset = found;
+      continue;
+    }
+    offset = next;
+  }
+  return { fmt, start: -1, size: 0, remaining: 0 };
+}
+
+function writeCanonicalPcmWav(fmt, pcm) {
+  const blockAlign = fmt.blockAlign;
+  const out = new Uint8Array(PCM_WAV_HEADER_BYTES + pcm.byteLength);
+  const view = new DataView(out.buffer);
+  const write = (offset, text) => {
+    for (let index = 0; index < text.length; index += 1) {
+      out[offset + index] = text.charCodeAt(index);
+    }
+  };
+  write(0, "RIFF");
+  view.setUint32(4, 36 + pcm.byteLength, true);
+  write(8, "WAVE");
+  write(12, "fmt ");
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, fmt.channels, true);
+  view.setUint32(24, fmt.sampleRate, true);
+  view.setUint32(28, fmt.sampleRate * blockAlign, true);
+  view.setUint16(32, blockAlign, true);
+  view.setUint16(34, fmt.bits, true);
+  write(36, "data");
+  view.setUint32(40, pcm.byteLength, true);
+  out.set(pcm, PCM_WAV_HEADER_BYTES);
+  return out;
+}
+
+// Rebuild a Fish WAV as a 44-byte PCM header plus the samples we actually
+// received. An already-honest header is returned as the same array.
+export function canonicalPcmWav(bytes) {
+  if (!(bytes instanceof Uint8Array) || bytes.byteLength < PCM_WAV_HEADER_BYTES) return bytes;
+  if (readAscii(bytes, 0, 4) !== "RIFF" || readAscii(bytes, 8, 4) !== "WAVE") return bytes;
+  if (pcmWavHeaderFits(bytes, bytes.byteLength)) return bytes;
+
+  const located = locatePcmPayload(bytes);
+  const fmt = located.fmt;
+  if (!fmt || located.start < 0 || fmt.format !== 1 || fmt.channels < 1 || fmt.sampleRate < 1 || fmt.bits < 8) {
+    return bytes;
+  }
+  const blockAlign = fmt.blockAlign > 0
+    ? fmt.blockAlign
+    : Math.ceil((fmt.channels * fmt.bits) / 8);
+  if (blockAlign < 1) return bytes;
+  let pcmLength = located.size === 0 || located.size > located.remaining
+    ? located.remaining
+    : located.size;
+  if (!Number.isFinite(pcmLength) || pcmLength < blockAlign) return bytes;
+  pcmLength -= pcmLength % blockAlign;
+  const pcm = bytes.subarray(located.start, located.start + pcmLength);
+  return writeCanonicalPcmWav({ ...fmt, blockAlign }, pcm);
+}

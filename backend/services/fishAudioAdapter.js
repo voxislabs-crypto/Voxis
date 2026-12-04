@@ -9,6 +9,7 @@
 // is not sent: Gateway speech takes a voice id, speed, and output format.
 
 import { splitIntoChunks } from "./chunkSpeech.js";
+import { canonicalPcmWav } from "../../frontend/src/voice/live-call/voiceTurnStreamContract.js";
 
 export const FISH_GATEWAY_URL = "https://ai-gateway.vercel.sh/v4/ai/speech-model";
 export const FISH_TTS_URL = FISH_GATEWAY_URL;
@@ -273,7 +274,12 @@ function decodeGatewayAudio(raw) {
   if (!buffer.length) {
     throw fishError("AI Gateway returned an empty audio file.", 502, "empty_audio");
   }
-  return buffer;
+  // Gateway Fish writes a placeholder chunk length near 4GB. Playing that
+  // header makes Chrome stop pumping the renderer. Replace it with a 44-byte
+  // PCM header over the samples that actually arrived.
+  const playable = canonicalPcmWav(buffer);
+  if (playable === buffer) return buffer;
+  return Buffer.from(playable.buffer, playable.byteOffset, playable.byteLength);
 }
 
 export async function synthesizeFishSpeech({
