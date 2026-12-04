@@ -1,4 +1,5 @@
 import { createCanonicalResponse } from "./canonicalResponseContract.js";
+import { resolveDeliveryLifecycle } from "../services/deliveryCoordinator.js";
 
 export function createTextCanonicalResponse({
   turnId,
@@ -7,6 +8,11 @@ export function createTextCanonicalResponse({
   isPerformanceOutput = false,
   generationStatus = "completed",
 } = {}) {
+  const lifecycle = resolveDeliveryLifecycle({
+    generationStatus,
+    deliveredCount: 1,
+    expectedCount: 1,
+  });
   return createCanonicalResponse({
     turnId,
     channel: "text",
@@ -16,8 +22,8 @@ export function createTextCanonicalResponse({
       : [],
     audioSegments: [],
     sfxTimeline: [],
-    generationStatus,
-    deliveryStatus: generationStatus === "completed" ? "completed" : generationStatus,
+    generationStatus: lifecycle.generationStatus,
+    deliveryStatus: lifecycle.deliveryStatus,
     channelMetadata: {
       sseEvent: "final",
       displayReply: typeof displayReply === "string" ? displayReply : "",
@@ -30,6 +36,7 @@ export function createTextErrorCanonicalResponse({ turnId, status = "failed", re
   if (!["cancelled", "failed", "aborted"].includes(status)) {
     throw new TypeError(`Unknown text response error state: ${status}`);
   }
+  const lifecycle = resolveDeliveryLifecycle({ generationStatus: status, reason });
   return createCanonicalResponse({
     turnId,
     channel: "text",
@@ -37,8 +44,8 @@ export function createTextErrorCanonicalResponse({ turnId, status = "failed", re
     textSegments: [],
     audioSegments: [],
     sfxTimeline: [],
-    generationStatus: status,
-    deliveryStatus: status,
+    generationStatus: lifecycle.generationStatus,
+    deliveryStatus: lifecycle.deliveryStatus,
     channelMetadata: { sseEvent: "error", reason: String(reason || "") },
   });
 }

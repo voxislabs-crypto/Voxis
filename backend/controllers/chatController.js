@@ -2246,13 +2246,7 @@ export async function chatHandler(req, res, next) {
     };
 
     if (stream.enabled) {
-      const textCanonicalResponse = createTextCanonicalResponse({
-        turnId: canonicalTurnId,
-        content: utterancePlan.rawText,
-        displayReply: utterancePlan.displayText,
-        isPerformanceOutput: utterancePlan.isPerformanceOutput,
-        generationStatus: "completed",
-      });
+      const textCanonicalResponse = responsePayload.response;
       const textFinalPayload = adaptTextCanonicalResponseToSseFinal(textCanonicalResponse, responsePayload);
       stream.write("final", textFinalPayload);
 

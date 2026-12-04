@@ -237,3 +237,33 @@ Status: implemented as a voice-only adapter; awaiting owner review. Not committe
 
 - No text changes, frontend changes, transport unification, acknowledgement migration, ledger migration, or playback changes.
 - Existing voice delivery acknowledgement and interruption behavior remains owned by `voiceTurnStream.js`, `voiceTurnController.js`, and `voiceDeliveryModel`.
+
+## Phase 7: Canonical Delivery Orchestration (Slice 4)
+
+Status: implemented with text-only adaptation; awaiting owner review. Not committed.
+
+### Mapping Findings
+
+- Text completion occurs at SSE `final`, SSE `done`, JSON fallback, and `stream.fail()` error framing. Persistence and memory work retain their existing positions around response construction.
+- Voice completion occurs at NDJSON `turn_complete`, `cancelled`, and `error`, with acknowledged-segment completion owned separately by `voiceDeliveryModel`.
+- The shared coordinator is channel-neutral: it decides generation and delivery terminal states without writing SSE, NDJSON, persistence, or playback state.
+
+### Changes
+
+- Added `backend/services/deliveryCoordinator.js` with named lifecycle creation and transition rules for complete, partial, cancelled/interrupted, failed, and aborted turns.
+- Updated `canonicalTextResponseAdapter.js` so completed and terminal text responses obtain generation/delivery status from the coordinator.
+- Updated `chatController.js` to reuse the coordinated canonical response from the existing text `responsePayload` for SSE `final`, rather than constructing a second response object.
+- Added `backend/tests/deliveryCoordinator.test.js` for lifecycle rules and text SSE final/done payload parity.
+- Voice transport, delivery ledger, acknowledgement, and playback code were not changed in this slice.
+
+### Verification
+
+- Focused command: `cd /workspaces/Voxis/backend && npx vitest run tests/deliveryCoordinator.test.js tests/canonicalResponseContract.test.js tests/canonicalTurnContract.test.js tests/canonicalTurnPreparationParity.test.js tests/voiceTurnStream.test.js tests/voiceTurn.test.js tests/voiceDeliveryModel.test.js` — 7 files passed, 73 tests passed.
+- Syntax checks: coordinator, text adapter, and text controller pass `node --check`.
+- Editor diagnostics: no errors in changed source/test files.
+- `git diff --check` is clean.
+
+### Deferred
+
+- Voice is still a parallel canonical producer and is not yet routed through the shared coordinator.
+- No transport or ledger migration, frontend changes, or `chat_messages` timing changes.
