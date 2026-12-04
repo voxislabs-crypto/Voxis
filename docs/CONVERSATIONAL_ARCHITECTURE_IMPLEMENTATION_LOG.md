@@ -149,3 +149,33 @@ Status: implemented for the shared preparation context; awaiting owner review. N
 
 - The snapshot remains descriptive: controllers still own their respective preparation and execution, chat history remains owned by existing persistence paths, and voice delivery acknowledgments remain owned by `voiceDeliveryModel`.
 - Making the canonical snapshot operational, extracting a turn orchestrator, and unifying additional channel-specific capabilities are not part of this phase.
+
+## Phase 4: Canonical Response and Delivery Contract, Slice 1
+
+Status: implemented as an additive contract; awaiting owner review. Not committed.
+
+### Mapping Findings
+
+- Text uses SSE events, with `final` carrying the reply and `done` ending the stream. Text persistence is created alongside the terminal response path and is not a per-segment ledger.
+- Voice uses NDJSON envelopes for text, audio, synthesis-completion, terminal, and cancellation events. The delivery ledger separately tracks segments, acknowledgments, generated text, persistence IDs, and terminal status.
+- Shared response fields are `turnId`, normalized content, text segments, generation status, and delivery lifecycle. Channel-specific fields remain in `channelMetadata`; transport payloads keep existing semantics with only an additive `response` field.
+- Generation status and delivery status are independent: generation may complete while playback acknowledgement remains partial.
+
+### Changes
+
+- Added `backend/types/canonicalResponseContract.js` with immutable normalized text/audio/SFX data and separate generation/delivery states.
+- Text `final` payloads now include the canonical response representation.
+- Voice `turn_complete`, `cancelled`, and `error` payloads now include the canonical response representation.
+- Existing SSE framing, NDJSON framing, acknowledged-segment tracking, barge-in, interruption reconciliation, playback cancellation, and delivery persistence are unchanged.
+- Added focused normal text, normal voice, interrupted/partial voice, and invalid-state tests.
+
+### Verification
+
+- Focused command: `cd /workspaces/Voxis/backend && npx vitest run tests/canonicalResponseContract.test.js tests/canonicalTurnContract.test.js` — 2 files passed, 11 tests passed.
+- Syntax checks: text and voice controller/stream files pass `node --check`.
+- `git diff --check` is clean.
+
+### Deferred
+
+- No transport adapter migration, acknowledgement migration, or changes to `chat_messages` or memory extraction.
+- Existing voice cancellation, acknowledgement, and persistence behavior remains owned by `voiceTurnStream.js` and `voiceDeliveryModel`.

@@ -3,6 +3,7 @@ import {
   createCanonicalTurnContext,
   createCanonicalTurnSnapshot,
 } from "../types/canonicalTurnContract.js";
+import { createCanonicalResponse } from "../types/canonicalResponseContract.js";
 import {
   ensureVoxisGuideStore,
   getAllPersonalities,
@@ -2231,6 +2232,21 @@ export async function chatHandler(req, res, next) {
       refinementSuggestions,
       debug: debugData,
       visionCorrectionSaved,
+      response: createCanonicalResponse({
+        turnId: canonicalTurnId,
+        channel: "text",
+        content: utterancePlan.rawText,
+        textSegments: [{ index: 0, text: utterancePlan.rawText }],
+        audioSegments: [],
+        sfxTimeline: [],
+        generationStatus: "completed",
+        deliveryStatus: "completed",
+        channelMetadata: {
+          sseEvent: "final",
+          displayReply: utterancePlan.displayText,
+          isPerformanceOutput: utterancePlan.isPerformanceOutput,
+        },
+      }),
     };
 
     if (stream.enabled) {

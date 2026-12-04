@@ -7,6 +7,7 @@ import {
   createVoiceTurnStreamEvent,
   encodeVoiceTurnNdjson,
 } from "../../frontend/src/voice/live-call/voiceTurnStreamContract.js";
+import { createCanonicalResponse } from "../types/canonicalResponseContract.js";
 
 export function isVoiceTurnStreamRequested(body) {
   const flag = String(process.env.VOICE_TURN_STREAM ?? "").trim().toLowerCase();
@@ -162,6 +163,9 @@ export async function runProgressiveSpeechTurn({
   let generationDone = false;
   let emotionFrame = null;
   let generatedText = "";
+  const textSegments = [];
+  const audioSegments = [];
+  const sfxTimeline = [];
   let llmDispatchAt = null;
   let firstTokenAt = null;
   let firstSegmentAt = null;
@@ -247,12 +251,62 @@ export async function runProgressiveSpeechTurn({
     releaseWaiters(slotWaiters);
     releaseWaiters(idleWaiters);
     try {
+      let response;
+      if (event === "turn_complete") {
+        response = createCanonicalResponse({
+          turnId,
+          channel: "voice",
+          content: payload.text,
+          textSegments,
+          audioSegments,
+          sfxTimeline,
+          generationStatus: "completed",
+          deliveryStatus: deliveredSegments > 0 ? "partially_delivered" : "pending",
+          channelMetadata: {
+            acknowledgedIndexes: [],
+            deliveredSegments,
+            segmentCount: payload.segmentCount,
+          },
+        });
+      } else if (event === "cancelled") {
+        response = createCanonicalResponse({
+          turnId,
+          channel: "voice",
+          content: generatedText,
+          textSegments,
+          audioSegments,
+          sfxTimeline,
+          generationStatus: "cancelled",
+          deliveryStatus: payload.reason === "interrupted" ? "interrupted" : "cancelled",
+          channelMetadata: {
+            reason: payload.reason,
+            acknowledgedIndexes: [],
+            deliveredSegments,
+          },
+        });
+      } else if (event === "error") {
+        response = createCanonicalResponse({
+          turnId,
+          channel: "voice",
+          content: generatedText,
+          textSegments,
+          audioSegments,
+          sfxTimeline,
+          generationStatus: "failed",
+          deliveryStatus: deliveredSegments > 0 ? "partially_delivered" : "failed",
+          channelMetadata: {
+            stage: payload.stage,
+            acknowledgedIndexes: [],
+            deliveredSegments,
+          },
+        });
+      }
       await writeEvent(createVoiceTurnStreamEvent({
         turnId,
         segmentId: null,
         sequence: nextSequence(),
         event,
-        payload,
+        payload: response ? { ...payload, response } : payload,
       }));
     } catch {
       /* the client may already be gone */
@@ -295,6 +349,7 @@ export async function runProgressiveSpeechTurn({
     if (!wrote || stopReason) {
       return;
     }
+    textSegments.push({ index, segmentId, text });
     pending.push({ index, text, segmentId });
     wakePump();
   }
@@ -347,6 +402,19 @@ export async function runProgressiveSpeechTurn({
           throw error;
         }
         stage("audio.payload", { segmentId: segment.segmentId, segmentIndex: segment.index });
+        audioSegments.push({
+          index: segment.index,
+          segmentId: segment.segmentId,
+          contentType: described.contentType,
+          byteLength: described.byteLength,
+          delivered: true,
+          acknowledged: false,
+        });
+        if (Array.isArray(audio?.sfx)) {
+          for (const sfx of audio.sfx) {
+            sfxTimeline.push(typeof sfx === "object" ? sfx : { tag: String(sfx) });
+          }
+        }
         const wroteAudio = await writeOrStop(createVoiceTurnStreamEvent({
           turnId,
           segmentId: segment.segmentId,
