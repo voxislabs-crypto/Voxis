@@ -4589,9 +4589,33 @@ export default function ChatWindow({
     }
 
     // Manual/single-shot playback takes ownership from streaming queue mode.
+    const activeAudio = audioRef.current;
+    if (activeAudio instanceof HTMLAudioElement && !activeAudio.paused) {
+      activeAudio.pause();
+    }
     streamAutoplaySessionRef.current = null;
     clearStreamingAutoplayQueues({ revokeQueuedAudio: true });
     const generationAtStart = speechSessionRef.current.generation;
+    const replayChunks = String(voiceProfile.engine || "").toLowerCase() === "fish"
+      ? collectTwoPartSpeech(text)
+      : collectTwoSentenceSpeech(text);
+
+    if (replayChunks.length > 1) {
+      const replaySession = `${personality.id}:replay:${Date.now()}`;
+      streamAutoplaySessionRef.current = replaySession;
+      streamAutoplayUsedRef.current = true;
+      for (let index = 0; index < replayChunks.length; index += 1) {
+        const chunkText = normalizeSpeechChunk(replayChunks[index]);
+        if (!chunkText) continue;
+        submitSentence(speechSessionRef.current, generationAtStart, {
+          text: chunkText,
+          key: `${replaySession}:${index}:${chunkText}`,
+          segmentIndex: index,
+        });
+      }
+      void processStreamingSentenceQueue();
+      return;
+    }
 
     // Replay reuses a saved clip for the same text, engine, and voice.
     // A clip spoken by a different engine does not count, so Cartesia is
@@ -4601,52 +4625,7 @@ export default function ChatWindow({
     ttsRequestAbortRef.current = controller;
 
     let playedStream = false;
-    const replayClips = [];
     try {
-      const replayChunks = String(voiceProfile.engine || "").toLowerCase() === "fish"
-        ? collectTwoPartSpeech(text)
-        : collectTwoSentenceSpeech(text);
-      if (replayChunks.length > 1) {
-        for (let index = 0; index < replayChunks.length; index += 1) {
-          if (speechSessionRef.current.generation !== generationAtStart) {
-            replayClips.forEach((clip) => {
-              if (clip?.url && clip.url !== audioUrlRef.current) URL.revokeObjectURL(clip.url);
-            });
-            return;
-          }
-          const chunkText = replayChunks[index];
-          const audioResult = await requestSpeechAudio(chunkText, controller, {
-            responseKey: `${personality.id}:reply:${text}:part:${index}`,
-          });
-          replayClips.push(...(
-            audioResult?.sentenceStream && Array.isArray(audioResult.clips)
-              ? audioResult.clips
-              : [{ ...audioResult, text: chunkText, pauseMs: 0 }]
-          ));
-        }
-
-        if (speechSessionRef.current.generation !== generationAtStart) {
-          replayClips.forEach((clip) => {
-            if (clip?.url && clip.url !== audioUrlRef.current) URL.revokeObjectURL(clip.url);
-          });
-          return;
-        }
-
-        if (replayClips.length > 1) {
-          sentencePlaylistRef.current = {
-            generation: generationAtStart,
-            clips: replayClips,
-            cursor: 0,
-            done: true,
-            waiting: false,
-          };
-          beginClipPlayback(replayClips[0], generationAtStart, { silentAutoplayBlock });
-        } else if (replayClips[0]) {
-          beginClipPlayback(replayClips[0], generationAtStart, { silentAutoplayBlock });
-        }
-        return;
-      }
-
       const audioResult = await requestSpeechAudio(text, controller, {
         responseKey: `${personality.id}:reply:${text}`,
         onSentence: (clip, clips) => {
@@ -4697,14 +4676,8 @@ export default function ChatWindow({
       }, generationAtStart, { silentAutoplayBlock });
     } catch (error) {
       if (error?.name === "AbortError") {
-        replayClips.forEach((clip) => {
-          if (clip?.url && clip.url !== audioUrlRef.current) URL.revokeObjectURL(clip.url);
-        });
         return;
       }
-      replayClips.forEach((clip) => {
-        if (clip?.url && clip.url !== audioUrlRef.current) URL.revokeObjectURL(clip.url);
-      });
       if (
         sentencePlaylistRef.current?.generation === generationAtStart
         && sentencePlaylistRef.current.clips.length > 0
