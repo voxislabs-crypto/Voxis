@@ -318,7 +318,7 @@ Status: implemented as a read-only observation service; awaiting owner review. N
 ### Verification
 
 - Initial semantic-correction run: 1 observer file failed, 5 files passed; 9 observer cases failed due to a local `generationFinished` variable omission.
-- Corrected focused command: `cd /workspaces/Voxis/backend && npx vitest run tests/deliveryObservationService.test.js tests/deliveryCoordinator.test.js tests/canonicalResponseContract.test.js tests/voiceTurnStream.test.js tests/voiceTurn.test.js tests/voiceDeliveryModel.test.js` — 6 files passed, 81 tests passed.
+- Final focused command: `cd /workspaces/Voxis/backend && npx vitest run tests/deliveryObservationService.test.js tests/deliveryCoordinator.test.js tests/canonicalResponseContract.test.js tests/voiceTurnStream.test.js tests/voiceTurn.test.js tests/voiceDeliveryModel.test.js` — 6 files passed, 85 tests passed.
 - Syntax checks: observer and observer tests pass `node --check`.
 - Editor diagnostics: no errors in changed source/test files.
 - `git diff --check` is clean.
@@ -334,6 +334,8 @@ Status: implemented as a read-only observation service; awaiting owner review. N
 - Conflicting runtime terminal evidence versus durable ledger state is explicitly reported as `conflicting`.
 - Read-only verification now compares complete chat and ledger rows before and after observation.
 - Second semantic pass tightened unknown text persistence to `incomplete` consistency and acknowledgement counts to integer-only validation.
+- Final text correction: runtime cancellation with durable partial persistence is `consistent`, without converting cancellation into rollback; text SSE `error` normalizes delivery to `failed` while runtime evidence retains the raw `error` event name.
+- Final voice normalization correction: ledger status lookup uses an own-property check, inherited names such as `constructor` normalize to `unknown`, and voice assistant persistence lookup requires `chat_messages.role = 'assistant'`.
 
 ### Deferred
 

@@ -98,6 +98,40 @@ describe("read-only delivery observation", () => {
     expect(snapshot.delivery.status).toBe("not_observable");
   });
 
+  it("classifies cancelled text with partial persistence as consistent", () => {
+    const database = createDatabase();
+    database.prepare(`
+      INSERT INTO chat_messages (personalityId, role, content, userId, deliveryStatus)
+      VALUES (7, 'assistant', '[Partial] Streamed prefix', 3, 'partial')
+    `).run();
+    const observer = createDeliveryObservationService(database);
+
+    const snapshot = observer.observeTextDelivery({
+      turnId: "text-cancelled-partial",
+      chatMessageId: 1,
+      runtimeEvent: { event: "cancelled", reason: "interrupted" },
+    });
+
+    expect(snapshot.generation.status).toBe("cancelled");
+    expect(snapshot.delivery.status).toBe("interrupted");
+    expect(snapshot.persistence.status).toBe("partial");
+    expect(snapshot.evidenceConsistency).toBe("consistent");
+  });
+
+  it("normalizes text error delivery while preserving the raw SSE event", () => {
+    const database = createDatabase();
+    const observer = createDeliveryObservationService(database);
+
+    const snapshot = observer.observeTextDelivery({
+      turnId: "text-error",
+      runtimeEvent: { event: "error", reason: "provider unavailable" },
+    });
+
+    expect(snapshot.delivery.status).toBe("failed");
+    expect(snapshot.generation.status).toBe("failed");
+    expect(snapshot.generation.evidence.status).toBe("error");
+  });
+
   it("distinguishes text interrupted and cancelled runtime evidence", () => {
     const database = createDatabase();
     const observer = createDeliveryObservationService(database);
@@ -263,6 +297,48 @@ describe("read-only delivery observation", () => {
     expect(snapshot.acknowledgement.evidence.details.segmentsMalformed).toBe(true);
     expect(snapshot.acknowledgement.evidence.details.segmentError).toBeTruthy();
     expect(snapshot.evidenceConsistency).toBe("unavailable");
+  });
+
+  it("maps inherited ledger property names to unknown", () => {
+    const database = createDatabase();
+    database.prepare(`
+      INSERT INTO voice_delivery_turns
+        (turnId, ownerId, personalityId, userMessageId, segments, acknowledged, generationFinished, turnStatus)
+      VALUES ('voice-inherited-status', 3, 7, 1, '["Only one"]', 1, 1, 'constructor')
+    `).run();
+    const observer = createDeliveryObservationService(database);
+
+    const snapshot = observer.observeVoiceDelivery({
+      turnId: "voice-inherited-status",
+      ownerId: 3,
+      runtimeEvent: { event: "turn_complete" },
+    });
+
+    expect(snapshot.delivery.status).toBe("unknown");
+    expect(snapshot.delivery.evidence.details.rawTurnStatus).toBe("constructor");
+  });
+
+  it("does not accept a matching non-assistant chat row as voice persistence", () => {
+    const database = createDatabase();
+    database.prepare(`
+      INSERT INTO chat_messages (personalityId, role, content, userId, deliveryStatus)
+      VALUES (7, 'user', 'Not assistant persistence.', 3, 'complete')
+    `).run();
+    database.prepare(`
+      INSERT INTO voice_delivery_turns
+        (turnId, ownerId, personalityId, userMessageId, assistantMessageId, segments, acknowledged, generationFinished, turnStatus)
+      VALUES ('voice-user-row', 3, 7, 1, 1, '["Heard."]', 1, 1, 'completed')
+    `).run();
+    const observer = createDeliveryObservationService(database);
+
+    const snapshot = observer.observeVoiceDelivery({
+      turnId: "voice-user-row",
+      ownerId: 3,
+      runtimeEvent: { event: "turn_complete" },
+    });
+
+    expect(snapshot.persistence.status).toBe("unknown");
+    expect(snapshot.persistence.evidence.status).toBe("missing");
   });
 
   it("maps unknown ledger status to unknown and preserves raw evidence", () => {

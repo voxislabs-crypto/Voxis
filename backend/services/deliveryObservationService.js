@@ -37,7 +37,8 @@ function normalizeVoiceLedgerStatus(rawStatus) {
     aborted: "aborted",
     failed: "failed",
   };
-  return statuses[rawStatus] || "unknown";
+  if (typeof rawStatus !== "string" || !Object.hasOwn(statuses, rawStatus)) return "unknown";
+  return statuses[rawStatus];
 }
 
 function runtimeVoiceTerminal(runtimeName, reason) {
@@ -109,7 +110,7 @@ export function createDeliveryObservationService(database = db) {
     if (["error", "cancelled"].includes(eventName)) {
       deliveryStatus = eventName === "cancelled" && runtimeEvent?.reason === "interrupted"
         ? "interrupted"
-        : eventName;
+        : eventName === "error" ? "failed" : "cancelled";
     } else if (eventName === "done" || eventName === "final") {
       deliveryStatus = "not_observable";
     }
@@ -120,7 +121,9 @@ export function createDeliveryObservationService(database = db) {
         : eventName === "cancelled"
           ? (runtimeEvent?.reason === "interrupted" ? "interrupted" : "cancelled")
           : null;
-      if (runtimeTerminal && persistenceStatus === "completed") consistency = "conflicting";
+      if (runtimeTerminal === "cancelled" || runtimeTerminal === "interrupted") {
+        consistency = persistenceStatus === "partial" ? "consistent" : "incomplete";
+      } else if (runtimeTerminal && persistenceStatus === "completed") consistency = "conflicting";
       else if (runtimeTerminal || persistenceStatus === "unknown") consistency = "incomplete";
       else consistency = "consistent";
     } else if (eventName || assistant) consistency = "incomplete";
@@ -213,7 +216,7 @@ export function createDeliveryObservationService(database = db) {
       const message = database.prepare(`
         SELECT id, role, content, deliveryStatus, createdAt
         FROM chat_messages
-        WHERE id = ?
+        WHERE id = ? AND role = 'assistant'
       `).get(row.assistantMessageId);
       if (message) {
         persistenceStatus = normalizeTextPersistence(message.deliveryStatus);
