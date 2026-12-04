@@ -17,6 +17,7 @@ import LlmSettingsPanel from "./components/LlmSettingsPanel.jsx";
 import MoodRuntimeSettings from "./components/MoodRuntimeSettings.jsx";
 import ExpressionSamplingSettings from "./components/ExpressionSamplingSettings.jsx";
 import CognitionLoopSettings from "./components/CognitionLoopSettings.jsx";
+import TemporalAwarenessSettings from "./components/TemporalAwarenessSettings.jsx";
 import ProfaneFilterSettings from "./components/ProfaneFilterSettings.jsx";
 import CompanionAliasSettings from "./components/CompanionAliasSettings.jsx";
 import ControlTree from "./components/ControlTree.jsx";
@@ -24,6 +25,7 @@ import ApiDiagnosticsPanel from "./components/ApiDiagnosticsPanel.jsx";
 import BrainTab from "./components/BrainTab.jsx";
 import { PersonaStateProvider } from "./state/PersonaStateContext.jsx";
 import { getApiErrorMessage, readApiResponsePayload } from "./lib/apiResponse.js";
+import { getLocalTimeZone } from "./lib/localTimeZone.js";
 import "./styles/futuristic-ui-kit.css";
 
 const DEFAULT_DISABLE_NEURONMAP_3D = String(import.meta.env.VITE_DISABLE_NEURONMAP_3D ?? "true").trim().toLowerCase() !== "false";
@@ -2550,6 +2552,7 @@ export default function App() {
           userId: selectedUserId,
           mode: selectedMode,
           message,
+          timeZone: getLocalTimeZone(),
           streamDebug: true,
           streamBrain: activeView === "brain",
           visionFrames: Array.isArray(visionFrames)
@@ -3183,6 +3186,7 @@ export default function App() {
                         { id: "policy", label: "User Policy" },
                         { id: "llm", label: "LLM / Providers" },
                         { id: "emotion", label: "Emotion Engine" },
+                        { id: "temporal", label: "Temporal Awareness" },
                         { id: "expression", label: "Expression Sampling" },
                         { id: "cognition", label: "Cognition Loop" },
                         { id: "filter", label: "Profane Filter" },
@@ -3377,6 +3381,15 @@ export default function App() {
                     </p>
                   </div>
                   <MoodRuntimeSettings onStatus={setStatus} />
+                  </div>
+                  <div id="settings-panel-temporal" role="tabpanel" aria-labelledby="settings-tab-temporal" hidden={settingsTreeSelection !== "temporal"}>
+                  <div style={{ marginTop: 0 }}>
+                    <h3 className="section-heading">Temporal Awareness</h3>
+                    <p className="section-copy">
+                      Define local day periods. Time is a soft consideration, never an assumption about availability.
+                    </p>
+                  </div>
+                  <TemporalAwarenessSettings onStatus={setStatus} />
                   </div>
                   <div id="settings-panel-expression" role="tabpanel" aria-labelledby="settings-tab-expression" hidden={settingsTreeSelection !== "expression"}>
                   <div style={{ marginTop: 0 }}>

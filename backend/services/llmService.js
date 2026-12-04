@@ -29,6 +29,7 @@ import { buildUserContextPromptSection } from "./userContextPrompt.js";
 import { applyMaxTokensHint, buildResponseStrategyPromptSection } from "./responseStrategy.js";
 import { resolveInfluenceSection } from "./influenceNotes.js";
 import { buildInteractionCorePromptSection } from "./interactionCoreService.js";
+import { buildTemporalConsideration } from "./temporalAwareness.js";
 import { loadActiveInfluenceNotes } from "./dualRegulatorLiveStore.js";
 
 export function getLlmConfig() {
@@ -2386,6 +2387,7 @@ export function buildPersonaPromptPackage(personality, memoryFacts = [], queryTe
   const responseStrategy = options.responseStrategy || null;
   const responseLengthSection = buildResponseStrategyPromptSection(responseStrategy);
   const interactionCoreSection = buildInteractionCorePromptSection(options.interactionCore);
+  const temporalConsideration = buildTemporalConsideration(options.temporalContext);
 
   const schemeMemory = schemeFacts.length
     ? buildMemorySection(schemeFacts, { maxChars: 900, includeType: true, emptyText: "" })
@@ -2459,6 +2461,8 @@ export function buildPersonaPromptPackage(personality, memoryFacts = [], queryTe
     "== CURRENT EMOTIONAL REGISTER ==",
     personalizedMood || "Neutral",
     dominancePercent == null ? "" : `Dominance: ${dominancePercent}%`,
+    temporalConsideration ? "" : null,
+    temporalConsideration || null,
     normalizedUserName
       ? `\n== USER ANCHOR ==\nTreat ${normalizedUserName} as the user's name in this session. If legacy companion placeholders (for example, Morty) appear in backstory text, map them to ${normalizedUserName} unless the user explicitly asks to keep the original name.`
       : "",

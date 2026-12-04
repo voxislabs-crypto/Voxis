@@ -50,6 +50,36 @@ describe("persona identity", () => {
     expect(compactPrompt).toContain("If asked directly whether you are human, AI, conscious, or literally experience emotions");
   });
 
+  it("includes local temporal context as optional consideration", () => {
+    const prompt = buildPersonaPromptPackage({
+      id: 102,
+      name: "Ara",
+      description: "A thoughtful companion.",
+      traits: ["dry"],
+      behaviorRules: [],
+      quirks: [],
+      speechStyle: "Plainspoken",
+      creativeContext: "default",
+    }, [], "hello", {
+      temporalContext: {
+        localTime: "22:34",
+        periodLabel: "Night",
+        dayOfWeek: "Thursday",
+        dayPhase: "winding_down",
+        considerations: {
+          acknowledgeTime: true,
+          conversationalPacing: 0.15,
+          energyBias: -0.15,
+          socialToneBias: 0,
+        },
+      },
+    }).prompt;
+
+    expect(prompt).toContain("== TEMPORAL CONSIDERATION ==");
+    expect(prompt).toContain("a more relaxed conversational pace might fit");
+    expect(prompt).toContain("Do not assume the user is asleep, working, available");
+  });
+
   it("turns Reginald's truncated pitch into a first-person identity", () => {
     expect(isMetaIdentityPitch(REGINALD_PITCH)).toBe(true);
     expect(extractIdentityStatement(REGINALD_PITCH, "Reginald P")).toBe(CLEAN_REGINALD);

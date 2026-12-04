@@ -46,6 +46,8 @@ import {
   validateVisionFrames,
 } from "../services/visionInputService.js";
 import { voiceMonotonicNow } from "../../frontend/src/voice/live-call/voiceTelemetry.js";
+import { getTemporalAwarenessConfig } from "../models/settingsModel.js";
+import { buildTemporalContext } from "../services/temporalAwareness.js";
 
 const MAX_MESSAGES = 40;
 const MAX_MESSAGE_CHARS = 16000;
@@ -232,6 +234,10 @@ export async function prepareInternalChatTurn(req) {
   const { extraContext } = normalizedExtra;
   const queryText = [...messages].reverse().find((message) => message.role === "user")?.content
     || messages[messages.length - 1].content;
+  const temporalContext = buildTemporalContext({
+    timeZone: req.body?.timeZone,
+    config: getTemporalAwarenessConfig(),
+  });
   const rawMoodUserId = Number(req.moodUserId);
   const moodUserId = Number.isInteger(rawMoodUserId) && rawMoodUserId > 0 ? rawMoodUserId : null;
   if (visionFrames.length > 0 && !moodUserId) {
@@ -391,6 +397,7 @@ export async function prepareInternalChatTurn(req) {
     userContext,
     responseStrategy,
     interactionCore,
+    temporalContext,
   };
   const promptPackage = buildPersonaPromptPackage(
     personality,

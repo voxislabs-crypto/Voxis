@@ -30,6 +30,7 @@ test("posts transcript and messages, returns payload when no audio is present", 
     transcript: "  Hi there  ",
     messages: [{ role: "user", content: "Hi" }],
     stream: true,
+    timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
   });
   assert.deepEqual(onUserTurnCalls, [{ personalityId: "persona-1", userText: "Hi there" }]);
 });
@@ -53,6 +54,7 @@ test("includes current retained vision frames in the live voice turn request", a
     transcript: "Where am I?",
     messages: [],
     stream: true,
+    timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
     visionFrames: [frame],
   });
 });

@@ -103,7 +103,9 @@ import {
   getStateRuntimeConfig,
   getProfaneFilterConfig,
   getCompanionAliasConfig,
+  getTemporalAwarenessConfig,
 } from "../models/settingsModel.js";
+import { buildTemporalContext, buildTemporalConsideration } from "../services/temporalAwareness.js";
 import { applyBoundedExpressionSampling, sampleMicroVariation } from "../services/expressionSampler.js";
 import {
   searchWeb,
@@ -343,6 +345,10 @@ export async function personaOpenerHandler(req, res, next) {
     }
 
     const { policy } = resolvePolicyContext({ userId, requestedMode });
+    const temporalContext = buildTemporalContext({
+      timeZone: req.body?.timeZone,
+      config: getTemporalAwarenessConfig(),
+    });
     const personality = resolveOwnedPersona(req, res, personalityId);
     if (!personality) return;
 
@@ -438,7 +444,9 @@ export async function personaOpenerHandler(req, res, next) {
       const available = passedPersonas.length > 0
         ? passedPersonas
         : listGuideContextPersonas();
-      const contextStr = guideTaskContext(req.body, editTarget);
+      const contextStr = [guideTaskContext(req.body, editTarget), buildTemporalConsideration(temporalContext)]
+        .filter(Boolean)
+        .join("\n\n");
 
       const handshake = runPerceptionEmotionHook(seed, {
         selectedPersona: editTarget,
@@ -470,6 +478,7 @@ export async function personaOpenerHandler(req, res, next) {
         userContext,
         responseStrategy,
         interactionCore,
+        temporalContext,
       });
     }
 
@@ -974,6 +983,10 @@ export async function chatHandler(req, res, next) {
     }
 
     const { policy } = resolvePolicyContext({ userId, requestedMode });
+    const temporalContext = buildTemporalContext({
+      timeZone: req.body?.timeZone,
+      config: getTemporalAwarenessConfig(),
+    });
 
     if (saveVisionCorrection && !policy.userId) {
       return res.status(400).json({ error: "A signed-in user is required to save a visual correction." });
@@ -1386,7 +1399,9 @@ export async function chatHandler(req, res, next) {
       const available = passedPersonas.length > 0
         ? passedPersonas
         : listGuideContextPersonas();
-      const contextStr = guideTaskContext(req.body, editTarget);
+      const contextStr = [guideTaskContext(req.body, editTarget), buildTemporalConsideration(temporalContext)]
+        .filter(Boolean)
+        .join("\n\n");
 
       const handshake = runPerceptionEmotionHook(message, {
         selectedPersona: editTarget,
@@ -1413,6 +1428,7 @@ export async function chatHandler(req, res, next) {
         userContext,
         responseStrategy,
         interactionCore,
+        temporalContext,
       });
     }
     const systemPrompt = promptPackage.prompt;

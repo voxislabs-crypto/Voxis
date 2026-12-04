@@ -1,4 +1,8 @@
 import db from "../db/db.js";
+import {
+  DEFAULT_TEMPORAL_AWARENESS_CONFIG,
+  sanitizeTemporalAwarenessConfig,
+} from "../services/temporalAwareness.js";
 
 const LLM_CONFIG_KEY = "llm_config";
 const LLM_SAVED_CREDENTIALS_KEY = "llm_saved_credentials";
@@ -8,6 +12,7 @@ const VOICE_MAPS_KEY = "voice_maps";
 const KOKORO_HF_TOKEN_KEY = "kokoro_hf_token";
 const KOKORO_LOCAL_PATH_KEY = "kokoro_local_path";
 const MOOD_RUNTIME_CONFIG_KEY = "mood_runtime_config";
+const TEMPORAL_AWARENESS_CONFIG_KEY = "temporal_awareness_config";
 const EXPRESSION_SAMPLING_CONFIG_KEY = "expression_sampling_config";
 const COGNITION_LOOP_CONFIG_KEY = "cognition_loop_config";
 const STT_RUNTIME_CONFIG_KEY = "stt_runtime_config";
@@ -594,6 +599,21 @@ export function setCognitionLoopConfig(config) {
   };
   writeAppSetting(COGNITION_LOOP_CONFIG_KEY, payload);
   return getCognitionLoopConfig();
+}
+
+export function getTemporalAwarenessConfig() {
+  const row = db.prepare(`SELECT value FROM app_settings WHERE key = ?`).get(TEMPORAL_AWARENESS_CONFIG_KEY);
+  const parsed = parseJsonObject(row?.value || "") || DEFAULT_TEMPORAL_AWARENESS_CONFIG;
+  return sanitizeTemporalAwarenessConfig(parsed);
+}
+
+export function setTemporalAwarenessConfig(config) {
+  const sanitized = sanitizeTemporalAwarenessConfig(config);
+  writeAppSetting(TEMPORAL_AWARENESS_CONFIG_KEY, {
+    ...sanitized,
+    updatedAt: new Date().toISOString(),
+  });
+  return getTemporalAwarenessConfig();
 }
 
 function isLegacyZoeDamping(config) {

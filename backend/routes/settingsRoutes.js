@@ -31,6 +31,8 @@ import {
   saveStateRuntimeSettingsHandler,
   getCognitionLoopSettingsHandler,
   saveCognitionLoopSettingsHandler,
+  getTemporalAwarenessSettingsHandler,
+  saveTemporalAwarenessSettingsHandler,
   getProfaneFilterSettingsHandler,
   saveProfaneFilterSettingsHandler,
   getCompanionAliasSettingsHandler,
@@ -75,6 +77,8 @@ router.get("/settings/state-runtime", requireAuth, getStateRuntimeSettingsHandle
 router.put("/settings/state-runtime", requireAuth, requireAdmin, saveStateRuntimeSettingsHandler);
 router.get("/settings/cognition-loop", requireAuth, getCognitionLoopSettingsHandler);
 router.put("/settings/cognition-loop", requireAuth, requireAdmin, saveCognitionLoopSettingsHandler);
+router.get("/settings/temporal-awareness", requireAuth, getTemporalAwarenessSettingsHandler);
+router.put("/settings/temporal-awareness", requireAuth, requireAdmin, saveTemporalAwarenessSettingsHandler);
 router.get("/settings/profane-filter", requireAuth, getProfaneFilterSettingsHandler);
 router.put("/settings/profane-filter", requireAuth, requireAdmin, saveProfaneFilterSettingsHandler);
 router.get("/settings/companion-aliases", requireAuth, getCompanionAliasSettingsHandler);

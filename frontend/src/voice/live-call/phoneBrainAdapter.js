@@ -4,6 +4,7 @@
 // A stream:true body asks for sentence audio. A JSON response still plays as one clip.
 
 import { emitVoiceStage, voiceMonotonicNow } from "./voiceTelemetry.js";
+import { getLocalTimeZone } from "../../lib/localTimeZone.js";
 import {
   VOICE_TURN_QUEUE_CAPACITY,
   createVoiceTurnEventReducer,
@@ -207,6 +208,7 @@ export function createPhoneBrainAdapter({
         transcript,
         messages,
         stream: true,
+        timeZone: getLocalTimeZone(),
       };
       if (deliveryTracking) requestBody.deliveryTracking = true;
       if (previousInterruptedTurn) requestBody.previousInterruptedTurn = previousInterruptedTurn;

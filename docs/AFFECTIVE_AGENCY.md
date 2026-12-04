@@ -77,6 +77,17 @@ In ordinary conversation, the persona stays in character and does not volunteer 
 
 Elapsed affect time is intentionally separate from **Temporal Awareness**: the latter will use a user-local timezone and soft day-period considerations, not affect-decay timing.
 
+## Milestone 5: Temporal Awareness Foundation
+
+- Added a pure resolver that derives the current timestamp from the server clock, validates a caller-provided IANA timezone, classifies local period/day/day phase, and returns bounded optional consideration biases.
+- Default periods are configurable through the admin-managed `/settings/temporal-awareness` runtime setting. Invalid timezone values fall back to the configured zone; malformed or unordered period boundaries reset safely to defaults.
+- Text chat, the Voxis Guide, and live-call requests send the browser's IANA timezone only. The backend creates the timestamp itself and injects the same soft Temporal Consideration into persona prompts.
+- Time context is explicitly nonbinding and never infers sleep, work, availability, or desire to end a conversation. Local civil time is separate from UTC elapsed affect clocks.
+- Focused command: `cd /workspaces/Voxis/backend && npx vitest run tests/temporalAwareness.test.js tests/settingsController.test.js` — 2 files, 18 passed, 0 failed.
+- Backend integration command: `cd /workspaces/Voxis/backend && npx vitest run tests/temporalAwareness.test.js tests/settingsController.test.js tests/chatAuthorization.test.js tests/chatHistoryScope.test.js tests/internalChatController.test.js tests/voiceTurn.test.js tests/voiceDeliveryModel.test.js tests/llmService.test.js tests/voiceTurnStream.test.js tests/moodEngine.test.js tests/moodModel.test.js tests/turnMood.test.js tests/affectClock.test.js tests/cognitionLoopService.test.js tests/responseStrategy.test.js tests/personaIdentity.test.js` — 16 files, 202 passed, 1 failed. The only failure is the existing Reginald DB lookup fixture (`getPersonalityById(910004)` returns `undefined`).
+- Frontend live-call command: `cd /workspaces/Voxis && node --test frontend/src/voice/live-call/__tests__/*.test.js` — 86 passed, 0 failed.
+- Frontend build: `cd /workspaces/Voxis && npm run build` — passed in 1.86 seconds; existing Vite deprecation, `/voxis-config.js` module-script, and chunk-size warnings remain.
+
 ## Milestone 4: Elapsed-Time Affect Dynamics
 
 - Recovery and idle affect changes are based on elapsed UTC seconds, not the number of user turns or cognition-loop executions.

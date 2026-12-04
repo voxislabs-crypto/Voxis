@@ -37,6 +37,8 @@ import {
   setStateRuntimeConfig,
   getCognitionLoopConfig,
   setCognitionLoopConfig,
+  getTemporalAwarenessConfig,
+  setTemporalAwarenessConfig,
   getCompanionAliasConfig,
   setCompanionAliasConfig,
 } from "../models/settingsModel.js";
@@ -564,6 +566,16 @@ export function getCognitionLoopSettingsHandler(_req, res) {
 export function saveCognitionLoopSettingsHandler(req, res) {
   const body = req.body && typeof req.body === "object" ? req.body : {};
   const updated = setCognitionLoopConfig(body);
+  return res.json(updated);
+}
+
+export function getTemporalAwarenessSettingsHandler(_req, res) {
+  return res.json(getTemporalAwarenessConfig());
+}
+
+export function saveTemporalAwarenessSettingsHandler(req, res) {
+  const body = req.body && typeof req.body === "object" ? req.body : {};
+  const updated = setTemporalAwarenessConfig(body);
   return res.json(updated);
 }
 

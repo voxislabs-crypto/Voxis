@@ -124,6 +124,7 @@ export async function voiceTurnHandler(req, res, next) {
     const chatBody = {
       personalityId: req.body?.personalityId,
       messages: messagesForTurn(req.body, normalized.transcript),
+      timeZone: req.body?.timeZone,
       visionFrames: req.body?.visionFrames,
       interactionMode: req.body?.interactionMode,
     };
@@ -367,6 +368,7 @@ async function handleStreamingVoiceTurn(req, res, next) {
     const chatBody = {
       personalityId: req.body?.personalityId,
       messages: messagesForTurn(req.body, normalized.transcript),
+      timeZone: req.body?.timeZone,
       turnId,
       visionFrames: req.body?.visionFrames,
       interactionMode: req.body?.interactionMode,

@@ -15,6 +15,8 @@ const mockGetExpressionSamplingConfig = vi.fn();
 const mockSetExpressionSamplingConfig = vi.fn();
 const mockGetCompanionAliasConfig = vi.fn();
 const mockSetCompanionAliasConfig = vi.fn();
+const mockGetTemporalAwarenessConfig = vi.fn();
+const mockSetTemporalAwarenessConfig = vi.fn();
 
 const mockDetectProviderByApiKey = vi.fn();
 const mockFetchProviderModels = vi.fn();
@@ -43,6 +45,8 @@ vi.mock("../models/settingsModel.js", () => ({
   setExpressionSamplingConfig: mockSetExpressionSamplingConfig,
   getCompanionAliasConfig: mockGetCompanionAliasConfig,
   setCompanionAliasConfig: mockSetCompanionAliasConfig,
+  getTemporalAwarenessConfig: mockGetTemporalAwarenessConfig,
+  setTemporalAwarenessConfig: mockSetTemporalAwarenessConfig,
 }));
 
 vi.mock("../services/providerDiscoveryService.js", () => ({
@@ -79,6 +83,8 @@ describe("settingsController", () => {
     mockSetExpressionSamplingConfig.mockReset();
     mockGetCompanionAliasConfig.mockReset();
     mockSetCompanionAliasConfig.mockReset();
+    mockGetTemporalAwarenessConfig.mockReset();
+    mockSetTemporalAwarenessConfig.mockReset();
     mockDetectProviderByApiKey.mockReset();
     mockFetchProviderModels.mockReset();
     mockGetSuggestedProviderIdFromApiKey.mockReset();
@@ -87,6 +93,26 @@ describe("settingsController", () => {
     mockGetSavedLlmCredentials.mockReturnValue([]);
     mockGetAllTtsCredentials.mockReturnValue([]);
     mockGetVoiceDefaults.mockReturnValue({ source: "tts", updatedAt: "2026-04-09T00:00:00.000Z" });
+    mockGetTemporalAwarenessConfig.mockReturnValue({ enabled: true, fallbackTimeZone: "UTC", periods: [] });
+    mockSetTemporalAwarenessConfig.mockImplementation((config) => config);
+  });
+
+  it("reads and saves Temporal Awareness settings through its runtime handlers", async () => {
+    const config = { enabled: true, fallbackTimeZone: "UTC", periods: [{ key: "overnight", startMinute: 0 }] };
+    mockGetTemporalAwarenessConfig.mockReturnValue(config);
+    mockSetTemporalAwarenessConfig.mockReturnValue(config);
+    const { getTemporalAwarenessSettingsHandler, saveTemporalAwarenessSettingsHandler } = await import(
+      "../controllers/settingsController.js"
+    );
+
+    const getRes = createResponse();
+    getTemporalAwarenessSettingsHandler({}, getRes);
+    expect(getRes.json).toHaveBeenCalledWith(config);
+
+    const saveRes = createResponse();
+    saveTemporalAwarenessSettingsHandler({ body: config }, saveRes);
+    expect(mockSetTemporalAwarenessConfig).toHaveBeenCalledWith(config);
+    expect(saveRes.json).toHaveBeenCalledWith(config);
   });
 
   it("returns saved provider hints with the public LLM settings", async () => {

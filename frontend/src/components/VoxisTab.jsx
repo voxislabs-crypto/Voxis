@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import { useAuthFetch } from "../hooks/useAuthFetch.js";
+import { getLocalTimeZone } from "../lib/localTimeZone.js";
 import DriveReadList from "./DriveReadList.jsx";
 
 const SHIFT_MAGNITUDES = ["slight", "moderate", "strong"];
@@ -2426,6 +2427,7 @@ export default function VoxisTab({
           userId: userId ?? undefined,
           mode,
           message: text,
+          timeZone: getLocalTimeZone(),
           streamDebug: true,
           guideMode: true,           // Use the special Voxis guide meta-persona
           useVoxisGuide: true,
