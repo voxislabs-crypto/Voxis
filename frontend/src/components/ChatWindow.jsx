@@ -11,6 +11,7 @@ import {
   piperUseCase,
 } from "../utils/piperVoiceLabel.js";
 import {
+  collectTwoPartSpeech,
   collectSpeechChunks,
   createSpeechSession,
   normalizeSpeechChunk,
@@ -3438,7 +3439,7 @@ export default function ChatWindow({
       return;
     }
 
-    // Non-streamed replies still use one full clip so the SFX timeline stays intact.
+    // Keep short replies in one clip; long replies use a two-part playlist.
     clearStreamingAutoplayQueues({ revokeQueuedAudio: true });
     streamAutoplayUsedRef.current = false;
     void generateAudio(latestAssistantSpeechText, { silentAutoplayBlock: true });
@@ -4605,7 +4606,50 @@ export default function ChatWindow({
     ttsRequestAbortRef.current = controller;
 
     let playedStream = false;
+    const replayClips = [];
     try {
+      const replayChunks = collectTwoPartSpeech(text);
+      if (replayChunks.length > 1) {
+        for (let index = 0; index < replayChunks.length; index += 1) {
+          if (speechSessionRef.current.generation !== generationAtStart) {
+            replayClips.forEach((clip) => {
+              if (clip?.url && clip.url !== audioUrlRef.current) URL.revokeObjectURL(clip.url);
+            });
+            return;
+          }
+          const chunkText = replayChunks[index];
+          const audioResult = await requestSpeechAudio(chunkText, controller, {
+            responseKey: `${personality.id}:reply:${text}:part:${index}`,
+          });
+          replayClips.push(...(
+            audioResult?.sentenceStream && Array.isArray(audioResult.clips)
+              ? audioResult.clips
+              : [{ ...audioResult, text: chunkText, pauseMs: 0 }]
+          ));
+        }
+
+        if (speechSessionRef.current.generation !== generationAtStart) {
+          replayClips.forEach((clip) => {
+            if (clip?.url && clip.url !== audioUrlRef.current) URL.revokeObjectURL(clip.url);
+          });
+          return;
+        }
+
+        if (replayClips.length > 1) {
+          sentencePlaylistRef.current = {
+            generation: generationAtStart,
+            clips: replayClips,
+            cursor: 0,
+            done: true,
+            waiting: false,
+          };
+          beginClipPlayback(replayClips[0], generationAtStart, { silentAutoplayBlock });
+        } else if (replayClips[0]) {
+          beginClipPlayback(replayClips[0], generationAtStart, { silentAutoplayBlock });
+        }
+        return;
+      }
+
       const audioResult = await requestSpeechAudio(text, controller, {
         responseKey: `${personality.id}:reply:${text}`,
         onSentence: (clip, clips) => {
@@ -4656,8 +4700,14 @@ export default function ChatWindow({
       }, generationAtStart, { silentAutoplayBlock });
     } catch (error) {
       if (error?.name === "AbortError") {
+        replayClips.forEach((clip) => {
+          if (clip?.url && clip.url !== audioUrlRef.current) URL.revokeObjectURL(clip.url);
+        });
         return;
       }
+      replayClips.forEach((clip) => {
+        if (clip?.url && clip.url !== audioUrlRef.current) URL.revokeObjectURL(clip.url);
+      });
       if (
         sentencePlaylistRef.current?.generation === generationAtStart
         && sentencePlaylistRef.current.clips.length > 0

@@ -134,6 +134,32 @@ export function collectSpeechChunks(text) {
   return chunks.filter(Boolean);
 }
 
+export function collectTwoPartSpeech(text) {
+  const chunks = collectSpeechChunks(text);
+  if (chunks.length <= 2) {
+    return chunks;
+  }
+
+  const totalLength = chunks.reduce((sum, chunk) => sum + chunk.length, 0) + chunks.length - 1;
+  let splitAt = 1;
+  let bestImbalance = Infinity;
+  let leftLength = 0;
+  for (let index = 1; index < chunks.length; index += 1) {
+    leftLength += chunks[index - 1].length + (index > 1 ? 1 : 0);
+    const rightLength = totalLength - leftLength - 1;
+    const imbalance = Math.abs(leftLength - rightLength);
+    if (imbalance < bestImbalance) {
+      bestImbalance = imbalance;
+      splitAt = index;
+    }
+  }
+
+  return [
+    chunks.slice(0, splitAt).join(" "),
+    chunks.slice(splitAt).join(" "),
+  ];
+}
+
 export function createSpeechSession() {
   return {
     generation: 1,

@@ -2517,7 +2517,7 @@ function responseWithEmotionFrame(response, personality) {
   };
 }
 
-const DEFAULT_FISH_TIMEOUT_MS = 20_000;
+const DEFAULT_FISH_TIMEOUT_MS = 45_000;
 
 function cleanFishValue(value) {
   return String(value || "").trim();
