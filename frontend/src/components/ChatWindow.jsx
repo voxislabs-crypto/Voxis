@@ -29,6 +29,7 @@ import {
 } from "../voice/speechPlaybackQueue.js";
 import { stripSfxCues } from "../voice/sfxCueText.js";
 import { isSoproSentenceStream, readSoproSentenceStream } from "../voice/soproSentenceStream.js";
+import { playableAudioBlob } from "../voice/playableWav.js";
 import { sfxTargetSeconds } from "../voice/sfxSchedule.js";
 import { getPersonaSfxTags, isPersonaSfxAllowed } from "../voice/sfxTagPolicy.js";
 import DriveReadList from "./DriveReadList.jsx";
@@ -2468,7 +2469,6 @@ export default function ChatWindow({
   const [cartesiaVoiceOptions, setCartesiaVoiceOptions] = useState(CARTESIA_QUICK_VOICE_OPTIONS);
   const [elevenLabsVoiceOptions, setElevenLabsVoiceOptions] = useState(ELEVENLABS_QUICK_VOICE_OPTIONS);
   const [elevenLabsModelOptions, setElevenLabsModelOptions] = useState(ELEVENLABS_QUICK_MODEL_OPTIONS);
-  const [speechEnergy, setSpeechEnergy] = useState(0);
   const [voiceTelemetry, setVoiceTelemetry] = useState(null);
   const [activePersonalityEvents, setActivePersonalityEvents] = useState([]);
   const [debugMode, setDebugMode] = useState(false);
@@ -2483,7 +2483,7 @@ export default function ChatWindow({
   const audioRef = useRef(null);
   const audioUrlRef = useRef("");
   const speechPlaybackRateRef = useRef(1);
-  const speechEnergyTimerRef = useRef(null);
+  const reactorRef = useRef(null);
   const ttsRequestAbortRef = useRef(null);
   const shouldAutoScrollRef = useRef(true);
   const zoneShiftTimerRef = useRef(null);
@@ -3302,38 +3302,24 @@ export default function ChatWindow({
   }, [voiceTelemetry?.personalityEvents]);
 
   useEffect(() => {
-    if (speechEnergyTimerRef.current) {
-      window.clearInterval(speechEnergyTimerRef.current);
-      speechEnergyTimerRef.current = null;
+    const node = reactorRef.current;
+    if (!node) return undefined;
+    if (!isAudioPlaying || !isLiveCallActive) {
+      node.style.setProperty("--reactor-level", "0");
+      return undefined;
     }
-
-    if (!isAudioPlaying) {
-      setSpeechEnergy(0);
-      return;
-    }
-
-    speechEnergyTimerRef.current = window.setInterval(() => {
-      const phoneTime = phonePlaybackAdapterRef.current?.isPlaying()
-        ? phonePlaybackAdapterRef.current.currentTime?.()
-        : null;
-      const audioElement = audioRef.current;
-      const t = Number.isFinite(phoneTime)
-        ? phoneTime
-        : Number(audioElement instanceof HTMLAudioElement ? audioElement.currentTime : 0);
+    // The ring is a DOM variable. Putting this pulse in React state re-rendered
+    // the chat and the neural map for the whole Fish clip, and Chrome killed the tab.
+    const id = window.setInterval(() => {
+      const t = performance.now() / 1000;
       const pulseA = Math.abs(Math.sin(t * 17.5));
       const pulseB = Math.abs(Math.sin(t * 39.2 + 0.85));
       const pulseC = Math.abs(Math.sin(t * 6.8 + 0.23));
-      const combined = 0.2 + pulseA * 0.45 + pulseB * 0.25 + pulseC * 0.1;
-      setSpeechEnergy(Math.min(1, combined));
+      const combined = Math.min(1, 0.2 + pulseA * 0.45 + pulseB * 0.25 + pulseC * 0.1);
+      node.style.setProperty("--reactor-level", combined.toFixed(3));
     }, 42);
-
-    return () => {
-      if (speechEnergyTimerRef.current) {
-        window.clearInterval(speechEnergyTimerRef.current);
-        speechEnergyTimerRef.current = null;
-      }
-    };
-  }, [isAudioPlaying]);
+    return () => window.clearInterval(id);
+  }, [isAudioPlaying, isLiveCallActive]);
 
   useEffect(() => {
     if (!personality) {
@@ -3966,8 +3952,9 @@ export default function ChatWindow({
     await ensureTtsPlaybackCache();
     const cachedEntry = readReusableTtsClip(personality.id, text, effectiveProfile);
     if (cachedEntry?.blob instanceof Blob) {
+      const cachedBlob = await playableAudioBlob(cachedEntry.blob);
       return {
-        url: URL.createObjectURL(cachedEntry.blob),
+        url: URL.createObjectURL(cachedBlob),
         telemetry: cachedEntry.telemetry || null,
         sfxTimeline: Array.isArray(cachedEntry.sfxTimeline) ? cachedEntry.sfxTimeline : [],
         fromCache: true,
@@ -4111,7 +4098,7 @@ export default function ChatWindow({
       }
     }
 
-    const blob = await response.blob();
+    const blob = await playableAudioBlob(await response.blob());
     const nextAudioUrl = URL.createObjectURL(blob);
     const requestMs = Math.round(performance.now() - requestStartedAt);
 
@@ -4466,7 +4453,6 @@ export default function ChatWindow({
 
     setIsGeneratingAudio(false);
     setIsAudioPlaying(false);
-    setSpeechEnergy(0);
     setCurrentAudioIsCached(false);
     clearActiveSfxPlayback();
     pendingAfterSfxTagsRef.current = [];
@@ -4944,11 +4930,7 @@ export default function ChatWindow({
     micAnalyserRef.current = null;
     micDataArrayRef.current = null;
     smoothedMicEnergyRef.current = 0;
-
-    if (!isAudioPlaying) {
-      setSpeechEnergy(0);
-    }
-  }, [isAudioPlaying]);
+  }, []);
 
   const startMicEnergyTracking = useCallback(async () => {
     // Live call stability takes priority over mic-reactive cosmetics.
@@ -5151,11 +5133,6 @@ export default function ChatWindow({
       phoneSessionRef.current = null;
       stopRecognitionSession(true);
       stopMicEnergyTracking();
-
-      if (speechEnergyTimerRef.current) {
-        window.clearInterval(speechEnergyTimerRef.current);
-        speechEnergyTimerRef.current = null;
-      }
 
       if (audioUrlRef.current) {
         URL.revokeObjectURL(audioUrlRef.current);
@@ -5483,7 +5460,7 @@ export default function ChatWindow({
           ? "Listening"
           : "Waiting";
   const liveCallStateClass = String(liveCallStatusLabel || "idle").toLowerCase().replace(/\s+/g, "-");
-  const liveCallReactorLevel = isLiveCallActive ? Math.max(0, Math.min(1, Number(speechEnergy || 0))) : 0;
+  const speechEnergy = isAudioPlaying ? 0.85 : 0;
 
   const contextMeter = activeUsage ? (
     <div
@@ -6683,8 +6660,8 @@ export default function ChatWindow({
                   )}
                 </button>
                 <div
+                  ref={reactorRef}
                   className={`live-call-reactor ${isLiveCallActive ? `active state-${liveCallStateClass}` : "state-idle"}`}
-                  style={{ "--reactor-level": liveCallReactorLevel.toFixed(3) }}
                 >
                   <span className="live-call-reactor-core" aria-hidden="true" />
                   <span className="live-call-reactor-ring" aria-hidden="true" />

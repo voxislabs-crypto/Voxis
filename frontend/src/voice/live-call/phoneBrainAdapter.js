@@ -9,7 +9,9 @@ import {
   VOICE_TURN_QUEUE_CAPACITY,
   createVoiceTurnEventReducer,
   parseVoiceTurnNdjsonLine,
+  canonicalPcmWav,
 } from "./voiceTurnStreamContract.js";
+import { playableAudioBlob } from "../playableWav.js";
 
 function decodeBase64(value) {
   const binary = atob(value);
@@ -86,7 +88,7 @@ export function createPhoneBrainAdapter({
         segmentTexts.set(event.payload.index, event.payload.text);
       }
       if (event.event === "audio_segment") {
-        const bytes = decodeBase64(event.payload.audioBase64);
+        const bytes = canonicalPcmWav(decodeBase64(event.payload.audioBase64));
         const type = event.payload.contentType || "audio/wav";
         const url = URL.createObjectURL(new Blob([bytes], { type }));
         emitStageEvent({
@@ -268,7 +270,7 @@ export function createPhoneBrainAdapter({
         if (!audioResponse.ok) {
           throw new Error("Voice audio could not be retrieved.");
         }
-        const audioBlob = await audioResponse.blob();
+        const audioBlob = await playableAudioBlob(await audioResponse.blob());
         payload.audioUrl = URL.createObjectURL(audioBlob);
         emitStageEvent({
           event: "voice.stage",

@@ -264,6 +264,102 @@ describe("synthesizeFishSpeech", () => {
     expect(audio.firstByteMs).toBeGreaterThanOrEqual(0);
   });
 
+  it("shrinks a Fish WAV data chunk that claims about 4GB", async () => {
+    const pcm = Buffer.alloc(8, 1);
+    const wav = Buffer.alloc(44 + pcm.length);
+    wav.write("RIFF", 0);
+    wav.writeUInt32LE(0xffffffff, 4);
+    wav.write("WAVE", 8);
+    wav.write("fmt ", 12);
+    wav.writeUInt32LE(16, 16);
+    wav.writeUInt16LE(1, 20);
+    wav.writeUInt16LE(1, 22);
+    wav.writeUInt32LE(44100, 24);
+    wav.writeUInt32LE(88200, 28);
+    wav.writeUInt16LE(2, 32);
+    wav.writeUInt16LE(16, 34);
+    wav.write("data", 36);
+    wav.writeUInt32LE(4294967040, 40);
+    pcm.copy(wav, 44);
+
+    const { fetchImpl } = captureFetch(jsonResponse({ body: gatewayAudio(wav) }));
+    const audio = await synthesizeFishSpeech({
+      text: "Hi there.",
+      apiKey: TEST_KEY,
+      fetchImpl,
+    });
+
+    expect(audio.buffer.readUInt32LE(4)).toBe(audio.buffer.length - 8);
+    expect(audio.buffer.readUInt32LE(40)).toBe(8);
+    expect(audio.buffer.subarray(44)).toEqual(pcm);
+  });
+
+  it("rebuilds a Fish WAV when a chunk before the samples lies about its size", async () => {
+    const pcm = Buffer.from([9, 8, 7, 6, 5, 4, 3, 2]);
+    const junk = Buffer.alloc(300, 0);
+    const wav = Buffer.alloc(44 + junk.length + 8 + pcm.length);
+    wav.write("RIFF", 0);
+    wav.writeUInt32LE(0xffffffff, 4);
+    wav.write("WAVE", 8);
+    wav.write("fmt ", 12);
+    wav.writeUInt32LE(16, 16);
+    wav.writeUInt16LE(1, 20);
+    wav.writeUInt16LE(1, 22);
+    wav.writeUInt32LE(44100, 24);
+    wav.writeUInt32LE(88200, 28);
+    wav.writeUInt16LE(2, 32);
+    wav.writeUInt16LE(16, 34);
+    wav.write("JUNK", 36);
+    wav.writeUInt32LE(0xffffffff, 40);
+    junk.copy(wav, 44);
+    const dataAt = 44 + junk.length;
+    wav.write("data", dataAt);
+    wav.writeUInt32LE(4294967040, dataAt + 4);
+    pcm.copy(wav, dataAt + 8);
+
+    const { fetchImpl } = captureFetch(jsonResponse({ body: gatewayAudio(wav) }));
+    const audio = await synthesizeFishSpeech({
+      text: "Hi there.",
+      apiKey: TEST_KEY,
+      fetchImpl,
+    });
+
+    expect(audio.buffer.length).toBe(44 + pcm.length);
+    expect(audio.buffer.readUInt32LE(4)).toBe(audio.buffer.length - 8);
+    expect(audio.buffer.readUInt32LE(40)).toBe(pcm.length);
+    expect(audio.buffer.subarray(44)).toEqual(pcm);
+    expect(audio.buffer.toString("ascii", 36, 40)).toBe("data");
+  });
+
+  it("leaves a WAV whose chunk sizes already match the file", async () => {
+    const pcm = Buffer.alloc(4, 2);
+    const wav = Buffer.alloc(44 + pcm.length);
+    wav.write("RIFF", 0);
+    wav.writeUInt32LE(wav.length - 8, 4);
+    wav.write("WAVE", 8);
+    wav.write("fmt ", 12);
+    wav.writeUInt32LE(16, 16);
+    wav.writeUInt16LE(1, 20);
+    wav.writeUInt16LE(1, 22);
+    wav.writeUInt32LE(22050, 24);
+    wav.writeUInt32LE(44100, 28);
+    wav.writeUInt16LE(2, 32);
+    wav.writeUInt16LE(16, 34);
+    wav.write("data", 36);
+    wav.writeUInt32LE(pcm.length, 40);
+    pcm.copy(wav, 44);
+    const before = Buffer.from(wav);
+
+    const { fetchImpl } = captureFetch(jsonResponse({ body: gatewayAudio(wav) }));
+    const audio = await synthesizeFishSpeech({
+      text: "Steady.",
+      apiKey: TEST_KEY,
+      fetchImpl,
+    });
+
+    expect(audio.buffer).toEqual(before);
+  });
+
   it("names the Gateway key when it is missing and does not call the Gateway", async () => {
     const { calls, fetchImpl } = captureFetch(jsonResponse({ body: gatewayAudio("RIFF") }));
     await expect(synthesizeFishSpeech({

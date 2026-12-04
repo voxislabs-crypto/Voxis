@@ -3,6 +3,7 @@ import { useAuth } from "@clerk/react";
 import { useAuthFetch } from "../hooks/useAuthFetch.js";
 import { getApiErrorMessage, readApiResponsePayload } from "../lib/apiResponse.js";
 import { readReusableTtsClip, rememberTtsClip } from "../utils/ttsCache.js";
+import { playableAudioBlob } from "../voice/playableWav.js";
 import { formatQuickPiperLabel } from "../utils/piperVoiceLabel.js";
 import { interpretEmotionSpectrum } from "../lib/emotionSpectrum.js";
 import VoiceSampleSelector from "./VoiceSampleSelector.jsx";
@@ -2064,7 +2065,7 @@ export default function VoiceLab({
     try {
       const cachedEntry = readReusableTtsClip(personality.id, text, effectiveVoiceProfile);
       if (cachedEntry?.blob instanceof Blob) {
-        const next = URL.createObjectURL(cachedEntry.blob);
+        const next = URL.createObjectURL(await playableAudioBlob(cachedEntry.blob));
         if (audioUrl) URL.revokeObjectURL(audioUrl);
         setAudioUrl(next);
         if (cachedEntry.telemetry || cachedEntry.sfxTimeline) {
@@ -2191,7 +2192,7 @@ export default function VoiceLab({
         });
       }
 
-      const blob = await response.blob();
+      const blob = await playableAudioBlob(await response.blob());
       const telemetryForCache = {
         ...(ttsTelemetry || {}),
         chosenEngine: ttsTelemetry?.chosenEngine || String(engineHeader || "").trim().toLowerCase() || undefined,

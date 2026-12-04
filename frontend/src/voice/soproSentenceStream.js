@@ -1,5 +1,9 @@
 // Chat Sopro replies with more than one sentence arrive as NDJSON.
 // Each line is one finished WAV. Playback can start before the later lines exist.
+// Fish paragraph lines use the same reader. Their WAV header is repaired here
+// so a placeholder data-chunk length cannot freeze playback.
+
+import { canonicalPcmWav } from "./live-call/voiceTurnStreamContract.js";
 
 export function isSoproSentenceStream(response) {
   const type = String(response?.headers?.get?.("content-type") || "");
@@ -12,7 +16,7 @@ export function decodeBase64Audio(audioBase64) {
   for (let index = 0; index < binary.length; index += 1) {
     bytes[index] = binary.charCodeAt(index);
   }
-  return bytes;
+  return canonicalPcmWav(bytes);
 }
 
 export function parseSoproSentenceLine(line) {
