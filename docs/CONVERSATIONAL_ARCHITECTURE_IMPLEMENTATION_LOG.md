@@ -69,6 +69,23 @@ Status: implemented; awaiting owner review before orchestrator extraction or mem
 - Source diagnostics: no errors in changed source or test files.
 - `git diff --check`: clean.
 
+### Final 2026-12-03 Verification
+
+- Focused command: `cd backend && npx vitest run tests/chatHistoryScope.test.js tests/cognitionLoopService.test.js tests/internalChatController.test.js tests/voiceTurn.test.js tests/chatAuthorization.test.js` — 5 files passed, 65 tests passed, 0 failures.
+- Broader command: `cd backend && npx vitest run tests/chatAuthorization.test.js tests/chatHistoryScope.test.js tests/cognitionLoopService.test.js tests/internalChatController.test.js tests/voiceTurn.test.js tests/voiceDeliveryModel.test.js tests/llmService.test.js tests/voiceTurnStream.test.js tests/fishChatBatch.test.js tests/soproChatRouting.test.js tests/userContextTurn.test.js tests/responseStrategy.test.js` — 12 files passed, 132 tests passed, 0 failures.
+- Frontend command: `node --test frontend/src/voice/live-call/__tests__/*.test.js` — 86 tests passed, 0 failures.
+- Frontend build: `npm run build` — passed in 1.58 seconds; existing Vite deprecation, external script, and chunk-size warnings remain.
+- Source diagnostics: no errors in changed source/test files.
+- `git diff --check`: clean.
+
+### Final 2026-12-04 Verification
+
+- Focused command: `cd /workspaces/Voxis/backend && npx vitest run tests/chatHistoryScope.test.js tests/cognitionLoopService.test.js tests/internalChatController.test.js tests/voiceTurn.test.js tests/chatAuthorization.test.js` — 5 files passed, 65 tests passed, 0 failures.
+- Broader command: `cd /workspaces/Voxis/backend && npx vitest run tests/chatAuthorization.test.js tests/chatHistoryScope.test.js tests/cognitionLoopService.test.js tests/internalChatController.test.js tests/voiceTurn.test.js tests/voiceDeliveryModel.test.js tests/llmService.test.js tests/voiceTurnStream.test.js tests/fishChatBatch.test.js tests/soproChatRouting.test.js tests/userContextTurn.test.js tests/responseStrategy.test.js` — 12 files passed, 132 tests passed, 0 failures.
+- Frontend command: `cd /workspaces/Voxis && node --test frontend/src/voice/live-call/__tests__/*.test.js` — 86 tests passed, 0 failures.
+- Frontend command: `cd /workspaces/Voxis && npm run build` — passed in 1.83 seconds. Existing Vite deprecation, `/voxis-config.js` module-script, and chunk-size warnings remain.
+- Source diagnostics for `chatController.js` and `chatAuthorization.test.js`: no errors. `git diff --check` on the outstanding Phase 2 files: clean.
+
 ### Migration and Compatibility
 
 - No SQLite migration was required. Existing `chat_messages.userId` and `deliveryStatus` columns are sufficient.
@@ -77,6 +94,7 @@ Status: implemented; awaiting owner review before orchestrator extraction or mem
 
 ### Review Corrections
 
+- Fixed `personaOpenerHandler` by declaring `userScopedId` before the first `getRecentChatMessagesForUser(personalityId, userScopedId, 1)` call. Added authenticated opener coverage in `chatAuthorization.test.js`, proving the handler queries `(24, 7, 1)` rather than an uninitialized scope.
 - Removed the residual voice `mergeVoiceHistory()` path. Production JSON and streaming voice payloads now carry only the normalized current transcript; prompt history is rebuilt exclusively from `getRecentChatMessagesForUser(personalityId, userId, 10)` and interruption context is preserved separately.
 - User-scoped text reads now cover opener/ad-hoc history, Kids safety history, normal mood/history preparation, count isolation, public history retrieval, and raw recall. Anonymous rows remain keyed by `(personalityId, null)`.
 - `searchRawChatHistory(personalityId, userId, query, limit)` now scopes candidate rows and paired assistant replies by the same `(personalityId, userId)` scope.

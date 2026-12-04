@@ -346,6 +346,9 @@ export async function personaOpenerHandler(req, res, next) {
     const personality = resolveOwnedPersona(req, res, personalityId);
     if (!personality) return;
 
+    const userScopedId = Number.isInteger(Number(policy.userId))
+      ? Number(policy.userId)
+      : null;
     const recentMessages = getRecentChatMessagesForUser(personalityId, userScopedId, 1);
     const alreadyHasAssistantMessage = recentMessages.some((item) => item.role === "assistant");
     if (alreadyHasAssistantMessage) {
@@ -367,7 +370,6 @@ export async function personaOpenerHandler(req, res, next) {
       req.body?.useVoxisGuide ||
       req.body?.personalityId === "voxis-guide"
     );
-    const userScopedId = Number.isInteger(Number(policy.userId)) ? Number(policy.userId) : null;
     const history = getRecentChatMessagesForUser(personalityId, userScopedId, 10).map((item) => ({
       role: item.role,
       content: item.content,
