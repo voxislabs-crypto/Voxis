@@ -370,6 +370,13 @@ describe("Gateway Fish TTS packet batching", () => {
     expect(result.deliveredSegments).toBe(1);
     expect(persisted).toEqual(["Hello there. Second line."]); // turn-state unchanged
     expect(events.every((event, index) => event.sequence === index + 1)).toBe(true);
+    expect(byEvent("turn_complete")[0].payload.response).toMatchObject({
+      turnId: "turn-1",
+      channel: "voice",
+      content: "Hello there. Second line.",
+      generationStatus: "completed",
+      deliveryStatus: "partially_delivered",
+    });
   });
 
   it("keeps the complete generated text intact in one Fish request, including paragraphs", async () => {
@@ -408,6 +415,12 @@ describe("Gateway Fish TTS packet batching", () => {
     expect(events.some((event) => event.event === "turn_complete")).toBe(false);
     expect(events.filter((event) => event.event === "cancelled")).toHaveLength(1);
     expect(events.at(-1).payload.reason).toBe("client_disconnect");
+    expect(events.at(-1).payload.response).toMatchObject({
+      turnId: "turn-1",
+      channel: "voice",
+      generationStatus: "cancelled",
+      deliveryStatus: "cancelled",
+    });
   });
 
   it("without batchSpeech, sentence packets keep one TTS call per sentence", async () => {

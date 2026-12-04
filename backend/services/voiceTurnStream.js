@@ -7,6 +7,13 @@ import {
   createVoiceTurnStreamEvent,
   encodeVoiceTurnNdjson,
 } from "../../frontend/src/voice/live-call/voiceTurnStreamContract.js";
+import {
+  adaptVoiceCanonicalResponseToNdjsonTerminal,
+  addVoiceAudioSegment,
+  addVoiceSfxEvent,
+  addVoiceTextSegment,
+  createVoiceCanonicalTerminalResponse,
+} from "../types/canonicalVoiceResponseAdapter.js";
 
 export function isVoiceTurnStreamRequested(body) {
   const flag = String(process.env.VOICE_TURN_STREAM ?? "").trim().toLowerCase();
@@ -162,6 +169,9 @@ export async function runProgressiveSpeechTurn({
   let generationDone = false;
   let emotionFrame = null;
   let generatedText = "";
+  const textSegments = [];
+  const audioSegments = [];
+  const sfxTimeline = [];
   let llmDispatchAt = null;
   let firstTokenAt = null;
   let firstSegmentAt = null;
@@ -247,12 +257,25 @@ export async function runProgressiveSpeechTurn({
     releaseWaiters(slotWaiters);
     releaseWaiters(idleWaiters);
     try {
+      const terminalEvents = new Set(["turn_complete", "cancelled", "error"]);
+      const response = terminalEvents.has(event)
+        ? createVoiceCanonicalTerminalResponse({
+          turnId,
+          event,
+          payload,
+          textSegments,
+          audioSegments,
+          sfxTimeline,
+          deliveredSegments,
+          generatedText,
+        })
+        : null;
       await writeEvent(createVoiceTurnStreamEvent({
         turnId,
         segmentId: null,
         sequence: nextSequence(),
         event,
-        payload,
+        payload: response ? adaptVoiceCanonicalResponseToNdjsonTerminal(payload, response) : payload,
       }));
     } catch {
       /* the client may already be gone */
@@ -295,6 +318,7 @@ export async function runProgressiveSpeechTurn({
     if (!wrote || stopReason) {
       return;
     }
+    addVoiceTextSegment(textSegments, { index, segmentId, text });
     pending.push({ index, text, segmentId });
     wakePump();
   }
@@ -347,6 +371,19 @@ export async function runProgressiveSpeechTurn({
           throw error;
         }
         stage("audio.payload", { segmentId: segment.segmentId, segmentIndex: segment.index });
+        addVoiceAudioSegment(audioSegments, {
+          index: segment.index,
+          segmentId: segment.segmentId,
+          contentType: described.contentType,
+          byteLength: described.byteLength,
+          delivered: true,
+          acknowledged: false,
+        });
+        if (Array.isArray(audio?.sfx)) {
+          for (const sfx of audio.sfx) {
+            addVoiceSfxEvent(sfxTimeline, sfx);
+          }
+        }
         const wroteAudio = await writeOrStop(createVoiceTurnStreamEvent({
           turnId,
           segmentId: segment.segmentId,

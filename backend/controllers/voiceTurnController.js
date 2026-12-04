@@ -10,6 +10,7 @@ import {
   refreshCanonicalVoiceHistory,
 } from "./internalChatController.js";
 import { voiceDeliveryStore } from "../models/voiceDeliveryModel.js";
+import { resolveDeliveryLifecycle } from "../services/deliveryCoordinator.js";
 import { buildVoiceInterruptionContext } from "../services/voiceInterruptedTurn.js";
 import { emitVoiceStage, voiceMonotonicNow } from "../../frontend/src/voice/live-call/voiceTelemetry.js";
 import { VOICE_TURN_STREAM_MEDIA_TYPE } from "../../frontend/src/voice/live-call/voiceTurnStreamContract.js";
@@ -492,10 +493,14 @@ async function handleStreamingVoiceTurn(req, res, next) {
       voiceDeliveryStore.recordGeneratedText({ ...delivery, text: result.generatedText });
     }
     if (tracking && result?.status !== "complete") {
-      const terminalStatus = result?.status === "cancelled"
-        ? result.reason === "interrupted" ? "interrupted"
-          : result.reason === "aborted" ? "aborted" : "cancelled"
+      const generationStatus = result?.status === "cancelled"
+        ? result.reason === "aborted" ? "aborted" : "cancelled"
         : "failed";
+      const lifecycle = resolveDeliveryLifecycle({
+        generationStatus,
+        reason: result?.reason,
+      });
+      const terminalStatus = lifecycle.deliveryStatus;
       voiceDeliveryStore.setStatus({ ...delivery, status: terminalStatus });
     }
     settled = true;
