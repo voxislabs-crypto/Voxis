@@ -113,7 +113,10 @@ export function getEmbeddingModelName() {
 }
 
 export function isMoodAdjudicationEnabled() {
-  return process.env.MOOD_ADJUDICATION_ENABLED !== "false" && isLlmConfigured();
+  const enabled = !["false", "0", "off", "no"].includes(
+    String(process.env.MOOD_ADJUDICATION_ENABLED || "").trim().toLowerCase(),
+  );
+  return enabled && isLlmConfigured();
 }
 
 function isOpenRouterConfig({ provider = "", baseUrl = "" } = {}) {

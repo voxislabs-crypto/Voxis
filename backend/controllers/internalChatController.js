@@ -53,6 +53,8 @@ import {
 import { voiceMonotonicNow } from "../../frontend/src/voice/live-call/voiceTelemetry.js";
 import { getTemporalAwarenessConfig } from "../models/settingsModel.js";
 import { buildTemporalContext } from "../services/temporalAwareness.js";
+import { createTurnPerformanceTracker } from "../services/turnPerformance.js";
+import { shouldRetrieveVisualMemory } from "../services/retrievalIntentService.js";
 import {
   createCanonicalTurnContext,
   createCanonicalTurnSnapshot,
@@ -303,6 +305,13 @@ export async function prepareInternalChatTurn(req) {
   const { extraContext } = normalizedExtra;
   const queryText = [...messages].reverse().find((message) => message.role === "user")?.content
     || messages[messages.length - 1].content;
+  const turnId = typeof req.body?.turnId === "string" && req.body.turnId.trim()
+    ? req.body.turnId.trim()
+    : randomUUID();
+  const turnPerformance = createTurnPerformanceTracker({
+    turnId,
+    channel: req.isVoiceTurn === true ? "voice" : "text",
+  });
   const temporalContext = buildTemporalContext({
     timeZone: req.body?.timeZone,
     config: getTemporalAwarenessConfig(),
@@ -327,11 +336,6 @@ export async function prepareInternalChatTurn(req) {
     messages = stored;
   }
 
-  let rawHistoryTurns = [];
-  if (isPersonalQuery(queryText)) {
-    rawHistoryTurns = await searchRawChatHistory(personalityId, moodUserId, queryText, 3).catch(() => []);
-  }
-
   let policy = null;
   let safetyReply = "";
   let enforceScientistStructure = false;
@@ -350,44 +354,63 @@ export async function prepareInternalChatTurn(req) {
       && shouldEnforceScientistStructure(queryText);
   }
 
-  let memoryFacts = [];
-  try {
-    memoryFacts = await getRelevantPersonalityMemory(
+  if (moodUserId && visionFrames.length > 0) {
+    await turnPerformance.measure("visionCapture", () => captureStructuredVisionObservations({
+      frames: visionFrames,
+      userId: moodUserId,
+      personalityId,
+    }));
+  }
+  const shouldLoadVisualMemory = Boolean(
+    moodUserId && shouldRetrieveVisualMemory(queryText, { hasVisionFrames: visionFrames.length > 0 }),
+  );
+  const [rawHistoryTurns, memoryFacts, userMemoryFacts, visualObservations] = await Promise.all([
+    isPersonalQuery(queryText)
+      ? turnPerformance.measure("rawHistoryRetrieval", () => (
+        searchRawChatHistory(personalityId, moodUserId, queryText, 3).catch(() => [])
+      ))
+      : Promise.resolve([]),
+    turnPerformance.measure("personaMemoryRetrieval", () => getRelevantPersonalityMemory(
       personalityId,
       queryText,
       MEMORY_RETRIEVAL_LIMIT,
-    );
-  } catch (error) {
-    console.warn("[internal-chat] memory retrieval skipped", {
-      message: String(error?.message || error),
-    });
+    )).catch((error) => {
+      console.warn("[internal-chat] memory retrieval skipped", {
+        message: String(error?.message || error),
+      });
+      return [];
+    }),
+    moodUserId
+      ? turnPerformance.measure("userMemoryRetrieval", () => getRelevantUserMemory(moodUserId, queryText, 4))
+        .catch((error) => {
+          console.warn("[internal-chat] user memory retrieval skipped", {
+            message: String(error?.message || error),
+          });
+          return [];
+        })
+      : Promise.resolve([]),
+    shouldLoadVisualMemory
+      ? turnPerformance.measure("visualMemoryRetrieval", () => (
+        retrieveVisualObservations(moodUserId, personalityId, queryText, 3)
+      )).catch((error) => {
+        console.warn("[internal-chat] visual memory retrieval skipped", {
+          message: String(error?.message || error),
+        });
+        return [];
+      })
+      : Promise.resolve([]),
+  ]);
+  if (!moodUserId) {
+    turnPerformance.record("userMemoryRetrieval", 0, { invocationCount: 0 });
   }
-
-  let userMemoryFacts = [];
-  let visualObservations = [];
+  if (!isPersonalQuery(queryText)) {
+    turnPerformance.record("rawHistoryRetrieval", 0, { invocationCount: 0 });
+  }
+  if (!shouldLoadVisualMemory) {
+    turnPerformance.record("visualMemoryRetrieval", 0, { invocationCount: 0 });
+  }
   let workingVisionObservations = [];
   if (moodUserId) {
-    if (visionFrames.length > 0) {
-      await captureStructuredVisionObservations({
-        frames: visionFrames,
-        userId: moodUserId,
-        personalityId,
-      });
-    }
-    try {
-      userMemoryFacts = await getRelevantUserMemory(moodUserId, queryText, 4);
-    } catch (error) {
-      console.warn("[internal-chat] user memory retrieval skipped", {
-        message: String(error?.message || error),
-      });
-    }
-    try {
-      visualObservations = await retrieveVisualObservations(moodUserId, personalityId, queryText, 3);
-    } catch (error) {
-      console.warn("[internal-chat] visual memory retrieval skipped", {
-        message: String(error?.message || error),
-      });
-    }
     try {
       workingVisionObservations = retrieveRelevantWorkingVisionObservations(
         moodUserId,
@@ -418,6 +441,10 @@ export async function prepareInternalChatTurn(req) {
     userId: moodUserId,
     message: queryText,
     recentMessages,
+  });
+  turnPerformance.record("moodAppraisal", stepped.moodStep?.diagnostics?.appraisalDurationMs || 0);
+  turnPerformance.record("moodAdjudication", stepped.moodStep?.diagnostics?.adjudicationDurationMs || 0, {
+    invocationCount: stepped.moodStep?.diagnostics?.adjudicationInvocationCount || 0,
   });
   moodState = stepped.newMood;
   moodBaseline = stepped.moodBaseline;
@@ -496,6 +523,7 @@ export async function prepareInternalChatTurn(req) {
   if (!llmMessages) {
     return { ok: false, status: 400, error: "Vision frames require a user message." };
   }
+  turnPerformance.markContextPrepared();
   const voicePolicySections = [];
   if (policy) {
     voicePolicySections.push(buildModePolicyPrompt(policy));
@@ -519,9 +547,7 @@ export async function prepareInternalChatTurn(req) {
   return {
     ok: true,
     canonicalTurn: createCanonicalInternalTurnSnapshot({
-      turnId: typeof req.body?.turnId === "string" && req.body.turnId.trim()
-        ? req.body.turnId.trim()
-        : randomUUID(),
+      turnId,
       personalityId,
       userId: moodUserId,
       channel: req.isVoiceTurn === true ? "voice" : "text",
@@ -533,6 +559,7 @@ export async function prepareInternalChatTurn(req) {
         baseline: moodBaseline,
         userAffect: userContext?.affect,
         appraisal: moodState?.emotionalState?.appraisal,
+        appraisalComputedAt: moodState?.affectUpdatedAt || null,
         carryoverTurnsRemaining: moodState?.emotionalState?.carryoverTurnsRemaining,
       },
       memory: { personaFacts: memoryFacts, userFacts: userMemoryFacts },
@@ -578,6 +605,7 @@ export async function prepareInternalChatTurn(req) {
       temperature: normalizedTemperature.temperature,
       maxTokens: responseStrategy?.maxTokensHint ?? null,
     },
+    performanceTracker: turnPerformance,
   };
 }
 
@@ -705,11 +733,14 @@ export function finishAdvancedChatTurn(prepared, reply, userMessageId, assistant
 // Chat history, personality-memory extraction, and the mood fields on the JSON stay on the live call (req.advanceMood).
 // A council fanout still does not write the user transcript.
 export async function internalChatHandler(req, res, next) {
+  let performanceTracker = null;
+  let performanceOutcome = "success";
   try {
     const prepared = await prepareInternalChatTurn(req);
     if (!prepared.ok) {
       return res.status(prepared.status).json({ error: prepared.error });
     }
+    performanceTracker = prepared.performanceTracker;
     if (req.onPrepared?.(prepared) === false) {
       return res.status(409).json({ error: "This voice turn has already been accepted." });
     }
@@ -778,6 +809,7 @@ export async function internalChatHandler(req, res, next) {
     }
     return res.json(payload);
   } catch (error) {
+    performanceOutcome = "failure";
     const status = Number(error?.statusCode || error?.status);
     if (Number.isInteger(status) && status >= 400 && status < 600) {
       return res.status(status).json({
@@ -785,5 +817,7 @@ export async function internalChatHandler(req, res, next) {
       });
     }
     return next(error);
+  } finally {
+    performanceTracker?.report(performanceOutcome);
   }
 }

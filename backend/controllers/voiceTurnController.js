@@ -352,6 +352,7 @@ async function handleStreamingVoiceTurn(req, res, next) {
   const turnId = String(req.body?.turnId || "").trim()
     || `voice-${Date.now().toString(36)}-${Math.random().toString(16).slice(2, 10)}`;
   let settled = false;
+  let performanceTracker = null;
   try {
     const normalized = normalizeTranscript(req.body?.transcript, req.body);
     if (normalized.error) {
@@ -385,6 +386,7 @@ async function handleStreamingVoiceTurn(req, res, next) {
       isVoiceTurn: true,
       voiceInterruptionContext: interruption.context,
     });
+    performanceTracker = prepared.performanceTracker || null;
     if (!prepared.ok) {
       return res.status(prepared.status).json({ error: prepared.error });
     }
@@ -439,16 +441,20 @@ async function handleStreamingVoiceTurn(req, res, next) {
     // (FISH_TTS_BATCH flag). Everything else keeps per-sentence packets.
     const batchSpeech = isFishTtsBatchEnabled() && isGatewayFishTts(voiceProfile, personality);
     const generate = async (messages, onToken, options) => {
+      const onTimedToken = async (...args) => {
+        performanceTracker?.markFirstToken();
+        return onToken(...args);
+      };
       if (prepared.safetyReply) {
-        await onToken(prepared.safetyReply);
+        await onTimedToken(prepared.safetyReply);
         return { reply: prepared.safetyReply, model: null };
       }
       if (!prepared.requiresBufferedFinalize) {
-        return generateChatCompletionStreamWithMeta(messages, onToken, options);
+        return generateChatCompletionStreamWithMeta(messages, onTimedToken, options);
       }
       const generation = await generateChatCompletionStreamWithMeta(messages, () => {}, options);
       const reply = await finalizeInternalVoiceReply(prepared, generation.reply);
-      if (reply) await onToken(reply);
+      if (reply) await onTimedToken(reply);
       return { ...generation, reply };
     };
     const result = await runProgressiveSpeechTurn({
@@ -503,6 +509,7 @@ async function handleStreamingVoiceTurn(req, res, next) {
       const terminalStatus = lifecycle.deliveryStatus;
       voiceDeliveryStore.setStatus({ ...delivery, status: terminalStatus });
     }
+    performanceTracker?.report(result?.status || "success");
     settled = true;
     try {
       emitVoiceStage({
@@ -520,6 +527,7 @@ async function handleStreamingVoiceTurn(req, res, next) {
     }
     return undefined;
   } catch (error) {
+    performanceTracker?.report("failure");
     if (req.body?.deliveryTracking === true) {
       try {
         voiceDeliveryStore.setStatus({ turnId, ownerId: req.voiceAudioOwnerId ?? null, status: "failed" });

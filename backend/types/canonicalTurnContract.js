@@ -92,6 +92,9 @@ export function createCanonicalTurnContext({
       baseline: affect.baseline ?? null,
       userAffect: affect.userAffect ?? null,
       appraisal: affect.appraisal ?? null,
+      appraisalComputedAt: affect.appraisalComputedAt
+        || affect.mood?.affectUpdatedAt
+        || null,
       carryoverTurnsRemaining: Number(affect.carryoverTurnsRemaining) || 0,
     },
     memory: {

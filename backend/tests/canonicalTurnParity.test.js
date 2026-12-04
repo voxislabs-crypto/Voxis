@@ -20,6 +20,7 @@ const resolvedContext = {
     baseline: { valence: 0.1 },
     userAffect: { valence: 0.3, intent: "connect" },
     appraisal: { cue: "warmth", continuity: "continuing" },
+    appraisalComputedAt: "2026-12-04T12:00:00.000Z",
     carryoverTurnsRemaining: 3,
   },
   memory: {
@@ -77,6 +78,10 @@ describe("canonical turn context parity", () => {
     });
 
     expect(textTurn.context).toEqual(voiceTurn.context);
+    expect(textTurn.context.affect).toMatchObject({
+      appraisal: { cue: "warmth", continuity: "continuing" },
+      appraisalComputedAt: "2026-12-04T12:00:00.000Z",
+    });
     expect(textTurn.identity).toEqual(voiceTurn.identity);
     expect(textTurn.turn).toMatchObject({ turnId: "text-context-001", channel: "text" });
     expect(voiceTurn.turn).toMatchObject({ turnId: "voice-context-001", channel: "voice" });

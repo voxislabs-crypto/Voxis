@@ -482,7 +482,7 @@ node server.js
 
 | Variable | Purpose |
 |---|---|
-| `MOOD_ADJUDICATION_ENABLED` | Semantic mood adjudication; set `false` for regex-only |
+| `MOOD_ADJUDICATION_ENABLED` | Semantic mood adjudication on deterministically ambiguous turns; set `false`, `0`, `off`, or `no` for regex-only |
 | `PERSONA_PROMPT_CHAR_BUDGET` | Global prompt character budget before compression |
 | `PERSONA_PROMPT_CHAR_BUDGET_*` | Per-creative-context budget overrides (`DEFAULT`, `NARRATIVE_ANTAGONIST`, `ANTI_HERO`, `MORALLY_COMPLEX`, `TRAGIC_VILLAIN`) |
 | `PROFANE_FILTER_ENABLED` | When `false` (default), AI has zero content restrictions; when `true`, standard safety guidelines apply |

@@ -138,6 +138,8 @@ import { buildUtterancePlan } from "../services/utterancePlanService.js";
 import { extractRefinementSuggestions } from "../services/refinementSuggestionService.js";
 import { buildVoxisPrompt, resolveGuideEditTarget } from "../prompts/voxisSystemPrompt.js";
 import { runUserContextTurn } from "../services/userContextTurn.js";
+import { createTurnPerformanceTracker } from "../services/turnPerformance.js";
+import { shouldRetrieveVisualMemory } from "../services/retrievalIntentService.js";
 import { buildUserContextPromptSection } from "../services/userContextPrompt.js";
 import {
   buildResponseStrategyPromptSection,
@@ -759,10 +761,12 @@ async function generateReplyWithRecovery({
   contextWindow,
   maxTokens = null,
   driveSection = "",
+  turnPerformance = null,
 }) {
   try {
     if (stream.enabled) {
       const generation = await generateChatCompletionStreamWithMeta(messages, async (delta, accumulated) => {
+        turnPerformance?.markFirstToken();
         const liveUsage = buildUsageSnapshot({
           model: null,
           contextWindow,
@@ -950,6 +954,8 @@ async function generateReplyWithRecovery({
 export async function chatHandler(req, res, next) {
   const stream = createChatStream(res, req.body.streamDebug === true);
   const streamBrain = req.body.streamBrain === true;
+  let turnPerformance = null;
+  let turnOutcome = "success";
 
   try {
     const rawPersonalityId = req.body.personalityId;
@@ -1002,6 +1008,10 @@ export async function chatHandler(req, res, next) {
       && req.body.turnId.trim().length <= 200
       ? req.body.turnId.trim()
       : randomUUID();
+    turnPerformance = createTurnPerformanceTracker({
+      turnId: canonicalTurnId,
+      channel: "text",
+    });
 
     if (saveVisionCorrection && !policy.userId) {
       return res.status(400).json({ error: "A signed-in user is required to save a visual correction." });
@@ -1136,6 +1146,16 @@ export async function chatHandler(req, res, next) {
             perUserMood,
             preferenceDelta: null,
           });
+          turnPerformance.record(
+            "moodAppraisal",
+            safetyMood.moodStep?.diagnostics?.appraisalDurationMs || 0,
+          );
+          turnPerformance.record(
+            "moodAdjudication",
+            safetyMood.moodStep?.diagnostics?.adjudicationDurationMs || 0,
+            { invocationCount: safetyMood.moodStep?.diagnostics?.adjudicationInvocationCount || 0 },
+          );
+          turnPerformance.markContextPrepared();
           safetyMoodState = safetyMood.newMood;
           safetyMoodLabel = safetyMood.moodLabel;
           try {
@@ -1225,6 +1245,10 @@ export async function chatHandler(req, res, next) {
     });
     const moodStep = steppedMood.moodStep;
     const newMood = steppedMood.newMood;
+    turnPerformance.record("moodAppraisal", moodStep.diagnostics?.appraisalDurationMs || 0);
+    turnPerformance.record("moodAdjudication", moodStep.diagnostics?.adjudicationDurationMs || 0, {
+      invocationCount: moodStep.diagnostics?.adjudicationInvocationCount || 0,
+    });
     const moodLabel = steppedMood.moodLabel;
     const moodIntensity = steppedMood.moodIntensity;
     const driftState = steppedMood.driftState;
@@ -1316,27 +1340,51 @@ export async function chatHandler(req, res, next) {
     }
 
     // Fetch long-term memory facts and build the dynamic, memory-enriched system prompt.
-    const memoryFacts = await getRelevantPersonalityMemory(
-      personalityId,
-      message,
-      MEMORY_RETRIEVAL_LIMIT,
-    );
     const visionPersonalityId = Number.isInteger(Number(recordPersonalityId))
       ? Number(recordPersonalityId)
       : null;
     if (visionFrames.length > 0 && userScopedId && visionPersonalityId) {
-      await captureStructuredVisionObservations({
+      await turnPerformance.measure("visionCapture", () => captureStructuredVisionObservations({
         frames: visionFrames,
         userId: userScopedId,
         personalityId: visionPersonalityId,
-      });
+      }));
     }
-    const userMemoryFacts = policy.userId
-      ? await getRelevantUserMemory(policy.userId, message, 4)
-      : [];
-    const visualObservations = policy.userId
-      ? await retrieveVisualObservations(policy.userId, visionPersonalityId, message, 3)
-      : [];
+    const shouldLoadVisualMemory = Boolean(
+      policy.userId && shouldRetrieveVisualMemory(message, { hasVisionFrames: visionFrames.length > 0 }),
+    );
+    const [memoryFacts, userMemoryFacts, visualObservations, rawHistoryTurns] = await Promise.all([
+      turnPerformance.measure("personaMemoryRetrieval", () => getRelevantPersonalityMemory(
+        personalityId,
+        message,
+        MEMORY_RETRIEVAL_LIMIT,
+      )),
+      policy.userId
+        ? turnPerformance.measure("userMemoryRetrieval", () => getRelevantUserMemory(policy.userId, message, 4))
+        : Promise.resolve([]),
+      shouldLoadVisualMemory
+        ? turnPerformance.measure("visualMemoryRetrieval", () => retrieveVisualObservations(
+          policy.userId,
+          visionPersonalityId,
+          message,
+          3,
+        ))
+        : Promise.resolve([]),
+      isPersonalQuery(message)
+        ? turnPerformance.measure("rawHistoryRetrieval", () => (
+          searchRawChatHistory(personalityId, policy.userId, message, 3).catch(() => [])
+        ))
+        : Promise.resolve([]),
+    ]);
+    if (!policy.userId) {
+      turnPerformance.record("userMemoryRetrieval", 0, { invocationCount: 0 });
+    }
+    if (!isPersonalQuery(message)) {
+      turnPerformance.record("rawHistoryRetrieval", 0, { invocationCount: 0 });
+    }
+    if (!shouldLoadVisualMemory) {
+      turnPerformance.record("visualMemoryRetrieval", 0, { invocationCount: 0 });
+    }
     const workingVisionObservations = policy.userId
       ? retrieveRelevantWorkingVisionObservations(policy.userId, visionPersonalityId, {
         currentTopics: message,
@@ -1369,10 +1417,6 @@ export async function chatHandler(req, res, next) {
     console.log("[VOXIS MEMORY DEBUG] Retrieved memory entries:", memoryFacts.length);
     console.log("[VOXIS MEMORY DEBUG] Memory entries:", memoryFacts.map(m => ({ content: m.content, importance: m.importance, type: m.memoryType })));
 
-    // Layer 2: raw conversation history retrieval — only for recall/personal queries.
-    const rawHistoryTurns = isPersonalQuery(message)
-      ? await searchRawChatHistory(personalityId, policy.userId, message, 3).catch(() => [])
-      : [];
     let userContext = null;
     try {
       userContext = runUserContextTurn({
@@ -1413,6 +1457,7 @@ export async function chatHandler(req, res, next) {
           baseline: moodBaseline,
           userAffect: userContext?.affect,
           appraisal: newMood?.emotionalState?.appraisal,
+          appraisalComputedAt: newMood?.affectUpdatedAt || null,
           carryoverTurnsRemaining: newMood?.emotionalState?.carryoverTurnsRemaining,
         },
         memory: { personaFacts: memoryFacts, userFacts: userMemoryFacts },
@@ -1809,6 +1854,7 @@ export async function chatHandler(req, res, next) {
     }
 
     const generationStartedAt = performance.now();
+    turnPerformance.markContextPrepared();
     const generation = await generateReplyWithRecovery({
       stream,
       messages,
@@ -1824,6 +1870,7 @@ export async function chatHandler(req, res, next) {
       contextWindow,
       maxTokens: responseStrategy?.maxTokensHint ?? null,
       driveSection,
+      turnPerformance,
     });
     streamedDebugData.flags = {
       ...streamedDebugData.flags,
@@ -2425,6 +2472,7 @@ export async function chatHandler(req, res, next) {
 
     return res.json(responsePayload);
   } catch (error) {
+    turnOutcome = "failure";
     const textErrorResponse = createTextErrorCanonicalResponse({
       turnId: typeof req.body?.turnId === "string" && req.body.turnId.trim()
         ? req.body.turnId.trim()
@@ -2438,6 +2486,8 @@ export async function chatHandler(req, res, next) {
     }
 
     return next(error);
+  } finally {
+    turnPerformance?.report(turnOutcome);
   }
 }
 

@@ -12,6 +12,7 @@
 //   LLM output = personality ⊕ mood(t)
 // ---------------------------------------------------------------------------
 
+import { performance } from "node:perf_hooks";
 import { adjudicateMoodShift, isMoodAdjudicationEnabled } from "./llmService.js";
 import {
   AFFECT_DECAY_REFERENCE_SECONDS,
@@ -999,16 +1000,25 @@ async function resolveMoodEvent({ currentMood, baseline, message, personality, r
     dominanceImpact: ruleBasedEvent.dominanceImpact + reaction.vadBias.dominanceImpact * signal.confidence,
   };
   let adjudication = null;
+  let adjudicationDurationMs = 0;
+  let adjudicationInvocationCount = 0;
 
   if (isMoodAdjudicationEnabled() && ambiguous) {
-    const adjudicatedEvent = await adjudicateMoodShift({
-      personality,
-      message,
-      recentMessages,
-      baseline,
-      currentMood,
-      ruleBasedImpact: ruleBasedEvent,
-    });
+    const adjudicationStartedAt = performance.now();
+    adjudicationInvocationCount += 1;
+    let adjudicatedEvent;
+    try {
+      adjudicatedEvent = await adjudicateMoodShift({
+        personality,
+        message,
+        recentMessages,
+        baseline,
+        currentMood,
+        ruleBasedImpact: ruleBasedEvent,
+      });
+    } finally {
+      adjudicationDurationMs = performance.now() - adjudicationStartedAt;
+    }
 
     if (adjudicatedEvent && adjudicatedEvent.confidence >= 0.55) {
       const semanticWeight = adjudicatedEvent.confidence >= 0.8 ? 0.55 : 0.35;
@@ -1059,6 +1069,8 @@ async function resolveMoodEvent({ currentMood, baseline, message, personality, r
       ambiguous,
       hostilespikeActive: detectHostilitySpike(message),
       usedSemantic: Boolean(adjudication?.usedSemantic),
+      adjudicationDurationMs: Math.round(adjudicationDurationMs),
+      adjudicationInvocationCount,
       semanticWeight: adjudication?.semanticWeight || 0,
       confidence: adjudication?.confidence || 0,
       rationale: adjudication?.rationale || "",
@@ -1105,6 +1117,7 @@ export async function stepMoodDetailed({
     ...currentMood,
     grudges: ageGrudges(currentMood?.grudges, grudgeElapsedSeconds),
   };
+  const appraisalStartedAt = performance.now();
   const { event, diagnostics } = await resolveMoodEvent({
     currentMood: moodForTurn,
     baseline,
@@ -1113,6 +1126,7 @@ export async function stepMoodDetailed({
     recentMessages,
     elapsedSeconds,
   });
+  diagnostics.appraisalDurationMs = Math.round(performance.now() - appraisalStartedAt);
 
   // Layer persona preference delta on top of the social-signal event.
   // Preferences represent deeply personal triggers that bypass the generic

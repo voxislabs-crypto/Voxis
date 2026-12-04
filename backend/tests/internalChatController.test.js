@@ -208,6 +208,41 @@ describe("internalChatHandler", () => {
     expect(Object.isFrozen(prepared.canonicalTurn.context)).toBe(true);
   });
 
+  it("retrieves independent memories concurrently and skips irrelevant visual memory", async () => {
+    let resolvePersonaMemory;
+    let resolveUserMemory;
+    mockGetRelevantPersonalityMemory.mockImplementation(() => new Promise((resolve) => {
+      resolvePersonaMemory = resolve;
+    }));
+    mockGetRelevantUserMemory.mockImplementation(() => new Promise((resolve) => {
+      resolveUserMemory = resolve;
+    }));
+
+    const preparedPromise = prepareInternalChatTurn({
+      moodUserId: 7,
+      body: {
+        personalityId: 7,
+        messages: [{ role: "user", content: "Can you explain photosynthesis?" }],
+      },
+    });
+    await new Promise((resolve) => setImmediate(resolve));
+
+    expect(mockGetRelevantPersonalityMemory).toHaveBeenCalledOnce();
+    expect(mockGetRelevantUserMemory).toHaveBeenCalledOnce();
+    expect(mockRetrieveVisualObservations).not.toHaveBeenCalled();
+
+    resolvePersonaMemory([{ content: "likes rain", importance: 5 }]);
+    resolveUserMemory([{ content: "lives nearby", memoryType: "context" }]);
+    const prepared = await preparedPromise;
+
+    expect(prepared.ok).toBe(true);
+    expect(prepared.performanceTracker.snapshot().stages).toMatchObject({
+      personaMemoryRetrieval: { invocationCount: 1 },
+      userMemoryRetrieval: { invocationCount: 1 },
+      visualMemoryRetrieval: { invocationCount: 0 },
+    });
+  });
+
   it("adds scoped raw recall to a personal voice turn and writes inferred user memories", async () => {
     mockGetRecentChatMessagesForUser.mockReturnValue([
       { role: "user", content: "I prefer concise replies.", deliveryStatus: "complete" },

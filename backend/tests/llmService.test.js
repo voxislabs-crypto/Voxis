@@ -53,6 +53,7 @@ describe("llmService model fallback", () => {
     delete process.env.LLM_BASE_URL;
     delete process.env.LLM_MODEL;
     delete process.env.LLM_LOCK_ENV;
+    delete process.env.MOOD_ADJUDICATION_ENABLED;
   });
 
   function configuredStreamModels() {
@@ -90,6 +91,20 @@ describe("llmService model fallback", () => {
       },
     };
   }
+
+  it("allows mood adjudication to be disabled with standard false-like values", async () => {
+    configuredStreamModels();
+    process.env.LLM_LOCK_ENV = "true";
+    const { isMoodAdjudicationEnabled } = await import("../services/llmService.js");
+
+    for (const value of ["false", "0", "off", "no", "FALSE"]) {
+      process.env.MOOD_ADJUDICATION_ENABLED = value;
+      expect(isMoodAdjudicationEnabled()).toBe(false);
+    }
+
+    delete process.env.MOOD_ADJUDICATION_ENABLED;
+    expect(isMoodAdjudicationEnabled()).toBe(true);
+  });
 
   it("prefers runtime config over env unless env locking is enabled", async () => {
     process.env.LLM_API_KEY = "sk-env";
