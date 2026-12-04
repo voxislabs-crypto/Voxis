@@ -763,6 +763,17 @@ export function isToolsUnsupportedError(error) {
   return /\btools?\b/.test(text) && /not support|unsupported|invalid|unknown|unrecognized|extra inputs/.test(text);
 }
 
+function addProviderRequestHints(payload, { messages, provider, model }) {
+  if (
+    hasVisionInput(messages)
+    && String(provider || "").trim().toLowerCase() === "nvidia"
+    && /(?:^|\/)nemotron-3\.5-super-vl-120b-a12b$/i.test(String(model || "").trim())
+  ) {
+    payload.reasoning_effort = "none";
+  }
+  return payload;
+}
+
 async function requestChatCompletionOnce({ messages, temperature = 0.85, maxTokens = null, config, tools = null }) {
   const { baseUrl, model, apiKey, provider } = config;
   assertVisionCompatibility(config, messages);
@@ -776,11 +787,11 @@ async function requestChatCompletionOnce({ messages, temperature = 0.85, maxToke
     throw error;
   }
 
-  const payload = {
+  const payload = addProviderRequestHints({
     model,
     messages: requestMessages,
     temperature,
-  };
+  }, { messages, provider, model });
   if (Array.isArray(tools) && tools.length) {
     payload.tools = tools;
     payload.tool_choice = "auto";
@@ -961,12 +972,12 @@ async function requestChatCompletionStreamOnce({ messages, temperature = 0.85, m
   const response = await fetch(`${baseUrl}/chat/completions`, {
     method: "POST",
     headers: buildLlmHeaders({ provider, baseUrl, apiKey }),
-    body: JSON.stringify(applyMaxTokensHint({
+    body: JSON.stringify(applyMaxTokensHint(addProviderRequestHints({
       model,
       messages: requestMessages,
       temperature,
       stream: true,
-    }, maxTokens)),
+    }, { messages, provider, model }), maxTokens)),
     signal: signal || undefined,
   });
 

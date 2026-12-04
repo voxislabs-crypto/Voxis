@@ -369,6 +369,96 @@ describe("llmService model fallback", () => {
     expect(mockSetLlmRuntimeConfig).not.toHaveBeenCalled();
   });
 
+  it("uses NVIDIA's documented non-reasoning mode for Nemotron Super VL image requests", async () => {
+    mockGetLlmRuntimeConfig.mockReturnValue({
+      provider: "nvidia",
+      baseUrl: "https://integrate.api.nvidia.com/v1",
+      apiKey: "nvapi-test",
+      model: "nvidia/nemotron-3.5-super-vl-120b-a12b",
+      models: [{
+        id: "nvidia/nemotron-3.5-super-vl-120b-a12b",
+        inputModalities: ["text", "image", "video"],
+        capabilitySource: "provider_api:nvidia",
+        capabilityVerifiedAt: "2026-12-04T06:00:00.000Z",
+      }],
+    });
+    global.fetch.mockResolvedValueOnce({
+      ok: true,
+      json: vi.fn().mockResolvedValue({
+        model: "nvidia/nemotron-3.5-super-vl-120b-a12b",
+        choices: [{ message: { content: "The image shows a red sign." } }],
+      }),
+    });
+
+    const { generateChatCompletionWithMeta } = await import("../services/llmService.js");
+    const messages = [{
+      role: "user",
+      content: [
+        { type: "text", text: "Describe this image." },
+        { type: "image_url", image_url: { url: "data:image/jpeg;base64,AAAA" } },
+      ],
+    }];
+
+    const result = await generateChatCompletionWithMeta(messages);
+
+    expect(result.reply).toBe("The image shows a red sign.");
+    expect(JSON.parse(global.fetch.mock.calls[0][1].body)).toMatchObject({
+      model: "nvidia/nemotron-3.5-super-vl-120b-a12b",
+      reasoning_effort: "none",
+    });
+  });
+
+  it("leaves NVIDIA Nemotron text-only requests in the configured default reasoning mode", async () => {
+    mockGetLlmRuntimeConfig.mockReturnValue({
+      provider: "nvidia",
+      baseUrl: "https://integrate.api.nvidia.com/v1",
+      apiKey: "nvapi-test",
+      model: "nvidia/nemotron-3.5-super-vl-120b-a12b",
+      models: [],
+    });
+    global.fetch.mockResolvedValueOnce({
+      ok: true,
+      json: vi.fn().mockResolvedValue({
+        choices: [{ message: { content: "A text reply." } }],
+      }),
+    });
+
+    const { generateChatCompletion } = await import("../services/llmService.js");
+    await generateChatCompletion([{ role: "user", content: "Hello." }]);
+
+    expect(JSON.parse(global.fetch.mock.calls[0][1].body)).not.toHaveProperty("reasoning_effort");
+  });
+
+  it("uses the same NVIDIA image reasoning setting for streamed requests", async () => {
+    mockGetLlmRuntimeConfig.mockReturnValue({
+      provider: "nvidia",
+      baseUrl: "https://integrate.api.nvidia.com/v1",
+      apiKey: "nvapi-test",
+      model: "nvidia/nemotron-3.5-super-vl-120b-a12b",
+      models: [],
+    });
+    global.fetch.mockResolvedValueOnce(streamResponse([
+      streamChunk("A visible red sign."),
+      new TextEncoder().encode("data: [DONE]\n\n"),
+    ]));
+
+    const { generateChatCompletionStreamWithMeta } = await import("../services/llmService.js");
+    const messages = [{
+      role: "user",
+      content: [
+        { type: "text", text: "Describe this image." },
+        { type: "image_url", image_url: { url: "data:image/jpeg;base64,AAAA" } },
+      ],
+    }];
+    const result = await generateChatCompletionStreamWithMeta(messages, vi.fn());
+
+    expect(result.reply).toBe("A visible red sign.");
+    expect(JSON.parse(global.fetch.mock.calls[0][1].body)).toMatchObject({
+      reasoning_effort: "none",
+      stream: true,
+    });
+  });
+
   it("does not send an image or fall back when the selected model is text-only", async () => {
     mockGetLlmRuntimeConfig.mockReturnValue({
       provider: "openrouter",
