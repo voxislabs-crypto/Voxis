@@ -119,6 +119,53 @@ describe("visionCompatibilityService", () => {
     });
   });
 
+  it("trusts NVIDIA image metadata only from NVIDIA's official inference endpoint", () => {
+    const metadata = {
+      id: "nvidia/vision-model",
+      inputModalities: ["text", "image"],
+      capabilitySource: "provider_api:nvidia",
+      capabilityConfidence: "high",
+      capabilityVerifiedAt: "2026-12-04T06:00:00.000Z",
+    };
+
+    expect(resolveVisionCapability({
+      baseUrl: "https://integrate.api.nvidia.com/v1",
+      model: "nvidia/vision-model",
+      models: [metadata],
+    })).toMatchObject({
+      provider: "nvidia",
+      capability: "supported",
+      verificationSource: "provider_api:nvidia",
+    });
+
+    expect(resolveVisionCapability({
+      provider: "nvidia",
+      baseUrl: "https://integrate.api.nvidia.com/v1",
+      model: "nvidia/vision-model",
+      models: [metadata],
+    })).toMatchObject({ capability: "supported" });
+
+    expect(resolveVisionCapability({
+      provider: "nvidia",
+      baseUrl: "https://integrate.api.nvidia.com.attacker.test/v1",
+      model: "nvidia/vision-model",
+      models: [metadata],
+    })).toMatchObject({
+      capability: "unknown",
+      verificationSource: "no_verified_source",
+    });
+
+    expect(resolveVisionCapability({
+      provider: "nvidia",
+      baseUrl: "https://proxy.example.test/v1",
+      model: "nvidia/vision-model",
+      models: [metadata],
+    })).toMatchObject({
+      capability: "unknown",
+      verificationSource: "no_verified_source",
+    });
+  });
+
   it("lets explicit provider metadata override the official catalog", () => {
     expect(resolveVisionCapability({
       provider: "openai",

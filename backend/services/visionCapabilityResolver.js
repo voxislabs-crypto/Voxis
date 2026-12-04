@@ -98,6 +98,7 @@ export function normalizeVisionProvider(provider = "", baseUrl = "") {
   const url = String(baseUrl || "").trim().toLowerCase();
   if (url.includes("openrouter.ai")) return "openrouter";
   if (url.includes("api.openai.com")) return "openai";
+  if (url.includes("integrate.api.nvidia.com")) return "nvidia";
   if (url.includes("generativelanguage.googleapis.com") || url.includes("googleapis.com")) return "google";
   if (url.includes("api.anthropic.com")) return "anthropic";
   if (url.includes("api.groq.com")) return "groq";
@@ -133,6 +134,7 @@ function isOfficialProviderEndpoint(provider, baseUrl) {
   }
 
   if (provider === "openai") return hostname === "api.openai.com";
+  if (provider === "nvidia") return hostname === "integrate.api.nvidia.com";
   if (provider === "anthropic") return hostname === "api.anthropic.com";
   if (provider === "openrouter") return hostname === "openrouter.ai";
   if (provider === "google") {
