@@ -296,3 +296,46 @@ Status: implemented with voice terminal and ledger status routed through the coo
 
 - No text changes, NDJSON envelope changes, ledger schema changes, acknowledgement semantic changes, frontend changes, or playback changes.
 - Existing acknowledgement and partial-history behavior remains owned by `voiceDeliveryModel`.
+
+## Phase 9: Unified Delivery Status Observation (Slice 6)
+
+Status: implemented as a read-only observation service; awaiting owner review. Not committed.
+
+### Mapping Findings
+
+- Durable text evidence is `chat_messages.deliveryStatus`; text SSE runtime evidence is `final`, `done`, `error`, and `cancelled`, but transport events are not durable persistence proof.
+- Durable voice evidence is `voice_delivery_turns` plus `chat_messages` assistant persistence. Voice NDJSON terminal events are runtime evidence only.
+- Text chat rows do not store the canonical turn ID, so text observation requires an explicit durable `chatMessageId` rather than guessing by content or timing.
+
+### Changes
+
+- Added `backend/services/deliveryObservationService.js` with a database-injectable, read-only observer factory and default production observers.
+- Snapshots separate generation, delivery, acknowledgement, and persistence fields, each with source/evidence status and an observation timestamp.
+- Missing sources and text/voice runtime evidence remain explicit as `unknown` or `missing`; the observer does not infer a definitive state from incomplete evidence.
+- Added `backend/tests/deliveryObservationService.test.js` covering text normal/partial/interrupted/cancelled, voice normal/partial/interrupted/cancelled, missing evidence, and record immutability.
+- No observer call mutates chat messages, voice delivery rows, acknowledgements, or lifecycle state.
+
+### Verification
+
+- Initial semantic-correction run: 1 observer file failed, 5 files passed; 9 observer cases failed due to a local `generationFinished` variable omission.
+- Corrected focused command: `cd /workspaces/Voxis/backend && npx vitest run tests/deliveryObservationService.test.js tests/deliveryCoordinator.test.js tests/canonicalResponseContract.test.js tests/voiceTurnStream.test.js tests/voiceTurn.test.js tests/voiceDeliveryModel.test.js` — 6 files passed, 81 tests passed.
+- Syntax checks: observer and observer tests pass `node --check`.
+- Editor diagnostics: no errors in changed source/test files.
+- `git diff --check` is clean.
+
+### Semantic Correction Pass
+
+- Text SSE `done` and `final` no longer imply client delivery; text delivery is `not_observable` and acknowledgement is `not_observable`.
+- Text persistence normalizes only `complete` and `partial`; unrecognized or missing values remain `unknown` while preserving raw `deliveryStatus` evidence.
+- Added `evidenceConsistency`: `consistent`, `conflicting`, `incomplete`, or `unavailable`.
+- Voice segment JSON is preserved as an evidence error instead of being silently parsed as an empty array.
+- Voice acknowledgements require a valid segment array and count; positive acknowledgement with zero segments, over-count acknowledgement, and malformed JSON become invalid or unavailable rather than complete.
+- Voice ledger statuses are explicitly normalized, with raw status preserved and unknown statuses mapped to `unknown`.
+- Conflicting runtime terminal evidence versus durable ledger state is explicitly reported as `conflicting`.
+- Read-only verification now compares complete chat and ledger rows before and after observation.
+- Second semantic pass tightened unknown text persistence to `incomplete` consistency and acknowledgement counts to integer-only validation.
+
+### Deferred
+
+- No transport unification, second ledger, frontend changes, playback changes, or persistence schema changes.
+- Runtime SSE/NDJSON remains advisory evidence until corroborated by authoritative durable records.
