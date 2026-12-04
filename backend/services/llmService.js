@@ -2357,6 +2357,12 @@ export function buildPersonaPromptPackage(personality, memoryFacts = [], queryTe
     ? Math.min(1, Math.max(0, vocalMannerismFrequency))
     : 0.15;
   const vocalMannerismPct = Math.round(normalizedMannerismFrequency * 100);
+  const configuredSfxTags = Array.isArray(vocalMannerisms?.sfxTags)
+    ? [...new Set(vocalMannerisms.sfxTags.map((tag) => String(tag || "").trim()).filter(Boolean))]
+    : [];
+  const sfxDirection = configuredSfxTags.length
+    ? `\nSound effects you may use: ${configuredSfxTags.join(", ")}. When you emit one inline, use [SFX:tag] and put <pause=0.4s> immediately before it. This is playback timing metadata, not spoken text. Use only listed tags and only when it fits naturally.`
+    : "";
   const vocalMannerismSection = vocalMannerismItems.length
     ? fitLinesWithinBudget(
         vocalMannerismItems.map((item) => `- ${item}`),
@@ -2472,6 +2478,7 @@ export function buildPersonaPromptPackage(personality, memoryFacts = [], queryTe
     vocalMannerismSection
       ? `\nVocal mannerisms you can naturally weave in (roughly ${vocalMannerismPct}% of replies, but skip when it would hurt clarity):\n${vocalMannerismSection}`
       : "",
+    sfxDirection,
     stateFlawSection ? `\n${stateFlawSection}` : "",
     "",
     "== VOICE GUARDRAILS ==",

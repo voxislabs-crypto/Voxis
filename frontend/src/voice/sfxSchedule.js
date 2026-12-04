@@ -12,3 +12,9 @@ export function sfxTargetSeconds(delayMs) {
   }
   return n / 1000;
 }
+
+export function sfxPauseBeforeMs(event) {
+  const duration = Number(event?.pauseBeforeMs);
+  if (!Number.isFinite(duration)) return 0;
+  return Math.min(2000, Math.max(0, Math.round(duration)));
+}

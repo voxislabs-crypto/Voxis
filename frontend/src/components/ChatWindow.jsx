@@ -29,7 +29,7 @@ import {
 import { stripSfxCues } from "../voice/sfxCueText.js";
 import { isSoproSentenceStream, readSoproSentenceStream } from "../voice/soproSentenceStream.js";
 import { playableAudioBlob } from "../voice/playableWav.js";
-import { sfxTargetSeconds } from "../voice/sfxSchedule.js";
+import { sfxPauseBeforeMs, sfxTargetSeconds } from "../voice/sfxSchedule.js";
 import { getPersonaSfxTags, isPersonaSfxAllowed } from "../voice/sfxTagPolicy.js";
 import DriveReadList from "./DriveReadList.jsx";
 import VisionCapture from "./VisionCapture.jsx";
@@ -2616,7 +2616,7 @@ export default function ChatWindow({
       }
       targetTime = Math.max(sfxEarlyOffset, targetTime);
       const tagStr = String(evt.tag || "").toLowerCase();
-      if (tagStr.includes("burp")) {
+      if (tagStr.includes("burp") && sfxPauseBeforeMs(evt) === 0) {
         const lead = Number.isFinite(progress) && progress < 0.08 ? 0.08 : 0.28;
         item.targetTime = Math.max(0.02, targetTime - lead);
       } else {
@@ -3862,31 +3862,46 @@ export default function ChatWindow({
       if (idx >= 0) activeSfxPlayersRef.current.splice(idx, 1);
     };
 
-    // Start the interrupt (pause speech during SFX for clean playback)
+    // Pause speech at the marker, leave the requested beat, then play the SFX.
     startInterrupt();
 
     player.addEventListener("ended", endInterrupt);
     player.addEventListener("error", endInterrupt);
 
-    void player.play().catch((err) => {
-      // Often "NotAllowedError" due to browser autoplay policy.
-      // Not a hard failure; SFX are non-critical.
-      const isBlocked = err && (err.name === "NotAllowedError" || /play|gesture|interact/i.test(err.message || ""));
-      if (isBlocked) {
-        onStatus?.({
-          type: "info",
-          message: `SFX sounds temporarily blocked by browser. Click anywhere or send another message to enable audio effects.`,
-        });
-      } else {
-        onStatus?.({
-          type: "error",
-          message: `SFX '${normalized}' playback failed in the browser.`,
-        });
+    const startPlayer = () => {
+      const pauseTimer = player.__voxisPauseTimer;
+      if (pauseTimer != null) {
+        window.clearTimeout(pauseTimer);
+        activeSfxTimeoutsRef.current = activeSfxTimeoutsRef.current.filter((id) => id !== pauseTimer);
+        player.__voxisPauseTimer = null;
       }
-      console.warn("[SFX] play() rejected for", normalized, err);
-      // still cleanup
-      endInterrupt();
-    });
+      void player.play().catch((err) => {
+        // Often "NotAllowedError" due to browser autoplay policy.
+        // Not a hard failure; SFX are non-critical.
+        const isBlocked = err && (err.name === "NotAllowedError" || /play|gesture|interact/i.test(err.message || ""));
+        if (isBlocked) {
+          onStatus?.({
+            type: "info",
+            message: `SFX sounds temporarily blocked by browser. Click anywhere or send another message to enable audio effects.`,
+          });
+        } else {
+          onStatus?.({
+            type: "error",
+            message: `SFX '${normalized}' playback failed in the browser.`,
+          });
+        }
+        console.warn("[SFX] play() rejected for", normalized, err);
+        endInterrupt();
+      });
+    };
+    const pauseBeforeMs = sfxPauseBeforeMs(event);
+    if (pauseBeforeMs > 0) {
+      const pauseTimer = window.setTimeout(startPlayer, pauseBeforeMs);
+      player.__voxisPauseTimer = pauseTimer;
+      activeSfxTimeoutsRef.current.push(pauseTimer);
+    } else {
+      startPlayer();
+    }
   }
 
   function queueSfxTimelinePlayback(timeline, audioElement = null) {

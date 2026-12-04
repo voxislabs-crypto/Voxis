@@ -91,7 +91,7 @@ function normalizeExplicitSfxCues(text, allowedTags = []) {
   t = t.replace(/<([a-zA-Z]+)>/gi, burpReplacer);
 
   // Bare words — using a combined pattern + capture as suggested
-  t = t.replace(/\b(BUUU+RP|BRAAA+P|URRR+P|BRRR+RP|BURP|BELCH|BRAAP|URRRP)\b/gi, burpReplacer);
+  t = t.replace(/(?<!SFX:)\b(BUUU+RP|BRAAA+P|URRR+P|BRRR+RP|BURP|BELCH|BRAAP|URRRP)\b/gi, burpReplacer);
 
   // giggle / chuckle
   t = t.replace(/\*+\s*(giggle|giggle+|chuckle)\s*\*+/gi, (match) => (
@@ -100,8 +100,8 @@ function normalizeExplicitSfxCues(text, allowedTags = []) {
   t = t.replace(/[\(\[]\s*(giggle|chuckle)\s*[\)\]]/gi, (match) => (
     isAllowed("giggle") ? "[SFX:giggle]" : match
   ));
-  t = t.replace(/\[SFX:([a-zA-Z0-9_-]+)\]/gi, (match, tag) => (
-    isAllowed(tag) ? `[SFX:${normalizeSfxTag(tag)}]` : ""
+  t = t.replace(/(<pause\s*=\s*\d+(?:\.\d+)?s>\s*)?\[SFX:([a-zA-Z0-9_-]+)\]/gi, (match, pause, tag) => (
+    isAllowed(tag) ? `${pause || ""}[SFX:${normalizeSfxTag(tag)}]` : ""
   ));
   return t;
 }
@@ -217,17 +217,22 @@ function markerEvents(text) {
   const events = [];
   const source = String(text || "");
   const origLen = source.length || 1;
-  const markerRegex = /\[SFX:([a-zA-Z0-9_-]+)\]/gi;
+  const markerRegex = /(?:<pause\s*=\s*(\d+(?:\.\d+)?)s>\s*)?\[SFX:([a-zA-Z0-9_-]+)\]/gi;
   let match;
   while ((match = markerRegex.exec(source)) !== null) {
-    const tag = normalizeSfxTag(match[1]) || String(match[1] || "").trim();
+    const tag = normalizeSfxTag(match[2]) || String(match[2] || "").trim();
     if (!tag) {
       continue;
     }
+    const pauseSeconds = Number(match[1]);
+    const pauseBeforeMs = match[1] === undefined
+      ? 0
+      : Math.min(2000, Math.max(0, Math.round(pauseSeconds * 1000)));
     events.push({
       tag,
       position: "inline",
       progress: Number(Math.min(0.98, Math.max(0.02, match.index / origLen)).toFixed(3)),
+      ...(pauseBeforeMs > 0 ? { pauseBeforeMs } : {}),
     });
   }
   return events;
@@ -656,6 +661,7 @@ export function buildSpeechPacket(rawText, personality = {}, moodOverride = null
   output = sfxInjection.text;
   const sfxEvents = sfxInjection.sfxEvents;
 
+  output = output.replace(/<pause\s*=\s*\d+(?:\.\d+)?s>/gi, "");
   output = stripSpeechMarkup(output);
 
   output = output

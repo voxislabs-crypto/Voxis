@@ -855,6 +855,27 @@ describe("llmService model fallback", () => {
     expect(prompt).not.toContain("IMMUTABLE IDENTITY ANCHORS");
   });
 
+  it("instructs configured SFX personas to use explicit pause metadata", async () => {
+    const { buildPersonaPromptPackage } = await import("../services/llmService.js");
+    const { prompt } = buildPersonaPromptPackage(
+      {
+        name: "Rick Sanchez",
+        description: "A scientist.",
+        traits: [],
+        quirks: [],
+        values: [],
+        goals: [],
+        vocalMannerisms: { sfxTags: ["burp"] },
+      },
+      [],
+      "Hello.",
+    );
+
+    expect(prompt).toContain("[SFX:tag]");
+    expect(prompt).toContain("<pause=0.4s>");
+    expect(prompt).toContain("playback timing metadata, not spoken text");
+  });
+
   it("injects an active response lens into the persona prompt package", async () => {
     const { buildPersonaPromptPackage } = await import("../services/llmService.js");
 

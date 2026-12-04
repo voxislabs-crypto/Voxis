@@ -96,4 +96,42 @@ describe("Rick burp markers", () => {
     expect(prepared.directedText).not.toContain("[SFX:");
     expect(prepared.directedText).toContain("hello");
   });
+
+  it("keeps an explicit pause as playback timing and strips the token from speech", () => {
+    const text = "I have one thing to say. <pause=0.4s>[SFX:burp] Anyway, moving on.";
+    const packet = buildSpeechPacket(
+      text,
+      rick,
+      null,
+      { styleMode: "performance", channel: "tts", ttsEngine: "cartesia", appendInjectedPhrase: false },
+    );
+    const prepared = prepareSpeechSynthesis({
+      personality: rick,
+      text,
+      voiceProfile: { engine: "cartesia", rate: 1 },
+    });
+
+    expect(packet.sfx).toEqual([
+      expect.objectContaining({ tag: "burp", pauseBeforeMs: 400 }),
+    ]);
+    expect(packet.speech).not.toContain("<pause=");
+    expect(prepared.directedText).not.toContain("<pause=");
+    expect(prepared.sfx).toEqual([
+      expect.objectContaining({ tag: "burp", pauseBeforeMs: 400 }),
+    ]);
+  });
+
+  it("bounds pause markers and never speaks them without an SFX cue", () => {
+    const packet = buildSpeechPacket(
+      "<pause=8s>[SFX:burp] Then continue. <pause=0.4s>still speaking.",
+      rick,
+      null,
+      { styleMode: "performance", channel: "tts", ttsEngine: "cartesia", appendInjectedPhrase: false },
+    );
+
+    expect(packet.sfx).toEqual([
+      expect.objectContaining({ tag: "burp", pauseBeforeMs: 2000 }),
+    ]);
+    expect(packet.speech).not.toContain("<pause=");
+  });
 });
