@@ -123,6 +123,18 @@ describe("splitFishSpeech", () => {
     }
     expect(pieces.map((piece) => piece.text).join(" ")).toBe(ramble);
   });
+
+  it("balances long replies into at most two chunks when requested", () => {
+    const sentence = "He keeps talking about the same door for a while. ";
+    const ramble = sentence.repeat(20).trim();
+    const pieces = splitFishSpeech(ramble, { maxChunks: 2 });
+
+    expect(pieces).toHaveLength(2);
+    expect(pieces.map((piece) => piece.text).join(" ")).toBe(ramble);
+    expect(Math.abs(pieces[0].text.length - pieces[1].text.length)).toBeLessThanOrEqual(60);
+    expect(pieces[0].pauseMs).toBeGreaterThan(0);
+    expect(pieces[1].pauseMs).toBe(0);
+  });
 });
 
 describe("speakFishParagraphs", () => {
@@ -157,6 +169,23 @@ describe("speakFishParagraphs", () => {
     expect(ready).toEqual(["Second paragraph follows."]);
     expect(outcome.results).toHaveLength(1);
     expect(outcome.failures).toHaveLength(1);
+  });
+
+  it("limits a long reply to two Fish requests when configured", async () => {
+    const calls = [];
+    const text = "This is a full sentence about the same topic. ".repeat(20);
+    const outcome = await speakFishParagraphs({
+      text,
+      maxChunks: 2,
+      synthesize: async ({ text: chunk }) => {
+        calls.push(chunk);
+        return { buffer: Buffer.from("audio"), contentType: "audio/wav", engine: "fish" };
+      },
+    });
+
+    expect(calls).toHaveLength(2);
+    expect(calls.join(" ")).toBe(text.trim());
+    expect(outcome.results).toHaveLength(2);
   });
 });
 

@@ -61,6 +61,34 @@ describe("Gateway Fish chat speech", () => {
     expect(res.send).toHaveBeenCalledWith(Buffer.from("audio"));
   });
 
+  it("streams a long chat reply as two balanced Fish requests when batching is disabled", async () => {
+    vi.stubEnv("FISH_TTS_BATCH", "false");
+    const text = "A complete sentence about one subject. ".repeat(30);
+    const res = {
+      headers: {},
+      lines: [],
+      setHeader(name, value) { this.headers[name] = value; },
+      flushHeaders: vi.fn(),
+      on: vi.fn(),
+      off: vi.fn(),
+      write(line) { this.lines.push(JSON.parse(line)); return true; },
+      end: vi.fn(),
+    };
+    const next = vi.fn();
+
+    await generateSpeechHandler({
+      params: { id: "7" },
+      body: { text, chatReply: true, voiceProfile: { engine: "fish" } },
+    }, res, next);
+
+    expect(next).not.toHaveBeenCalled();
+    expect(mocks.synthesize).toHaveBeenCalledTimes(2);
+    expect(mocks.synthesize.mock.calls.map(([options]) => options.text).join(" ")).toBe(text.trim());
+    expect(res.headers["Content-Type"]).toContain("application/x-ndjson");
+    expect(res.lines.filter((line) => line.event === "sentence")).toHaveLength(2);
+    expect(res.lines.at(-1)).toMatchObject({ event: "done", sentenceCount: 2 });
+  });
+
   it("returns provider errors instead of claiming a complete reply", async () => {
     const error = Object.assign(new Error("Rate limited"), {
       ttsProvider: "fish", ttsProviderCode: "rate_limited", statusCode: 429, providerStatus: 429,

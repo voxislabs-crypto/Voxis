@@ -304,6 +304,7 @@ async function writeFishParagraphStream(req, res, options, timeoutMs) {
   try {
     const outcome = await speakFishParagraphs({
       text: options.text,
+      maxChunks: options.maxChunks,
       synthesize: ({ text }) => generateSpeechAudioWithTimeout({
         ...options,
         text,
@@ -420,15 +421,17 @@ export async function generateSpeechHandler(req, res, next) {
     const chatReply = req.body?.chatReply === true;
     const surface = chatReply ? "chat" : null;
     const timeoutMs = getTtsRequestTimeoutMs(voiceProfile, personality, surface);
+    const fishChatChunks = splitFishSpeech(text, { maxChunks: 2 });
     if (
       chatReply
       && inferRequestedEngine(voiceProfile) === "fish"
       && !isFishTtsBatchEnabled()
-      && splitFishSpeech(text).length > 1
+      && fishChatChunks.length > 1
     ) {
       await writeFishParagraphStream(req, res, {
         personality,
         text,
+        maxChunks: 2,
         voiceProfile,
         speechHint,
         userId: actor?.localUserId ?? null,

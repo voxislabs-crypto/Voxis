@@ -67,7 +67,10 @@ function splitOversizedFishPiece(text, budget) {
   return parts;
 }
 
-export function splitFishSpeech(text, { budget = FISH_PARAGRAPH_CHAR_BUDGET } = {}) {
+export function splitFishSpeech(text, {
+  budget = FISH_PARAGRAPH_CHAR_BUDGET,
+  maxChunks = Infinity,
+} = {}) {
   const source = String(text || "").replace(/\r\n/g, "\n").trim();
   const limit = Number.isFinite(Number(budget)) && Number(budget) >= 80
     ? Math.round(Number(budget))
@@ -118,14 +121,48 @@ export function splitFishSpeech(text, { budget = FISH_PARAGRAPH_CHAR_BUDGET } = 
     flush();
   }
 
-  return pieces.map((piece, index, all) => ({
+  let outputPieces = pieces;
+  const chunkLimit = Number(maxChunks);
+  if (chunkLimit === 2 && pieces.length > 1) {
+    const flattenedText = blocks.join(" ");
+    const halfLength = Math.ceil(flattenedText.length / 2);
+    const sentencePieces = splitIntoChunks(flattenedText)
+      .map((sentence) => String(sentence?.text || "").trim())
+      .filter(Boolean)
+      .flatMap((sentence) => (
+        sentence.length > halfLength
+          ? splitOversizedFishPiece(sentence, halfLength)
+          : [sentence]
+      ));
+    const balancedPieces = sentencePieces.length > 1 ? sentencePieces : pieces;
+    let splitAt = 1;
+    let bestImbalance = Infinity;
+    const totalLength = balancedPieces.reduce((sum, piece) => sum + piece.length, 0)
+      + balancedPieces.length - 1;
+    let leftLength = 0;
+    for (let index = 1; index < balancedPieces.length; index += 1) {
+      leftLength += balancedPieces[index - 1].length + (index > 1 ? 1 : 0);
+      const rightLength = totalLength - leftLength - 1;
+      const imbalance = Math.abs(leftLength - rightLength);
+      if (imbalance < bestImbalance) {
+        bestImbalance = imbalance;
+        splitAt = index;
+      }
+    }
+    outputPieces = [
+      balancedPieces.slice(0, splitAt).join(" "),
+      balancedPieces.slice(splitAt).join(" "),
+    ];
+  }
+
+  return outputPieces.map((piece, index, all) => ({
     text: piece,
     pauseMs: index === all.length - 1 ? 0 : FISH_PARAGRAPH_PAUSE_MS,
   }));
 }
 
-export async function speakFishParagraphs({ text, synthesize, onParagraph } = {}) {
-  const chunks = splitFishSpeech(text);
+export async function speakFishParagraphs({ text, synthesize, onParagraph, maxChunks } = {}) {
+  const chunks = splitFishSpeech(text, { maxChunks });
   const speak = typeof synthesize === "function" ? synthesize : null;
   if (!speak) {
     throw fishError("Fish Audio has no speech function.", 500, "missing_synth");
