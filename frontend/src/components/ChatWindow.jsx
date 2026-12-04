@@ -5329,10 +5329,10 @@ export default function ChatWindow({
         phoneSessionRef.current?.noteSegmentDelivered(segment);
         phoneBrainRef.current?.acknowledgeSegment(segment);
       },
-      onSfxEvent: (event) => {
+      onSfxEvent: (event, _segment, audioElement) => {
         const allowedTags = getPersonaSfxTags(personality);
         if (isPersonaSfxAllowed(event?.tag, allowedTags)) {
-          playSfxTag(event.tag, null, event);
+          playSfxTag(event.tag, audioElement, event);
         }
       },
       onPlaybackEnded: () => {

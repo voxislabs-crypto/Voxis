@@ -1192,14 +1192,14 @@ export function prepareSpeechSynthesis({ personality, text, voiceProfile, speech
   
   // Collect explicit markers with progress first (from original positions)
   const explicitMarkers = [];
-  const markerRegex = /(?:<pause\s*=\s*(\d+(?:\.\d+)?)s>\s*)?\[SFX:([a-zA-Z0-9_-]+)\]\s*/gi;
+  const markerRegex = /(?:<pause\s*=\s*(\d+(?:\.\d+)?)s>\s*)?\[SFX:([a-zA-Z0-9_-]+)\](?:\s*<pause\s*=\s*(\d+(?:\.\d+)?)s>)?\s*/gi;
   let m;
   while ((m = markerRegex.exec(originalForMarkers)) !== null) {
     const tag = m[2];
     const pos = m.index;
     const progress = Math.min(0.98, Math.max(0.02, pos / origLen));
-    const pauseSeconds = Number(m[1]);
-    const pauseBeforeMs = m[1] === undefined
+    const pauseSeconds = Number(m[1] ?? m[3]);
+    const pauseBeforeMs = m[1] === undefined && m[3] === undefined
       ? 0
       : Math.min(2000, Math.max(0, Math.round(pauseSeconds * 1000)));
     explicitMarkers.push({

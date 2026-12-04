@@ -134,4 +134,27 @@ describe("Rick burp markers", () => {
     ]);
     expect(packet.speech).not.toContain("<pause=");
   });
+
+  it("accepts pause metadata placed immediately after an SFX marker", () => {
+    const text = "One thought. [SFX:burp]<pause=0.4s> Then continue.";
+    const packet = buildSpeechPacket(
+      text,
+      rick,
+      null,
+      { styleMode: "performance", channel: "tts", ttsEngine: "piper", appendInjectedPhrase: false },
+    );
+    const prepared = prepareSpeechSynthesis({
+      personality: rick,
+      text,
+      voiceProfile: { engine: "piper", rate: 1 },
+    });
+
+    expect(packet.sfx).toEqual([
+      expect.objectContaining({ tag: "burp", pauseBeforeMs: 400 }),
+    ]);
+    expect(prepared.sfx).toEqual([
+      expect.objectContaining({ tag: "burp", pauseBeforeMs: 400 }),
+    ]);
+    expect(prepared.directedText).not.toContain("<pause=");
+  });
 });

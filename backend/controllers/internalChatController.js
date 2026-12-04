@@ -7,6 +7,7 @@ import {
   searchRawChatHistory,
 } from "../models/chatModel.js";
 import { getPersonalityById } from "../models/personalityModel.js";
+import { getUserById } from "../models/userModel.js";
 import { getRelevantPersonalityMemory } from "../models/memoryModel.js";
 import { getRelevantUserMemory } from "../models/userMemoryModel.js";
 import {
@@ -482,6 +483,9 @@ export async function prepareInternalChatTurn(req) {
     memoryFacts,
     enabled: isResponseStrategyEnabled(),
   });
+  const profileDisplayName = moodUserId
+    ? String(getUserById(moodUserId)?.displayName || "").trim()
+    : "";
   const interactionCore = buildInteractionCoreContext({
     message: queryText,
     requestedMode: req.body.interactionMode,
@@ -494,7 +498,7 @@ export async function prepareInternalChatTurn(req) {
   const promptOptions = {
     currentMoodLabel: moodLabel,
     conversationKey: `${personalityId}:${moodUserId ?? "anon"}`,
-    userName: "",
+    userName: /^guest$/i.test(profileDisplayName) ? "" : profileDisplayName,
     userContext,
     responseStrategy,
     interactionCore,
@@ -691,24 +695,26 @@ export function finishAdvancedChatTurn(prepared, reply, userMessageId, assistant
       });
     });
   });
-  // Visual-turn replies stay in the rolling chat transcript, not extracted persona memory.
-  if (!prepared.visionFramesAttached) {
-    setImmediate(() => {
-      if (prepared.moodUserId) {
-        try {
-          stageExtractedUserMemoryCandidates({
-            userId: prepared.moodUserId,
-            message: prepared.queryText,
-            sourceModality: "voice",
-            sourceTurnId: prepared.canonicalTurn?.turn?.turnId || null,
-          });
-        } catch (error) {
-          console.warn("[InternalChat] user memory extraction failed (non-fatal)", {
-            personalityId: prepared.personalityId,
-            error: error?.message || error,
-          });
-        }
+  // User-authored text can yield user memories even when visual input is attached.
+  setImmediate(() => {
+    if (prepared.moodUserId) {
+      try {
+        stageExtractedUserMemoryCandidates({
+          userId: prepared.moodUserId,
+          message: prepared.queryText,
+          sourceModality: "voice",
+          sourceTurnId: prepared.canonicalTurn?.turn?.turnId || null,
+        });
+      } catch (error) {
+        console.warn("[InternalChat] user memory extraction failed (non-fatal)", {
+          personalityId: prepared.personalityId,
+          error: error?.message || error,
+        });
       }
+    }
+
+    // Visual-turn replies stay in the rolling chat transcript, not extracted persona memory.
+    if (!prepared.visionFramesAttached) {
       writeExtractedPersonalityMemories({
         personality: prepared.personality,
         personalityId: prepared.personalityId,
@@ -723,8 +729,8 @@ export function finishAdvancedChatTurn(prepared, reply, userMessageId, assistant
           error: String(error?.message || error || "unknown"),
         });
       });
-    });
-  }
+    }
+  });
 }
 
 // Non-streaming personality turn for a local orchestrator.

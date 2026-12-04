@@ -15,6 +15,21 @@ export function extractUserMemoriesFromMessage(message) {
   const lower = text.toLowerCase();
   const candidates = [];
 
+  const nameMatch = text.match(
+    /\bmy name is\s+([\p{L}][\p{L}'’-]*)(?:\s+([\p{L}][\p{L}'’-]*))?/iu,
+  );
+  const name = nameMatch?.[1] && nameMatch[2] && /^\p{Lu}/u.test(nameMatch[2])
+    ? `${nameMatch[1]} ${nameMatch[2]}`
+    : nameMatch?.[1];
+  if (name && !/^(?:not|unknown|n\/a)$/i.test(name)) {
+    candidates.push({
+      memoryType: "identity",
+      content: `User's name is ${normalizeWhitespace(name)}`,
+      importance: 10,
+      provenanceClass: "explicit",
+    });
+  }
+
   const likeMatch = text.match(/\bi\s+(?:really\s+)?(?:like|love|enjoy|prefer)\s+(.+?)(?:[.!?]|$)/i);
   if (likeMatch?.[1]) {
     candidates.push({
@@ -127,15 +142,31 @@ export function buildUserMemoryPromptSection(userMemories = []) {
     return "";
   }
 
+  const identities = userMemories
+    .filter((memory) => String(memory?.memoryType || "").trim().toLowerCase() === "identity")
+    .slice(0, 2)
+    .map((memory) => `- ${memory.content}`);
   const lines = userMemories
+    .filter((memory) => String(memory?.memoryType || "").trim().toLowerCase() !== "identity")
     .slice(0, 5)
     .map((memory) => `- [${memory.memoryType}] ${memory.content}`)
     .join("\n");
 
-  return [
-    "== USER CONTEXT ==",
-    "Remembered user preferences and claims from prior conversations (non-sensitive); they may have changed:",
-    lines,
-    "Use these only when relevant; prefer newer conversation and ask when current status is unclear.",
-  ].join("\n");
+  const sections = [];
+  if (identities.length) {
+    sections.push([
+      "== USER IDENTITY ==",
+      "Explicitly stated user identity facts. Use the name naturally when appropriate, and accept a correction from the user.",
+      ...identities,
+    ].join("\n"));
+  }
+  if (lines) {
+    sections.push([
+      "== USER CONTEXT ==",
+      "Remembered user preferences and claims from prior conversations; they may have changed:",
+      lines,
+      "Use these only when relevant; prefer newer conversation and ask when current status is unclear.",
+    ].join("\n"));
+  }
+  return sections.join("\n\n");
 }

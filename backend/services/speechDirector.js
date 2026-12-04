@@ -100,9 +100,12 @@ function normalizeExplicitSfxCues(text, allowedTags = []) {
   t = t.replace(/[\(\[]\s*(giggle|chuckle)\s*[\)\]]/gi, (match) => (
     isAllowed("giggle") ? "[SFX:giggle]" : match
   ));
-  t = t.replace(/(<pause\s*=\s*\d+(?:\.\d+)?s>\s*)?\[SFX:([a-zA-Z0-9_-]+)\]/gi, (match, pause, tag) => (
-    isAllowed(tag) ? `${pause || ""}[SFX:${normalizeSfxTag(tag)}]` : ""
-  ));
+  t = t.replace(
+    /(<pause\s*=\s*\d+(?:\.\d+)?s>\s*)?\[SFX:([a-zA-Z0-9_-]+)\](\s*<pause\s*=\s*\d+(?:\.\d+)?s>)?/gi,
+    (match, pauseBefore, tag, pauseAfter) => (
+      isAllowed(tag) ? `${pauseBefore || ""}[SFX:${normalizeSfxTag(tag)}]${pauseAfter || ""}` : ""
+    ),
+  );
   return t;
 }
 
@@ -217,15 +220,15 @@ function markerEvents(text) {
   const events = [];
   const source = String(text || "");
   const origLen = source.length || 1;
-  const markerRegex = /(?:<pause\s*=\s*(\d+(?:\.\d+)?)s>\s*)?\[SFX:([a-zA-Z0-9_-]+)\]/gi;
+  const markerRegex = /(?:<pause\s*=\s*(\d+(?:\.\d+)?)s>\s*)?\[SFX:([a-zA-Z0-9_-]+)\](?:\s*<pause\s*=\s*(\d+(?:\.\d+)?)s>)?/gi;
   let match;
   while ((match = markerRegex.exec(source)) !== null) {
     const tag = normalizeSfxTag(match[2]) || String(match[2] || "").trim();
     if (!tag) {
       continue;
     }
-    const pauseSeconds = Number(match[1]);
-    const pauseBeforeMs = match[1] === undefined
+    const pauseSeconds = Number(match[1] ?? match[3]);
+    const pauseBeforeMs = match[1] === undefined && match[3] === undefined
       ? 0
       : Math.min(2000, Math.max(0, Math.round(pauseSeconds * 1000)));
     events.push({

@@ -142,10 +142,18 @@ export async function getRelevantUserMemory(userId, query, limit = 4) {
     return [];
   }
 
-  const anchors = memories
-    .filter((memory) => memory.importance >= 9)
-    .slice(0, 2)
-    .map(stripEmbedding);
+  const identityAnchor = memories.find(
+    (memory) => String(memory.memoryType || "").trim().toLowerCase() === "identity",
+  );
+  const anchors = [
+    ...(identityAnchor ? [identityAnchor] : []),
+    ...memories
+      .filter((memory) => (
+        memory.importance >= 9
+        && memory !== identityAnchor
+      ))
+      .slice(0, identityAnchor ? 1 : 2),
+  ].map(stripEmbedding);
 
   let queryEmbedding = null;
   if (isEmbeddingConfigured()) {

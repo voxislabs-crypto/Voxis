@@ -338,7 +338,7 @@ export function createLiveCallPlaybackAdapter({
         if (!due) continue;
         playedSfx.add(index);
         try {
-          onSfxEvent?.(event, currentSegment);
+          onSfxEvent?.(event, currentSegment, audio);
         } catch {
           /* SFX playback must not break speech playback. */
         }

@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { BRIEF_SAFETY_CEILING } from "../services/responseStrategy.js";
 
 const mockGetPersonalityById = vi.fn();
+const mockGetUserById = vi.fn();
 const mockGetRelevantPersonalityMemory = vi.fn();
 const mockGetRelevantUserMemory = vi.fn();
 const mockBuildPersonaPromptPackage = vi.fn();
@@ -30,6 +31,11 @@ const mockWriteExtractedPersonalityMemories = vi.fn(async () => []);
 
 vi.mock("../models/personalityModel.js", () => ({
   getPersonalityById: mockGetPersonalityById,
+}));
+
+vi.mock("../models/userModel.js", () => ({
+  getUserById: (...args) => mockGetUserById(...args),
+  getUserProfile: () => ({ defaultMode: "normal", performanceTier: "balanced" }),
 }));
 
 vi.mock("../models/chatModel.js", () => ({
@@ -123,6 +129,7 @@ describe("internalChatHandler", () => {
     vi.clearAllMocks();
     mockWriteExtractedPersonalityMemories.mockResolvedValue([]);
     mockGetPersonalityById.mockReturnValue(personality());
+    mockGetUserById.mockReturnValue({ id: 7, displayName: "Kai", ageBand: "adult" });
     mockGetRelevantPersonalityMemory.mockResolvedValue([{ content: "likes rain", importance: 5 }]);
     mockGetRelevantUserMemory.mockResolvedValue([
       { content: "The user is currently at home.", memoryType: "context" },
@@ -208,6 +215,26 @@ describe("internalChatHandler", () => {
     });
     expect(prepared.canonicalTurn.context).not.toHaveProperty("channel");
     expect(Object.isFrozen(prepared.canonicalTurn.context)).toBe(true);
+  });
+
+  it("injects the authenticated user's display name into live-call persona context", async () => {
+    const prepared = await prepareInternalChatTurn({
+      isVoiceTurn: true,
+      moodUserId: 7,
+      body: {
+        personalityId: 7,
+        messages: [{ role: "user", content: "What's my name?" }],
+      },
+    });
+
+    expect(prepared.ok).toBe(true);
+    expect(mockGetUserById).toHaveBeenCalledWith(7);
+    expect(mockBuildPersonaPromptPackage).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.any(Array),
+      "What's my name?",
+      expect.objectContaining({ userName: "Kai" }),
+    );
   });
 
   it("retrieves independent memories concurrently and skips irrelevant visual memory", async () => {
@@ -534,6 +561,30 @@ describe("internalChatHandler", () => {
       content: "I can see an A&W Root Beer can.",
       userId: null,
       mode: "",
+    });
+    expect(mockWriteExtractedPersonalityMemories).not.toHaveBeenCalled();
+  });
+
+  it("extracts user-authored identity from a visual voice turn without storing persona memory", async () => {
+    const prepared = {
+      advanceMood: true,
+      visionFramesAttached: true,
+      moodUserId: 7,
+      personality: personality(),
+      personalityId: 7,
+      queryText: "My name is Kai.",
+      memoryFacts: [],
+      canonicalTurn: { turn: { turnId: "visual-name-turn" } },
+    };
+
+    persistAdvancedChatTurn(prepared, "Got it, Kai.");
+    await new Promise((resolve) => setImmediate(resolve));
+
+    expect(mockStageExtractedUserMemoryCandidates).toHaveBeenCalledWith({
+      userId: 7,
+      message: "My name is Kai.",
+      sourceModality: "voice",
+      sourceTurnId: "visual-name-turn",
     });
     expect(mockWriteExtractedPersonalityMemories).not.toHaveBeenCalled();
   });

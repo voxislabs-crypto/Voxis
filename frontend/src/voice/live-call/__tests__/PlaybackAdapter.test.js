@@ -200,6 +200,38 @@ test("plays a segment SFX at its timeline position exactly once", async () => {
   assert.equal(delivered.length, 1);
 });
 
+test("passes the owned audio element to live-call SFX so playback can pause speech", async () => {
+  const effects = [];
+  const { adapter, element } = createPlaybackAdapter({
+    onSfxEvent: (event, segment, audio) => {
+      effects.push({ event, segment, audio });
+      audio.pause();
+    },
+  });
+
+  adapter.enqueueSegment({
+    url: "blob:with-pausing-sfx",
+    turnId: "turn-sfx-pause",
+    index: 0,
+    text: "A spoken line.",
+    sfxTimeline: [{
+      tag: "burp",
+      position: "inline",
+      progress: 0.4,
+      pauseBeforeMs: 400,
+    }],
+  });
+  await flush();
+  element.currentTime = 4.1;
+  element.ontimeupdate?.();
+
+  assert.equal(effects.length, 1);
+  assert.equal(effects[0].event.pauseBeforeMs, 400);
+  assert.equal(effects[0].segment.text, "A spoken line.");
+  assert.equal(effects[0].audio, element);
+  assert.equal(element.paused, true);
+});
+
 test("stops playback and drops a queued sentence on barge-in", async () => {
   const { adapter, element, state } = createPlaybackAdapter();
 
