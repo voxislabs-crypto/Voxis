@@ -13,13 +13,7 @@ import {
 import { sanitizeVoiceProfile } from "../services/voiceProfileSanitizer.js";
 import { splitIntoChunks } from "../services/chunkSpeech.js";
 import { encodeSoproSentenceEvent, synthesizeSoproSentences } from "../services/soproAdapter.js";
-import {
-  encodeFishParagraphEvent,
-  speakFishParagraphs,
-  splitFishSpeech,
-} from "../services/fishAudioAdapter.js";
 import { buildGuideSpeechRequest } from "../services/guideVoice.js";
-import { isFishTtsBatchEnabled } from "../services/voiceTurnStream.js";
 
 function setEncodedHeader(res, name, value, { maxBytes = 1800 } = {}) {
   const normalized = String(value || "");
@@ -272,76 +266,6 @@ async function writeSoproSentenceStream(req, res, options, timeoutMs) {
   }
 }
 
-async function writeFishParagraphStream(req, res, options, timeoutMs) {
-  res.setHeader("Content-Type", "application/x-ndjson; charset=utf-8");
-  res.setHeader("Cache-Control", "no-cache, no-transform");
-  res.setHeader("X-Accel-Buffering", "no");
-  res.setHeader("X-Voxis-Tts-Sentence-Stream", "1");
-  res.setHeader("X-Voxis-Tts-Engine", "fish");
-  if (typeof res.flushHeaders === "function") {
-    res.flushHeaders();
-  }
-
-  let disconnected = false;
-  const abort = new AbortController();
-  const markClosed = () => {
-    if (!res.writableEnded) {
-      disconnected = true;
-      abort.abort("client_disconnect");
-    }
-  };
-  res.on("close", markClosed);
-
-  const writeLine = async (payload) => {
-    if (disconnected || res.writableEnded) return false;
-    const ok = res.write(`${JSON.stringify(payload)}\n`);
-    if (!ok) {
-      await new Promise((resolve) => res.once("drain", resolve));
-    }
-    return !disconnected && !res.writableEnded;
-  };
-
-  try {
-    const outcome = await speakFishParagraphs({
-      text: options.text,
-      maxChunks: options.maxChunks,
-      synthesize: ({ text }) => generateSpeechAudioWithTimeout({
-        ...options,
-        text,
-        signal: abort.signal,
-      }, timeoutMs),
-      onParagraph: async (paragraph) => {
-        if (disconnected) {
-          const error = new Error("Client closed the Fish paragraph stream.");
-          error.name = "AbortError";
-          error.ttsProviderCode = "aborted";
-          throw error;
-        }
-        await writeLine(encodeFishParagraphEvent(paragraph));
-      },
-    });
-    await writeLine({
-      event: "done",
-      sentenceCount: outcome.results.length,
-      skipped: outcome.failures.length,
-    });
-    res.end();
-  } catch (error) {
-    if (res.writableEnded) return;
-    if (error?.name === "AbortError" || error?.ttsProviderCode === "aborted") {
-      res.end();
-      return;
-    }
-    await writeLine({
-      event: "error",
-      message: String(error?.message || "Fish Audio paragraph failed."),
-    });
-    res.end();
-  } finally {
-    res.off("close", markClosed);
-  }
-}
-
 export async function generateGuideSpeechHandler(req, res, next) {
   try {
     const request = buildGuideSpeechRequest(req.body?.text);
@@ -421,24 +345,6 @@ export async function generateSpeechHandler(req, res, next) {
     const chatReply = req.body?.chatReply === true;
     const surface = chatReply ? "chat" : null;
     const timeoutMs = getTtsRequestTimeoutMs(voiceProfile, personality, surface);
-    const fishChatChunks = splitFishSpeech(text, { maxChunks: 2 });
-    if (
-      chatReply
-      && inferRequestedEngine(voiceProfile) === "fish"
-      && !isFishTtsBatchEnabled()
-      && fishChatChunks.length > 1
-    ) {
-      await writeFishParagraphStream(req, res, {
-        personality,
-        text,
-        maxChunks: 2,
-        voiceProfile,
-        speechHint,
-        userId: actor?.localUserId ?? null,
-        surface: "chat",
-      }, timeoutMs);
-      return;
-    }
     if (chatReply && chatUsesSopro(voiceProfile, personality, "chat") && splitIntoChunks(text).length > 1) {
       await writeSoproSentenceStream(req, res, {
         personality,

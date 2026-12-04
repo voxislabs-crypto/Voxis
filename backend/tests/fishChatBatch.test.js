@@ -54,25 +54,20 @@ describe("Gateway Fish chat speech", () => {
     }, res, next);
     expect(next).not.toHaveBeenCalled();
     expect(mocks.synthesize).toHaveBeenCalledTimes(1);
-    expect(mocks.synthesize).toHaveBeenCalledWith(expect.objectContaining({ text, surface: "chat" }));
+    expect(mocks.synthesize).toHaveBeenCalledWith(expect.objectContaining({ text: text.trim(), surface: "chat" }));
     expect(res.headers["Content-Type"]).toBe("audio/wav");
     expect(JSON.parse(decodeURIComponent(res.headers["X-Voxis-Tts-Sfx-Timeline"])))
       .toEqual([{ tag: "laugh", progress: 0.5 }]);
     expect(res.send).toHaveBeenCalledWith(Buffer.from("audio"));
   });
 
-  it("streams a long chat reply as two balanced Fish requests when batching is disabled", async () => {
+  it("generates one full Fish response for a long chat reply when batching is disabled", async () => {
     vi.stubEnv("FISH_TTS_BATCH", "false");
     const text = "A complete sentence about one subject. ".repeat(30);
     const res = {
       headers: {},
-      lines: [],
       setHeader(name, value) { this.headers[name] = value; },
-      flushHeaders: vi.fn(),
-      on: vi.fn(),
-      off: vi.fn(),
-      write(line) { this.lines.push(JSON.parse(line)); return true; },
-      end: vi.fn(),
+      send: vi.fn(),
     };
     const next = vi.fn();
 
@@ -82,11 +77,10 @@ describe("Gateway Fish chat speech", () => {
     }, res, next);
 
     expect(next).not.toHaveBeenCalled();
-    expect(mocks.synthesize).toHaveBeenCalledTimes(2);
-    expect(mocks.synthesize.mock.calls.map(([options]) => options.text).join(" ")).toBe(text.trim());
-    expect(res.headers["Content-Type"]).toContain("application/x-ndjson");
-    expect(res.lines.filter((line) => line.event === "sentence")).toHaveLength(2);
-    expect(res.lines.at(-1)).toMatchObject({ event: "done", sentenceCount: 2 });
+    expect(mocks.synthesize).toHaveBeenCalledTimes(1);
+    expect(mocks.synthesize).toHaveBeenCalledWith(expect.objectContaining({ text: text.trim(), surface: "chat" }));
+    expect(res.headers["Content-Type"]).toBe("audio/wav");
+    expect(res.send).toHaveBeenCalledWith(Buffer.from("audio"));
   });
 
   it("returns provider errors instead of claiming a complete reply", async () => {
