@@ -66,6 +66,10 @@ addOfficialModels("anthropic", [
 addOfficialModels("google", [
   "gemini-4-hydrogen",
 ], "https://aistudio.google.com/docs/image-understanding");
+addOfficialModels("nvidia", [
+  "nvidia/nemotron-3.5-super-vl-120b-a12b",
+  "nemotron-3.5-super-vl-120b-a12b",
+], "https://docs.api.nvidia.com/nim/reference/nvidia-nemotron-3_5-super-vl-120b-a12b");
 addOfficialModels("ollama", [
   "gemma4",
   "gemma4:latest",

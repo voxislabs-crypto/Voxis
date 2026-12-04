@@ -166,6 +166,31 @@ describe("visionCompatibilityService", () => {
     });
   });
 
+  it("verifies Nemotron 3.5 Super VL from NVIDIA's official model documentation", () => {
+    const config = {
+      provider: "nvidia",
+      baseUrl: "https://integrate.api.nvidia.com/v1",
+      model: "nvidia/nemotron-3.5-super-vl-120b-a12b",
+    };
+
+    expect(resolveVisionCapability(config)).toMatchObject({
+      provider: "nvidia",
+      modelId: "nvidia/nemotron-3.5-super-vl-120b-a12b",
+      capability: "supported",
+      verificationSource: "official_provider_documentation",
+      confidence: "high",
+      sourceUrl: "https://docs.api.nvidia.com/nim/reference/nvidia-nemotron-3_5-super-vl-120b-a12b",
+    });
+    expect(() => assertVisionCompatibility(config, imageMessages())).not.toThrow();
+    expect(resolveVisionCapability({
+      ...config,
+      baseUrl: "https://nvidia-proxy.example.test/v1",
+    })).toMatchObject({
+      capability: "unknown",
+      verificationSource: "no_verified_source",
+    });
+  });
+
   it("lets explicit provider metadata override the official catalog", () => {
     expect(resolveVisionCapability({
       provider: "openai",
