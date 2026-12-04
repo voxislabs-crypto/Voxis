@@ -341,3 +341,51 @@ Status: implemented as a read-only observation service; awaiting owner review. N
 
 - No transport unification, second ledger, frontend changes, playback changes, or persistence schema changes.
 - Runtime SSE/NDJSON remains advisory evidence until corroborated by authoritative durable records.
+
+## Phase 10: Unified Memory Candidate Boundary (Slice 7)
+
+Status: implemented; awaiting final review. Not committed.
+
+### Implementation
+
+- Added an immutable `MemoryCandidate` contract for persona/user candidates with target identity, source modality/turn, extractor provenance, nullable confidence, evidence summary, lifecycle, and timestamps.
+- Added an additive `memory_candidates` SQLite table and indexes for target/status, scoped duplicate identity, and source turn.
+- Added candidate model and staging/approval service. Pending and rejected candidates live outside ordinary persona/user memory retrieval.
+- Default-off compatibility mode preserves existing synchronous persona/user upserts. Review mode stages candidates without durable promotion.
+- Promotions use `BEGIN IMMEDIATE`, conditional lifecycle updates, affected-row checks, and post-commit best-effort embedding refresh.
+- Approval derives identity from the authenticated server context and validates persona ownership or user-target ownership.
+- Text and voice post-turn extraction now pass candidate source modality and turn ID through the shared boundary.
+- No transport, delivery, visual-memory, frontend, or dual-regulator behavior was changed.
+
+### Verification
+
+- Candidate service suite: 27 tests passed.
+- Text/voice and memory regressions: 8 files passed, 88 tests passed.
+- Text chat/candidate suites: 3 files passed, 31 tests passed.
+- Syntax checks and editor diagnostics passed for the contract, model, service, extraction integrations, and tests.
+- `git diff --check` passed.
+
+### Lifecycle and Failure Semantics
+
+- Compatibility mode remains default-off and uses existing synchronous persona/user upserts.
+- `compatibility_bypassed` is distinct from human `approved` and records legacy promotion separately.
+- Review mode stages pending candidates and never executes direct legacy promotion.
+- Promotion uses `BEGIN IMMEDIATE`, conditional lifecycle updates, and affected-row checks.
+- Promotion failure rolls back the SQL transaction, records `promotion_failed` separately when possible, and reports failure-state recording loss explicitly.
+- Embedding generation is post-commit and best-effort, including compatibility staging-failure fallback.
+- Duplicate lookup excludes rejected and compatibility_failed candidates, while pending, promotion_failed, approved, and compatibility_bypassed candidates retain scoped duplicate identity.
+- Approval rereads the candidate after `BEGIN IMMEDIATE`, revalidates lifecycle and target identity, reuses durable duplicates, and returns approved candidates idempotently.
+- Independent SQLite connection tests verify competing approvals and approval-versus-rejection behavior.
+- Administrator approval requires the persona target to exist; missing targets remain unauthorized even for admin actors.
+- Missing voice/source turn provenance is stored as SQL NULL instead of a fabricated unknown turn ID.
+- Memory type is normalized and included in candidate and durable duplicate identity; identical content with different memory types remains distinct.
+- Genuine overlapping tests use independent Node processes with separate SQLite connections; a parent-controlled readiness barrier releases both imported production services together for competing approvals and approval-versus-rejection races.
+- Concurrent process bootstrap now tolerates duplicate-column migration races by rechecking schema state after failed `ALTER TABLE` attempts.
+- Candidate and durable memory memoryType values are normalized to lowercase and identity checks include target type, target ID, memory type, and normalized content.
+
+### Deferred
+
+- No approval route or frontend UI was added.
+- `compatibility_failed` recovery is reportable but not self-healing.
+- Existing council architecture is unchanged.
+- Raw conversation excerpts are not stored; source turn ID and concise evidence summary are the defaults.

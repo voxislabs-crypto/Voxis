@@ -1,0 +1,1893 @@
+Voxis Slice 7 Consolidated Review Diff
+Generated: 2026-12-04
+
+Scope: Revised tracked Slice 7 files + 4 complete revised new files
+Excluded: mood, retrieval-intent, performance, canonical-turn, delivery, and unrelated files
+
+===== TRACKED DIFF =====
+
+diff --git a/backend/controllers/chatController.js b/backend/controllers/chatController.js
+index 39f5a9c..17224e4 100644
+--- a/backend/controllers/chatController.js
++++ b/backend/controllers/chatController.js
+@@ -75,7 +75,7 @@ import {
+ } from "../models/userMemoryModel.js";
+ import {
+   buildUserMemoryPromptSection,
+-  extractUserMemoriesFromMessage,
++  stageExtractedUserMemoryCandidates,
+ } from "../services/userMemoryService.js";
+ import {
+   LIVE_VISION_CONTEXT_PROMPT,
+@@ -2310,6 +2310,8 @@ export async function chatHandler(req, res, next) {
+             assistantReply: reply,
+             existingFacts: memoryFacts,
+             memoryLimit: MEMORY_MAX,
++            sourceModality: "text",
++            sourceTurnId: canonicalTurnId,
+           });
+
+           stream.write("debug", {
+@@ -2352,15 +2354,12 @@ export async function chatHandler(req, res, next) {
+
+       if (policy.userId) {
+         try {
+-          const inferredUserMemories = extractUserMemoriesFromMessage(message);
+-          for (const memory of inferredUserMemories) {
+-            await upsertUserMemoryWithEmbedding(
+-              policy.userId,
+-              memory.content,
+-              memory.memoryType,
+-              memory.importance,
+-            );
+-          }
++          const inferredUserMemories = stageExtractedUserMemoryCandidates({
++            userId: policy.userId,
++            message,
++            sourceModality: "text",
++            sourceTurnId: canonicalTurnId,
++          });
+
+           stream.write("debug", {
+             phase: "user-memory-write",
+@@ -2428,6 +2427,8 @@ export async function chatHandler(req, res, next) {
+           assistantReply: reply,
+           existingFacts: memoryFacts,
+           memoryLimit: MEMORY_MAX,
++          sourceModality: "text",
++          sourceTurnId: canonicalTurnId,
+         }).catch((err) => {
+           console.warn("[Chat] memory extraction failed (non-fatal)", {
+             personalityId,
+@@ -2440,15 +2441,12 @@ export async function chatHandler(req, res, next) {
+     if (policy.userId) {
+       setImmediate(async () => {
+         try {
+-          const inferredUserMemories = extractUserMemoriesFromMessage(message);
+-          for (const memory of inferredUserMemories) {
+-            await upsertUserMemoryWithEmbedding(
+-              policy.userId,
+-              memory.content,
+-              memory.memoryType,
+-              memory.importance,
+-            );
+-          }
++          stageExtractedUserMemoryCandidates({
++            userId: policy.userId,
++            message,
++            sourceModality: "text",
++            sourceTurnId: canonicalTurnId,
++          });
+         } catch (err) {
+           console.warn("[Chat] user memory extraction failed (non-fatal)", {
+             personalityId,
+diff --git a/backend/controllers/internalChatController.js b/backend/controllers/internalChatController.js
+index f79b84a..c0037ae 100644
+--- a/backend/controllers/internalChatController.js
++++ b/backend/controllers/internalChatController.js
+@@ -8,14 +8,14 @@ import {
+ } from "../models/chatModel.js";
+ import { getPersonalityById } from "../models/personalityModel.js";
+ import { getRelevantPersonalityMemory } from "../models/memoryModel.js";
+-import { getRelevantUserMemory, upsertUserMemoryWithEmbedding } from "../models/userMemoryModel.js";
++import { getRelevantUserMemory } from "../models/userMemoryModel.js";
+ import {
+   buildPersonaPromptPackage,
+   generateChatCompletionWithMeta,
+ } from "../services/llmService.js";
+ import {
+   buildUserMemoryPromptSection,
+-  extractUserMemoriesFromMessage,
++  stageExtractedUserMemoryCandidates,
+ } from "../services/userMemoryService.js";
+ import {
+   captureStructuredVisionObservations,
+@@ -695,20 +695,19 @@ export function finishAdvancedChatTurn(prepared, reply, userMessageId, assistant
+   if (!prepared.visionFramesAttached) {
+     setImmediate(() => {
+       if (prepared.moodUserId) {
+-        const inferredUserMemories = extractUserMemoriesFromMessage(prepared.queryText);
+-        Promise.all(inferredUserMemories.map((memory) => (
+-          upsertUserMemoryWithEmbedding(
+-            prepared.moodUserId,
+-            memory.content,
+-            memory.memoryType,
+-            memory.importance,
+-          )
+-        ))).catch((error) => {
++        try {
++          stageExtractedUserMemoryCandidates({
++            userId: prepared.moodUserId,
++            message: prepared.queryText,
++            sourceModality: "voice",
++            sourceTurnId: prepared.canonicalTurn?.turn?.turnId || null,
++          });
++        } catch (error) {
+           console.warn("[InternalChat] user memory extraction failed (non-fatal)", {
+             personalityId: prepared.personalityId,
+             error: error?.message || error,
+           });
+-        });
++        }
+       }
+       writeExtractedPersonalityMemories({
+         personality: prepared.personality,
+@@ -716,6 +715,8 @@ export function finishAdvancedChatTurn(prepared, reply, userMessageId, assistant
+         userMessage: prepared.queryText,
+         assistantReply: reply,
+         existingFacts: prepared.memoryFacts,
++        sourceModality: "voice",
++        sourceTurnId: prepared.canonicalTurn?.turn?.turnId || null,
+       }).catch((error) => {
+         console.warn("[internal-chat] memory extraction failed (non-fatal)", {
+           personalityId: prepared.personalityId,
+diff --git a/backend/db/db.js b/backend/db/db.js
+index a2f5b80..bb051bf 100644
+--- a/backend/db/db.js
++++ b/backend/db/db.js
+@@ -5,7 +5,9 @@ import { applyDualRegulatorSchema } from "../services/dualRegulatorSchema.js";
+
+ const __filename = fileURLToPath(import.meta.url);
+ const __dirname = path.dirname(__filename);
+-const databasePath = path.join(__dirname, "..", "voxis.sqlite");
++const databasePath = process.env.VOXIS_SQLITE_PATH
++  ? path.resolve(process.env.VOXIS_SQLITE_PATH)
++  : path.join(__dirname, "..", "voxis.sqlite");
+
+ const db = new Database(databasePath);
+
+@@ -18,7 +20,16 @@ function hasColumn(tableName, columnName) {
+
+ function ensureColumn(tableName, columnName, definition) {
+   if (!hasColumn(tableName, columnName)) {
+-    db.exec(`ALTER TABLE ${tableName} ADD COLUMN ${columnName} ${definition}`);
++    try {
++      db.exec(`ALTER TABLE ${tableName} ADD COLUMN ${columnName} ${definition}`);
++    } catch (error) {
++      // When multiple processes bootstrap simultaneously, one may add the column
++      // between the check and ALTER TABLE in another process.
++      if (hasColumn(tableName, columnName)) {
++        return;
++      }
++      throw error;
++    }
+   }
+ }
+
+@@ -286,6 +297,54 @@ db.exec(`
+   ON user_memory (userId, importance DESC, id DESC)
+ `);
+
++db.exec(`
++  CREATE TABLE IF NOT EXISTS memory_candidates (
++    candidateId TEXT PRIMARY KEY,
++    targetType TEXT NOT NULL,
++    targetId INTEGER NOT NULL,
++    content TEXT NOT NULL,
++    normalizedContent TEXT NOT NULL,
++    memoryType TEXT NOT NULL DEFAULT 'note',
++    importance INTEGER NOT NULL DEFAULT 5,
++    sourceModality TEXT NOT NULL,
++    sourceTurnId TEXT,
++    extractorName TEXT NOT NULL,
++    extractorVersion TEXT NOT NULL DEFAULT '1',
++    confidence REAL,
++    provenanceClass TEXT NOT NULL DEFAULT 'unknown',
++    evidenceSummary TEXT NOT NULL DEFAULT '',
++    lifecycleStatus TEXT NOT NULL DEFAULT 'pending',
++    promotedMemoryId INTEGER,
++    retryCount INTEGER NOT NULL DEFAULT 0,
++    lastError TEXT NOT NULL DEFAULT '',
++    createdAt TEXT NOT NULL,
++    resolvedAt TEXT,
++    duplicateHash TEXT NOT NULL
++  )
++`);
++
++ensureColumn("memory_candidates", "resolvedAt", "TEXT");
++ensureColumn("memory_candidates", "duplicateHash", "TEXT NOT NULL DEFAULT ''");
++ensureColumn("memory_candidates", "promotedMemoryId", "INTEGER");
++ensureColumn("memory_candidates", "retryCount", "INTEGER NOT NULL DEFAULT 0");
++ensureColumn("memory_candidates", "lastError", "TEXT NOT NULL DEFAULT ''");
++ensureColumn("memory_candidates", "confidence", "REAL");
++
++db.exec(`
++  CREATE INDEX IF NOT EXISTS idx_memory_candidates_target_status
++  ON memory_candidates (targetType, targetId, lifecycleStatus)
++`);
++
++db.exec(`
++  CREATE INDEX IF NOT EXISTS idx_memory_candidates_duplicate
++  ON memory_candidates (targetType, targetId, memoryType, duplicateHash)
++`);
++
++db.exec(`
++  CREATE INDEX IF NOT EXISTS idx_memory_candidates_source_turn
++  ON memory_candidates (sourceTurnId)
++`);
++
+ db.exec(`
+   CREATE TABLE IF NOT EXISTS visual_observations (
+     id INTEGER PRIMARY KEY,
+diff --git a/backend/services/dualRegulatorFlags.js b/backend/services/dualRegulatorFlags.js
+index 0936999..8444df1 100644
+--- a/backend/services/dualRegulatorFlags.js
++++ b/backend/services/dualRegulatorFlags.js
+@@ -29,3 +29,7 @@ export function isMemoryLayersEnabled() {
+ export function isInfluenceNotesEnabled() {
+   return enabled("VOXIS_INFLUENCE_NOTES");
+ }
++
++export function isMemoryCandidateReviewEnabled() {
++  return enabled("VOXIS_EXPERIMENT_MEMORY_REVIEW");
++}
+diff --git a/backend/services/personalityMemoryWrite.js b/backend/services/personalityMemoryWrite.js
+index ec5ddaa..4fe5f1b 100644
+--- a/backend/services/personalityMemoryWrite.js
++++ b/backend/services/personalityMemoryWrite.js
+@@ -1,5 +1,6 @@
+-import { pruneMemory, upsertMemoryFactWithEmbedding } from "../models/memoryModel.js";
++import { pruneMemory } from "../models/memoryModel.js";
+ import { extractMemoryFacts } from "./llmService.js";
++import { stageMemoryCandidate } from "./memoryCandidateService.js";
+
+ export const PERSONALITY_MEMORY_LIMIT = 50;
+
+@@ -13,6 +14,8 @@ export async function writeExtractedPersonalityMemories({
+   assistantReply,
+   existingFacts = [],
+   memoryLimit = PERSONALITY_MEMORY_LIMIT,
++  sourceModality = "text",
++  sourceTurnId,
+ }) {
+   const newFacts = await extractMemoryFacts({
+     personality,
+@@ -23,16 +26,34 @@ export async function writeExtractedPersonalityMemories({
+     existingFacts,
+   });
+
++  let compatibilityWrites = 0;
++  const turnId = typeof sourceTurnId === "string" && sourceTurnId.trim()
++    ? sourceTurnId.trim()
++    : null;
++
+   for (const fact of newFacts) {
+-    await upsertMemoryFactWithEmbedding(
+-      personalityId,
+-      fact.content,
+-      fact.memoryType,
+-      fact.importance,
+-    );
++    const staged = stageMemoryCandidate({
++      targetType: "personality",
++      targetId: personalityId,
++      content: fact.content,
++      memoryType: fact.memoryType,
++      importance: fact.importance,
++      sourceModality,
++      sourceTurnId: turnId,
++      extractorName: "llmService.extractMemoryFacts",
++      extractorVersion: "1",
++      confidence: null,
++      provenanceClass: "inferred",
++      evidenceSummary: turnId
++        ? `Extracted from ${sourceModality} turn ${turnId} and existing persona memory context.`
++        : `Extracted from ${sourceModality} input; source turn provenance is unavailable.`,
++    });
++    if (staged.lifecycleStatus === "compatibility_bypassed") {
++      compatibilityWrites += 1;
++    }
+   }
+
+-  if (newFacts.length > 0) {
++  if (compatibilityWrites > 0) {
+     pruneMemory(personalityId, memoryLimit);
+   }
+
+diff --git a/backend/services/userMemoryService.js b/backend/services/userMemoryService.js
+index 9a1095d..1f4bf8b 100644
+--- a/backend/services/userMemoryService.js
++++ b/backend/services/userMemoryService.js
+@@ -1,4 +1,5 @@
+ import { extractUserEmotionalPreferences } from "./preferencesService.js";
++import { stageMemoryCandidate } from "./memoryCandidateService.js";
+ import { hasPotentialPii } from "./memoryPrivacy.js";
+
+ function normalizeWhitespace(text) {
+@@ -20,6 +21,7 @@ export function extractUserMemoriesFromMessage(message) {
+       memoryType: "preference",
+       content: `User likes ${normalizeWhitespace(likeMatch[1]).replace(/[.!?]+$/, "")}`,
+       importance: 7,
++      provenanceClass: "explicit",
+     });
+   }
+
+@@ -29,6 +31,7 @@ export function extractUserMemoriesFromMessage(message) {
+       memoryType: "preference",
+       content: `User dislikes ${normalizeWhitespace(dislikeMatch[1]).replace(/[.!?]+$/, "")}`,
+       importance: 7,
++      provenanceClass: "explicit",
+     });
+   }
+
+@@ -38,6 +41,7 @@ export function extractUserMemoriesFromMessage(message) {
+       memoryType: "preference",
+       content: `User's favorite ${normalizeWhitespace(favoriteMatch[1])} is ${normalizeWhitespace(favoriteMatch[2]).replace(/[.!?]+$/, "")}`,
+       importance: 8,
++      provenanceClass: "explicit",
+     });
+   }
+
+@@ -49,6 +53,7 @@ export function extractUserMemoriesFromMessage(message) {
+         memoryType: "fact",
+         content: `User says they are ${statement}`,
+         importance: 5,
++        provenanceClass: "explicit",
+       });
+     }
+   }
+@@ -59,6 +64,7 @@ export function extractUserMemoriesFromMessage(message) {
+       memoryType: "long_term_goal",
+       content: `User wants to ${normalizeWhitespace(longTermGoalMatch[1]).replace(/[.!?]+$/, "")}`,
+       importance: 6,
++      provenanceClass: "explicit",
+     });
+   }
+
+@@ -70,7 +76,7 @@ export function extractUserMemoriesFromMessage(message) {
+       (c) => c.content.toLowerCase().includes(item.content.toLowerCase().slice(5, 40)),
+     );
+     if (!alreadyCovered) {
+-      candidates.push(item);
++      candidates.push({ ...item, provenanceClass: "inferred" });
+     }
+   }
+
+@@ -83,6 +89,39 @@ export function extractUserMemoriesFromMessage(message) {
+     .slice(0, 4);
+ }
+
++export function stageExtractedUserMemoryCandidates({
++  userId,
++  message,
++  sourceModality = "text",
++  sourceTurnId,
++} = {}) {
++  const numericUserId = Number(userId);
++  if (!Number.isInteger(numericUserId) || numericUserId <= 0) return [];
++  const turnId = typeof sourceTurnId === "string" && sourceTurnId.trim()
++    ? sourceTurnId.trim()
++    : null;
++
++  return extractUserMemoriesFromMessage(message).map((item) => {
++    const candidate = stageMemoryCandidate({
++      targetType: "user",
++      targetId: numericUserId,
++      content: item.content,
++      memoryType: item.memoryType,
++      importance: item.importance,
++      sourceModality,
++      sourceTurnId: turnId,
++      extractorName: "userMemoryService",
++      extractorVersion: "1",
++      confidence: null,
++      provenanceClass: item.provenanceClass === "inferred" ? "inferred" : "explicit",
++      evidenceSummary: turnId
++        ? `Extracted from user ${sourceModality} turn ${turnId}.`
++        : `Extracted from user ${sourceModality} input; source turn provenance is unavailable.`,
++    });
++    return { ...item, candidate };
++  });
++}
++
+ export function buildUserMemoryPromptSection(userMemories = []) {
+   if (!Array.isArray(userMemories) || !userMemories.length) {
+     return "";
+diff --git a/backend/tests/canonicalTurnPreparationParity.test.js b/backend/tests/canonicalTurnPreparationParity.test.js
+index 909b03c..e899840 100644
+--- a/backend/tests/canonicalTurnPreparationParity.test.js
++++ b/backend/tests/canonicalTurnPreparationParity.test.js
+@@ -153,6 +153,7 @@ vi.mock("../services/visualMemoryService.js", () => ({
+ vi.mock("../services/userMemoryService.js", () => ({
+   buildUserMemoryPromptSection: () => "",
+   extractUserMemoriesFromMessage: () => [],
++  stageExtractedUserMemoryCandidates: () => [],
+ }));
+ vi.mock("../services/personalityMemoryWrite.js", () => ({ writeExtractedPersonalityMemories: vi.fn(async () => []) }));
+ vi.mock("../services/preferencesService.js", () => ({
+diff --git a/backend/tests/internalChatController.test.js b/backend/tests/internalChatController.test.js
+index 1f3a14c..8028bdd 100644
+--- a/backend/tests/internalChatController.test.js
++++ b/backend/tests/internalChatController.test.js
+@@ -18,6 +18,7 @@ const mockGetRecentChatMessagesForUser = vi.fn();
+ const mockSearchRawChatHistory = vi.fn();
+ const mockUpsertUserMemoryWithEmbedding = vi.fn();
+ const mockExtractUserMemoriesFromMessage = vi.fn();
++const mockStageExtractedUserMemoryCandidates = vi.fn();
+ const mockGetLatestModeForUserPersonality = vi.fn(() => null);
+ const mockRetrieveVisualObservations = vi.fn();
+ const mockCaptureStructuredVisionObservations = vi.fn();
+@@ -51,6 +52,7 @@ vi.mock("../models/userMemoryModel.js", () => ({
+ vi.mock("../services/userMemoryService.js", () => ({
+   buildUserMemoryPromptSection: (...args) => mockBuildUserMemoryPromptSection(...args),
+   extractUserMemoriesFromMessage: (...args) => mockExtractUserMemoriesFromMessage(...args),
++  stageExtractedUserMemoryCandidates: (...args) => mockStageExtractedUserMemoryCandidates(...args),
+ }));
+
+ vi.mock("../services/llmService.js", () => ({
+@@ -268,12 +270,12 @@ describe("internalChatHandler", () => {
+
+     expect(res.statusCode).toBe(200);
+     await new Promise((resolve) => setImmediate(resolve));
+-    expect(mockUpsertUserMemoryWithEmbedding).toHaveBeenCalledWith(
+-      7,
+-      "User prefers concise replies",
+-      "preference",
+-      7,
+-    );
++    expect(mockStageExtractedUserMemoryCandidates).toHaveBeenCalledWith({
++      userId: 7,
++      message: "Do you remember how I like replies?",
++      sourceModality: "voice",
++      sourceTurnId: expect.any(String),
++    });
+     expect(mockSearchRawChatHistory).toHaveBeenCalledWith(7, 7, "Do you remember how I like replies?", 3);
+     const [llmMessages] = mockGenerateChatCompletionWithMeta.mock.calls[0];
+     expect(llmMessages.some((message) => String(message.content).includes("RECALLED PAST CONVERSATION MOMENTS"))).toBe(true);
+diff --git a/backend/tests/personalityMemoryWrite.test.js b/backend/tests/personalityMemoryWrite.test.js
+index 99f7255..299d0df 100644
+--- a/backend/tests/personalityMemoryWrite.test.js
++++ b/backend/tests/personalityMemoryWrite.test.js
+@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
+ const extractMemoryFacts = vi.fn();
+ const upsertMemoryFactWithEmbedding = vi.fn();
+ const pruneMemory = vi.fn();
++const stageMemoryCandidate = vi.fn(() => ({ lifecycleStatus: "compatibility_bypassed" }));
+
+ vi.mock("../services/llmService.js", () => ({
+   extractMemoryFacts,
+@@ -13,6 +14,10 @@ vi.mock("../models/memoryModel.js", () => ({
+   pruneMemory,
+ }));
+
++vi.mock("../services/memoryCandidateService.js", () => ({
++  stageMemoryCandidate,
++}));
++
+ const { writeExtractedPersonalityMemories } = await import("../services/personalityMemoryWrite.js");
+
+ describe("writeExtractedPersonalityMemories", () => {
+@@ -21,6 +26,8 @@ describe("writeExtractedPersonalityMemories", () => {
+     upsertMemoryFactWithEmbedding.mockReset();
+     pruneMemory.mockReset();
+     upsertMemoryFactWithEmbedding.mockResolvedValue(1);
++    stageMemoryCandidate.mockReset();
++    stageMemoryCandidate.mockReturnValue({ lifecycleStatus: "compatibility_bypassed" });
+   });
+
+   it("writes extracted facts and prunes when any were saved", async () => {
+@@ -44,7 +51,14 @@ describe("writeExtractedPersonalityMemories", () => {
+       ],
+       existingFacts: [],
+     });
+-    expect(upsertMemoryFactWithEmbedding).toHaveBeenCalledWith(7, "likes rain", "user_pref", 6);
++    expect(stageMemoryCandidate).toHaveBeenCalledWith(expect.objectContaining({
++      targetType: "personality",
++      targetId: 7,
++      content: "likes rain",
++      memoryType: "user_pref",
++      importance: 6,
++      sourceModality: "text",
++    }));
+     expect(pruneMemory).toHaveBeenCalledWith(7, 50);
+     expect(facts).toHaveLength(1);
+   });
+diff --git a/docs/CONVERSATIONAL_ARCHITECTURE_IMPLEMENTATION_LOG.md b/docs/CONVERSATIONAL_ARCHITECTURE_IMPLEMENTATION_LOG.md
+index 3cf2351..ffd98b3 100644
+--- a/docs/CONVERSATIONAL_ARCHITECTURE_IMPLEMENTATION_LOG.md
++++ b/docs/CONVERSATIONAL_ARCHITECTURE_IMPLEMENTATION_LOG.md
+@@ -340,4 +340,52 @@ Status: implemented as a read-only observation service; awaiting owner review. N
+ ### Deferred
+
+ - No transport unification, second ledger, frontend changes, playback changes, or persistence schema changes.
+-- Runtime SSE/NDJSON remains advisory evidence until corroborated by authoritative durable records.
+\ No newline at end of file
++- Runtime SSE/NDJSON remains advisory evidence until corroborated by authoritative durable records.
++
++## Phase 10: Unified Memory Candidate Boundary (Slice 7)
++
++Status: implemented; awaiting final review. Not committed.
++
++### Implementation
++
++- Added an immutable `MemoryCandidate` contract for persona/user candidates with target identity, source modality/turn, extractor provenance, nullable confidence, evidence summary, lifecycle, and timestamps.
++- Added an additive `memory_candidates` SQLite table and indexes for target/status, scoped duplicate identity, and source turn.
++- Added candidate model and staging/approval service. Pending and rejected candidates live outside ordinary persona/user memory retrieval.
++- Default-off compatibility mode preserves existing synchronous persona/user upserts. Review mode stages candidates without durable promotion.
++- Promotions use `BEGIN IMMEDIATE`, conditional lifecycle updates, affected-row checks, and post-commit best-effort embedding refresh.
++- Approval derives identity from the authenticated server context and validates persona ownership or user-target ownership.
++- Text and voice post-turn extraction now pass candidate source modality and turn ID through the shared boundary.
++- No transport, delivery, visual-memory, frontend, or dual-regulator behavior was changed.
++
++### Verification
++
++- Candidate service suite: 27 tests passed.
++- Text/voice and memory regressions: 8 files passed, 88 tests passed.
++- Text chat/candidate suites: 3 files passed, 31 tests passed.
++- Syntax checks and editor diagnostics passed for the contract, model, service, extraction integrations, and tests.
++- `git diff --check` passed.
++
++### Lifecycle and Failure Semantics
++
++- Compatibility mode remains default-off and uses existing synchronous persona/user upserts.
++- `compatibility_bypassed` is distinct from human `approved` and records legacy promotion separately.
++- Review mode stages pending candidates and never executes direct legacy promotion.
++- Promotion uses `BEGIN IMMEDIATE`, conditional lifecycle updates, and affected-row checks.
++- Promotion failure rolls back the SQL transaction, records `promotion_failed` separately when possible, and reports failure-state recording loss explicitly.
++- Embedding generation is post-commit and best-effort, including compatibility staging-failure fallback.
++- Duplicate lookup excludes rejected and compatibility_failed candidates, while pending, promotion_failed, approved, and compatibility_bypassed candidates retain scoped duplicate identity.
++- Approval rereads the candidate after `BEGIN IMMEDIATE`, revalidates lifecycle and target identity, reuses durable duplicates, and returns approved candidates idempotently.
++- Independent SQLite connection tests verify competing approvals and approval-versus-rejection behavior.
++- Administrator approval requires the persona target to exist; missing targets remain unauthorized even for admin actors.
++- Missing voice/source turn provenance is stored as SQL NULL instead of a fabricated unknown turn ID.
++- Memory type is normalized and included in candidate and durable duplicate identity; identical content with different memory types remains distinct.
++- Genuine overlapping tests use independent Node processes with separate SQLite connections; a parent-controlled readiness barrier releases both imported production services together for competing approvals and approval-versus-rejection races.
++- Concurrent process bootstrap now tolerates duplicate-column migration races by rechecking schema state after failed `ALTER TABLE` attempts.
++- Candidate and durable memory memoryType values are normalized to lowercase and identity checks include target type, target ID, memory type, and normalized content.
++
++### Deferred
++
++- No approval route or frontend UI was added.
++- `compatibility_failed` recovery is reportable but not self-healing.
++- Existing council architecture is unchanged.
++- Raw conversation excerpts are not stored; source turn ID and concise evidence summary are the defaults.
+\ No newline at end of file
+
+===== FULL NEW FILE: backend/types/memoryCandidateContract.js =====
+
+import { randomUUID } from "node:crypto";
+
+export const MEMORY_CANDIDATE_STATUSES = Object.freeze([
+  "pending",
+  "promotion_failed",
+  "approved",
+  "rejected",
+  "compatibility_bypassed",
+  "compatibility_failed",
+]);
+
+export const MEMORY_CANDIDATE_TARGET_TYPES = Object.freeze(["personality", "user"]);
+export const MEMORY_CANDIDATE_MODALITIES = Object.freeze(["text", "voice"]);
+export const MEMORY_CANDIDATE_PROVENANCE = Object.freeze(["explicit", "inferred", "unknown"]);
+
+function freezeClone(value) {
+  return Object.freeze(structuredClone(value));
+}
+
+export function normalizeCandidateContent(content) {
+  return String(content || "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .toLowerCase();
+}
+
+export function createMemoryCandidate({
+  candidateId = randomUUID(),
+  targetType,
+  targetId,
+  content,
+  memoryType = "note",
+  importance = 5,
+  sourceModality,
+  sourceTurnId = null,
+  extractorName,
+  extractorVersion = "1",
+  confidence = null,
+  provenanceClass = "inferred",
+  evidenceSummary = "",
+  lifecycleStatus = "pending",
+  promotedMemoryId = null,
+  retryCount = 0,
+  lastError = null,
+  createdAt,
+} = {}) {
+  if (typeof candidateId !== "string" || !candidateId.trim()) {
+    throw new TypeError("Memory candidate requires a candidateId.");
+  }
+  if (!MEMORY_CANDIDATE_TARGET_TYPES.includes(targetType)) {
+    throw new TypeError("Memory candidate requires a personality or user target type.");
+  }
+  if (!Number.isInteger(targetId) || targetId <= 0) {
+    throw new TypeError("Memory candidate requires a positive targetId.");
+  }
+  const normalizedContent = String(content || "").replace(/\s+/g, " ").trim();
+  if (!normalizedContent) {
+    throw new TypeError("Memory candidate requires content.");
+  }
+  if (!MEMORY_CANDIDATE_MODALITIES.includes(sourceModality)) {
+    throw new TypeError("Memory candidate requires text or voice source modality.");
+  }
+  if (sourceTurnId !== null && (typeof sourceTurnId !== "string" || !sourceTurnId.trim())) {
+    throw new TypeError("Memory candidate sourceTurnId must be a turn ID or null.");
+  }
+  if (typeof extractorName !== "string" || !extractorName.trim()) {
+    throw new TypeError("Memory candidate requires an extractorName.");
+  }
+  if (confidence !== null) {
+    const numericConfidence = Number(confidence);
+    if (!Number.isFinite(numericConfidence) || numericConfidence < 0 || numericConfidence > 1) {
+      throw new TypeError("Memory candidate confidence must be null or between 0 and 1.");
+    }
+  }
+  if (!MEMORY_CANDIDATE_PROVENANCE.includes(provenanceClass)) {
+    throw new TypeError("Memory candidate requires explicit, inferred, or unknown provenance.");
+  }
+  if (!MEMORY_CANDIDATE_STATUSES.includes(lifecycleStatus)) {
+    throw new TypeError(`Unknown memory candidate lifecycle status: ${lifecycleStatus}`);
+  }
+
+  const numericImportance = Number(importance);
+  if (!Number.isInteger(numericImportance) || numericImportance < 1 || numericImportance > 10) {
+    throw new TypeError("Memory candidate importance must be an integer from 1 to 10.");
+  }
+
+  return freezeClone({
+    candidateId,
+    targetType,
+    targetId,
+    content: normalizedContent,
+    normalizedContent: normalizeCandidateContent(normalizedContent),
+    memoryType: String(memoryType || "note").trim().toLowerCase().slice(0, 80) || "note",
+    importance: numericImportance,
+    sourceModality,
+    sourceTurnId: sourceTurnId ?? null,
+    extractorName,
+    extractorVersion: String(extractorVersion || "1").trim().slice(0, 40) || "1",
+    confidence: confidence === null ? null : Number(confidence),
+    provenanceClass,
+    evidenceSummary: String(evidenceSummary || "").trim().slice(0, 1000),
+    lifecycleStatus,
+    promotedMemoryId: Number.isInteger(promotedMemoryId) && promotedMemoryId > 0 ? promotedMemoryId : null,
+    retryCount: Number.isInteger(retryCount) && retryCount >= 0 ? retryCount : 0,
+    lastError: typeof lastError === "string" ? lastError.slice(0, 1000) : null,
+    createdAt: createdAt || new Date().toISOString(),
+  });
+}
+
+===== FULL NEW FILE: backend/models/memoryCandidateModel.js =====
+
+import { createHash } from "node:crypto";
+import db from "../db/db.js";
+import { createMemoryCandidate, normalizeCandidateContent } from "../types/memoryCandidateContract.js";
+
+export function buildMemoryCandidateDuplicateHash({ targetType, targetId, memoryType, content }) {
+  const canonical = JSON.stringify([
+    String(targetType || ""),
+    Number(targetId) || 0,
+    String(memoryType || "note").trim().toLowerCase(),
+    normalizeCandidateContent(content),
+  ]);
+  return createHash("sha256").update(canonical).digest("hex");
+}
+
+export function getMemoryCandidate(candidateId, database = db) {
+  if (typeof candidateId !== "string" || !candidateId.trim()) return null;
+  return database.prepare(`
+    SELECT * FROM memory_candidates WHERE candidateId = ?
+  `).get(candidateId) || null;
+}
+
+export function findMemoryCandidateDuplicate(candidate, database = db) {
+  if (!candidate?.targetType || !candidate?.targetId) return null;
+  return database.prepare(`
+    SELECT * FROM memory_candidates
+    WHERE targetType = ? AND targetId = ? AND duplicateHash = ?
+      AND LOWER(TRIM(memoryType)) = LOWER(TRIM(?))
+      AND lifecycleStatus IN ('pending', 'promotion_failed', 'approved', 'compatibility_bypassed')
+    ORDER BY createdAt ASC, candidateId ASC
+    LIMIT 1
+  `).get(
+    candidate.targetType,
+    candidate.targetId,
+    candidate.duplicateHash,
+    String(candidate.memoryType || "note").trim().toLowerCase(),
+  ) || null;
+}
+
+export function insertMemoryCandidate(input, database = db) {
+  const candidate = createMemoryCandidate(input);
+  const duplicateHash = buildMemoryCandidateDuplicateHash(candidate);
+  const existing = findMemoryCandidateDuplicate({ ...candidate, duplicateHash }, database);
+  if (existing) return { candidate: existing, duplicate: true };
+
+  database.prepare(`
+    INSERT INTO memory_candidates (
+      candidateId, targetType, targetId, content, normalizedContent, memoryType,
+      importance, sourceModality, sourceTurnId, extractorName, extractorVersion,
+      confidence, provenanceClass, evidenceSummary, lifecycleStatus,
+      promotedMemoryId, retryCount, lastError, createdAt, resolvedAt, duplicateHash
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(
+    candidate.candidateId,
+    candidate.targetType,
+    candidate.targetId,
+    candidate.content,
+    candidate.normalizedContent,
+    String(candidate.memoryType || "note").trim().toLowerCase(),
+    candidate.importance,
+    candidate.sourceModality,
+    candidate.sourceTurnId ?? null,
+    candidate.extractorName,
+    candidate.extractorVersion,
+    candidate.confidence,
+    candidate.provenanceClass,
+    candidate.evidenceSummary,
+    candidate.lifecycleStatus,
+    candidate.promotedMemoryId,
+    candidate.retryCount,
+    candidate.lastError || "",
+    candidate.createdAt,
+    null,
+    duplicateHash,
+  );
+
+  return { candidate: getMemoryCandidate(candidate.candidateId, database), duplicate: false };
+}
+
+export function updateMemoryCandidateLifecycle(candidateId, lifecycleStatus, patch = {}) {
+  if (typeof candidateId !== "string" || !candidateId.trim()) return false;
+  const allowed = new Set([
+    "pending",
+    "promotion_failed",
+    "approved",
+    "rejected",
+    "compatibility_bypassed",
+    "compatibility_failed",
+  ]);
+  if (!allowed.has(lifecycleStatus)) throw new TypeError(`Unknown memory candidate lifecycle status: ${lifecycleStatus}`);
+
+  const resolvedAt = ["approved", "rejected", "compatibility_bypassed", "compatibility_failed"].includes(lifecycleStatus)
+    ? new Date().toISOString()
+    : null;
+  const result = db.prepare(`
+    UPDATE memory_candidates
+    SET lifecycleStatus = ?, promotedMemoryId = ?, retryCount = ?, lastError = ?, resolvedAt = COALESCE(?, resolvedAt)
+    WHERE candidateId = ?
+  `).run(
+    lifecycleStatus,
+    Number.isInteger(patch.promotedMemoryId) && patch.promotedMemoryId > 0 ? patch.promotedMemoryId : null,
+    Number.isInteger(patch.retryCount) && patch.retryCount >= 0 ? patch.retryCount : 0,
+    typeof patch.lastError === "string" ? patch.lastError.slice(0, 1000) : "",
+    resolvedAt,
+    candidateId,
+  );
+  return result.changes === 1;
+}
+
+export function conditionalApproveMemoryCandidate(candidateId, targetType, targetId, promotedMemoryId, database = db) {
+  const resolvedAt = new Date().toISOString();
+  const result = database.prepare(`
+    UPDATE memory_candidates
+    SET lifecycleStatus = 'approved', promotedMemoryId = ?, resolvedAt = ?, lastError = ''
+    WHERE candidateId = ?
+      AND targetType = ?
+      AND targetId = ?
+      AND lifecycleStatus IN ('pending', 'promotion_failed')
+  `).run(promotedMemoryId, resolvedAt, candidateId, targetType, targetId);
+  return result.changes === 1;
+}
+
+export function conditionalRejectMemoryCandidate(candidateId, targetType, targetId, database = db) {
+  const resolvedAt = new Date().toISOString();
+  const result = database.prepare(`
+    UPDATE memory_candidates
+    SET lifecycleStatus = 'rejected', promotedMemoryId = NULL, resolvedAt = ?, lastError = ''
+    WHERE candidateId = ?
+      AND targetType = ?
+      AND targetId = ?
+      AND lifecycleStatus IN ('pending', 'promotion_failed')
+  `).run(resolvedAt, candidateId, targetType, targetId);
+  return result.changes === 1;
+}
+
+export function recordPromotionFailure(candidateId, targetType, targetId, error, database = db) {
+  const candidate = getMemoryCandidate(candidateId, database);
+  const retryCount = candidate ? Number(candidate.retryCount) + 1 : 1;
+  const result = database.prepare(`
+    UPDATE memory_candidates
+    SET lifecycleStatus = 'promotion_failed', retryCount = ?, lastError = ?, resolvedAt = NULL
+    WHERE candidateId = ?
+      AND targetType = ?
+      AND targetId = ?
+      AND lifecycleStatus IN ('pending', 'promotion_failed')
+  `).run(retryCount, String(error?.message || error || "Promotion failed.").slice(0, 1000), candidateId, targetType, targetId);
+  return result.changes === 1;
+}
+
+export function conditionalCompatibilityMemoryCandidate(candidateId, targetType, targetId, lifecycleStatus, promotedMemoryId, database = db) {
+  if (!["compatibility_bypassed", "compatibility_failed"].includes(lifecycleStatus)) {
+    throw new TypeError(`Invalid compatibility lifecycle status: ${lifecycleStatus}`);
+  }
+  const resolvedAt = lifecycleStatus === "compatibility_bypassed" ? new Date().toISOString() : null;
+  const result = database.prepare(`
+    UPDATE memory_candidates
+    SET lifecycleStatus = ?, promotedMemoryId = ?, resolvedAt = ?, lastError = ''
+    WHERE candidateId = ?
+      AND targetType = ?
+      AND targetId = ?
+      AND lifecycleStatus IN ('pending', 'promotion_failed', 'compatibility_failed')
+  `).run(lifecycleStatus, promotedMemoryId, resolvedAt, candidateId, targetType, targetId);
+  return result.changes === 1;
+}
+
+export function getCandidateDuplicateHash(candidate) {
+  return buildMemoryCandidateDuplicateHash(candidate);
+}
+
+===== FULL NEW FILE: backend/services/memoryCandidateService.js =====
+
+import db from "../db/db.js";
+import {
+  conditionalApproveMemoryCandidate,
+  conditionalCompatibilityMemoryCandidate,
+  conditionalRejectMemoryCandidate,
+  getMemoryCandidate,
+  insertMemoryCandidate,
+  recordPromotionFailure,
+  findMemoryCandidateDuplicate,
+} from "../models/memoryCandidateModel.js";
+import { upsertMemoryFact, upsertMemoryFactWithEmbedding } from "../models/memoryModel.js";
+import { upsertUserMemory, upsertUserMemoryWithEmbedding } from "../models/userMemoryModel.js";
+import { getPersonalityById } from "../models/personalityModel.js";
+import { getAuthenticatedActor, isAdminActor } from "../gatekeeper/authorization.js";
+import { createMemoryCandidate, normalizeCandidateContent } from "../types/memoryCandidateContract.js";
+import { isMemoryCandidateReviewEnabled } from "./dualRegulatorFlags.js";
+
+function normalizeError(error) {
+  return String(error?.message || error || "Memory candidate operation failed.").slice(0, 1000);
+}
+
+function authorizeCandidate(req, candidate) {
+  const actor = getAuthenticatedActor(req);
+  if (!actor) return { ok: false, statusCode: 401, error: "Authentication required." };
+
+  if (candidate.targetType === "personality") {
+    const ownedPersonality = getPersonalityById(candidate.targetId, actor.localUserId);
+    if (!ownedPersonality) {
+      if (!isAdminActor(req)) {
+        return { ok: false, statusCode: 404, error: "Candidate target not found." };
+      }
+      const existingPersonality = getPersonalityById(candidate.targetId, null);
+      if (!existingPersonality) {
+        return { ok: false, statusCode: 404, error: "Candidate target not found." };
+      }
+    }
+    return { ok: true, actor };
+  }
+
+  if (candidate.targetType === "user") {
+    if (candidate.targetId !== actor.localUserId && !isAdminActor(req)) {
+      return { ok: false, statusCode: 404, error: "Candidate target not found." };
+    }
+    return { ok: true, actor };
+  }
+
+  return { ok: false, statusCode: 400, error: "Invalid memory candidate target." };
+}
+
+function findDurableDuplicate(candidate, database = db) {
+  const normalizedContent = normalizeCandidateContent(candidate.content);
+  const rows = candidate.targetType === "personality"
+    ? database.prepare(`
+        SELECT id, memoryType, content
+        FROM personality_memory
+        WHERE personalityId = ?
+      `).all(candidate.targetId)
+    : database.prepare(`
+        SELECT id, memoryType, content
+        FROM user_memory
+        WHERE userId = ?
+      `).all(candidate.targetId);
+
+  const match = rows.find((row) => (
+    String(row.memoryType || "note").trim().toLowerCase() === String(candidate.memoryType || "note").trim().toLowerCase()
+    && normalizeCandidateContent(row.content) === normalizedContent
+  ));
+  return match ? Number(match.id) : null;
+}
+
+function legacyPromote(candidate, database = db) {
+  if (candidate.targetType === "personality") {
+  const existing = database.prepare(`
+      SELECT id, importance FROM personality_memory
+      WHERE personalityId = ? AND LOWER(TRIM(memoryType)) = LOWER(TRIM(?)) AND content = ?
+      LIMIT 1
+    `).get(candidate.targetId, candidate.memoryType.toLowerCase(), candidate.content);
+  if (existing) {
+    if (candidate.importance > existing.importance) {
+      database.prepare(`
+        UPDATE personality_memory
+        SET importance = ?, enabled = 1, updatedAt = CURRENT_TIMESTAMP
+        WHERE id = ?
+      `).run(candidate.importance, existing.id);
+    }
+    return Number(existing.id);
+  }
+  const result = database.prepare(`
+      INSERT INTO personality_memory (personalityId, memoryType, content, importance)
+      VALUES (?, ?, ?, ?)
+    `).run(candidate.targetId, candidate.memoryType, candidate.content, candidate.importance);
+  return Number(result.lastInsertRowid);
+  }
+  const existing = database.prepare(`
+      SELECT id, importance FROM user_memory
+      WHERE userId = ? AND LOWER(TRIM(memoryType)) = LOWER(TRIM(?)) AND content = ?
+      LIMIT 1
+    `).get(candidate.targetId, candidate.memoryType.toLowerCase(), candidate.content);
+  if (existing) {
+    if (candidate.importance > existing.importance) {
+      database.prepare(`
+        UPDATE user_memory
+        SET importance = ?, updatedAt = CURRENT_TIMESTAMP
+        WHERE id = ?
+      `).run(candidate.importance, existing.id);
+    }
+    return Number(existing.id);
+  }
+  const result = database.prepare(`
+      INSERT INTO user_memory (userId, memoryType, content, importance)
+      VALUES (?, ?, ?, ?)
+    `).run(candidate.targetId, candidate.memoryType, candidate.content, candidate.importance);
+  return Number(result.lastInsertRowid);
+}
+
+async function refreshEmbedding(candidate, promotedMemoryId, database = db) {
+  if (database !== db) return;
+  try {
+    if (candidate.targetType === "personality") {
+      await upsertMemoryFactWithEmbedding(
+        candidate.targetId,
+        candidate.content,
+        candidate.memoryType,
+        candidate.importance,
+      );
+    } else {
+      await upsertUserMemoryWithEmbedding(
+        candidate.targetId,
+        candidate.content,
+        candidate.memoryType,
+        candidate.importance,
+      );
+    }
+  } catch {
+    // Embedding generation is additive and must not reverse promotion.
+  }
+}
+
+export function stageMemoryCandidate(input, options = {}) {
+  const reviewEnabled = isMemoryCandidateReviewEnabled();
+  let staged;
+
+  try {
+    staged = insertMemoryCandidate(input);
+  } catch (error) {
+    if (reviewEnabled) {
+      return { ok: false, lifecycleStatus: "compatibility_failed", reason: "candidate_staging_failed", error: normalizeError(error) };
+    }
+
+    try {
+      const compatibilityCandidate = createMemoryCandidate({
+        ...input,
+        lifecycleStatus: "pending",
+      });
+      const memoryId = legacyPromote(compatibilityCandidate);
+      if (!memoryId) throw new Error("Legacy durable memory promotion returned no memory ID.");
+      void refreshEmbedding(compatibilityCandidate, memoryId);
+      return {
+        ok: true,
+        lifecycleStatus: "compatibility_bypassed",
+        candidatePersisted: false,
+        promotedMemoryId: memoryId,
+      };
+    } catch (fallbackError) {
+      return {
+        ok: false,
+        lifecycleStatus: "compatibility_failed",
+        candidatePersisted: false,
+        reason: "compatibility_promotion_failed",
+        error: normalizeError(fallbackError),
+      };
+    }
+  }
+
+  if (["approved", "compatibility_bypassed"].includes(staged.candidate.lifecycleStatus)) {
+    return {
+      ok: true,
+      lifecycleStatus: staged.candidate.lifecycleStatus,
+      candidateId: staged.candidate.candidateId,
+      duplicate: true,
+      promotedMemoryId: staged.candidate.promotedMemoryId,
+      idempotent: true,
+    };
+  }
+
+  if (reviewEnabled) {
+    return {
+      ok: true,
+      lifecycleStatus: staged.candidate.lifecycleStatus,
+      candidateId: staged.candidate.candidateId,
+      duplicate: staged.duplicate,
+      promotedMemoryId: null,
+    };
+  }
+
+  const candidate = staged.candidate;
+  try {
+    const promotedMemoryId = db.transaction(() => {
+      const memoryId = legacyPromote(candidate);
+      if (!memoryId) throw new Error("Legacy durable memory promotion returned no memory ID.");
+      if (typeof options.beforeLifecycleUpdate === "function") {
+        options.beforeLifecycleUpdate({ candidate, promotedMemoryId: memoryId });
+      }
+      const changed = conditionalCompatibilityMemoryCandidate(
+        candidate.candidateId,
+        candidate.targetType,
+        candidate.targetId,
+        "compatibility_bypassed",
+        memoryId,
+      );
+      if (!changed) throw new Error("Compatibility candidate lifecycle update affected zero rows.");
+      return memoryId;
+    })();
+
+    void refreshEmbedding(candidate, promotedMemoryId);
+    return {
+      ok: true,
+      lifecycleStatus: "compatibility_bypassed",
+      candidateId: candidate.candidateId,
+      duplicate: staged.duplicate,
+      promotedMemoryId,
+    };
+  } catch (error) {
+    try {
+      const memoryId = legacyPromote(candidate);
+      if (memoryId) {
+        const changed = conditionalCompatibilityMemoryCandidate(
+          candidate.candidateId,
+          candidate.targetType,
+          candidate.targetId,
+          "compatibility_bypassed",
+          memoryId,
+        );
+        if (!changed) {
+          return {
+            ok: false,
+            lifecycleStatus: "compatibility_failed",
+            candidateId: candidate.candidateId,
+            reason: "compatibility_state_update_failed",
+            promotedMemoryId: memoryId,
+            error: normalizeError(error),
+          };
+        }
+        void refreshEmbedding(candidate, memoryId);
+        return {
+          ok: true,
+          lifecycleStatus: "compatibility_bypassed",
+          candidateId: candidate.candidateId,
+          duplicate: staged.duplicate,
+          promotedMemoryId: memoryId,
+          warning: "Candidate transaction fallback used legacy promotion.",
+        };
+      }
+    } catch (fallbackError) {
+      try {
+        conditionalCompatibilityMemoryCandidate(
+          candidate.candidateId,
+          candidate.targetType,
+          candidate.targetId,
+          "compatibility_failed",
+          null,
+        );
+      } catch {
+        /* The last known lifecycle state is retained; failure is returned below. */
+      }
+      return {
+        ok: false,
+        lifecycleStatus: "compatibility_failed",
+        candidateId: candidate.candidateId,
+        reason: "compatibility_promotion_failed",
+        error: normalizeError(fallbackError),
+      };
+    }
+
+    return {
+      ok: false,
+      lifecycleStatus: "compatibility_failed",
+      candidateId: candidate.candidateId,
+      reason: "compatibility_promotion_failed",
+      error: normalizeError(error),
+    };
+  }
+}
+
+export function approveMemoryCandidate({ req, candidateId } = {}) {
+  return approveMemoryCandidateWithHooks({ req, candidateId });
+}
+
+export function approveMemoryCandidateWithHooks({ req, candidateId, beforeLifecycleUpdate = null, database = db } = {}) {
+  const candidate = getMemoryCandidate(candidateId, database);
+  if (!candidate) return { ok: false, statusCode: 404, error: "Memory candidate not found." };
+
+  const authorization = authorizeCandidate(req, candidate);
+  if (!authorization.ok) return authorization;
+
+  if (candidate.lifecycleStatus === "approved") {
+    if (!candidate.promotedMemoryId) {
+      return { ok: false, statusCode: 409, error: "Approved candidate has no promoted memory ID." };
+    }
+    return { ok: true, lifecycleStatus: "approved", promotedMemoryId: candidate.promotedMemoryId, idempotent: true };
+  }
+  if (!["pending", "promotion_failed"].includes(candidate.lifecycleStatus)) {
+    return {
+      ok: false,
+      statusCode: 409,
+      lifecycleStatus: candidate.lifecycleStatus,
+      error: `Invalid memory candidate lifecycle state: ${candidate.lifecycleStatus}`,
+    };
+  }
+
+  try {
+    database.exec("BEGIN IMMEDIATE");
+    const reloaded = getMemoryCandidate(candidate.candidateId, database);
+    if (!reloaded) throw new Error("Memory candidate disappeared during approval.");
+    if (reloaded.lifecycleStatus === "approved") {
+      if (!reloaded.promotedMemoryId) throw new Error("Approved candidate has no promoted memory ID.");
+      database.exec("COMMIT");
+      return {
+        ok: true,
+        lifecycleStatus: "approved",
+        promotedMemoryId: reloaded.promotedMemoryId,
+        idempotent: true,
+      };
+    }
+    if (!["pending", "promotion_failed"].includes(reloaded.lifecycleStatus)) {
+      database.exec("ROLLBACK");
+      return {
+        ok: false,
+        statusCode: 409,
+        lifecycleStatus: reloaded.lifecycleStatus,
+        error: `Invalid memory candidate lifecycle state: ${reloaded.lifecycleStatus}`,
+      };
+    }
+
+    const durableDuplicateId = findDurableDuplicate(reloaded, database);
+    if (durableDuplicateId) {
+      const changed = conditionalApproveMemoryCandidate(
+        reloaded.candidateId,
+        reloaded.targetType,
+        reloaded.targetId,
+        durableDuplicateId,
+        database,
+      );
+      if (!changed) throw new Error("Candidate lifecycle update affected zero rows.");
+      database.exec("COMMIT");
+      return {
+        ok: true,
+        lifecycleStatus: "approved",
+        promotedMemoryId: durableDuplicateId,
+        idempotent: true,
+        durableDuplicate: true,
+      };
+    }
+
+    const promotedMemoryId = legacyPromote(reloaded, database);
+    if (!promotedMemoryId) throw new Error("Durable memory promotion returned no memory ID.");
+    if (typeof beforeLifecycleUpdate === "function") {
+      beforeLifecycleUpdate({ candidate: reloaded, promotedMemoryId });
+    }
+    const changed = conditionalApproveMemoryCandidate(
+      reloaded.candidateId,
+      reloaded.targetType,
+      reloaded.targetId,
+      promotedMemoryId,
+      database,
+    );
+    if (!changed) throw new Error("Candidate lifecycle update affected zero rows.");
+    database.exec("COMMIT");
+  } catch (error) {
+    try { database.exec("ROLLBACK"); } catch {}
+
+    let failureRecorded = false;
+    try {
+      failureRecorded = recordPromotionFailure(candidate.candidateId, candidate.targetType, candidate.targetId, error, database);
+    } catch {}
+
+    return {
+      ok: false,
+      lifecycleStatus: failureRecorded ? "promotion_failed" : candidate.lifecycleStatus,
+      failureStateRecordingFailed: !failureRecorded,
+      statusCode: 500,
+      error: normalizeError(error),
+    };
+  }
+
+  const promotedCandidate = getMemoryCandidate(candidate.candidateId, database);
+  void refreshEmbedding(promotedCandidate, promotedCandidate?.promotedMemoryId, database);
+  return {
+    ok: true,
+    lifecycleStatus: "approved",
+    promotedMemoryId: promotedCandidate?.promotedMemoryId,
+    idempotent: false,
+  };
+}
+
+export function rejectMemoryCandidate({ req, candidateId, database = db } = {}) {
+  const candidate = getMemoryCandidate(candidateId, database);
+  if (!candidate) return { ok: false, statusCode: 404, error: "Memory candidate not found." };
+
+  const authorization = authorizeCandidate(req, candidate);
+  if (!authorization.ok) return authorization;
+  if (!["pending", "promotion_failed"].includes(candidate.lifecycleStatus)) {
+    return {
+      ok: false,
+      statusCode: 409,
+      lifecycleStatus: candidate.lifecycleStatus,
+      error: `Invalid memory candidate lifecycle state: ${candidate.lifecycleStatus}`,
+    };
+  }
+
+  const changed = conditionalRejectMemoryCandidate(candidate.candidateId, candidate.targetType, candidate.targetId, database);
+  if (!changed) {
+    return { ok: false, statusCode: 409, error: "Memory candidate lifecycle transition was lost to a concurrent update." };
+  }
+  return { ok: true, lifecycleStatus: "rejected", promotedMemoryId: null };
+}
+
+export function getMemoryCandidateStatus(candidateId) {
+  return getMemoryCandidate(candidateId);
+}
+
+export function findDurableMemoryDuplicate(candidateId) {
+  const candidate = getMemoryCandidate(candidateId);
+  if (!candidate) return null;
+  return findDurableDuplicate(candidate);
+}
+
+===== FULL NEW FILE: backend/tests/memoryCandidateService.test.js =====
+
+import Database from "better-sqlite3";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { execFile, spawn } from "node:child_process";
+import { promisify } from "node:util";
+import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
+import db from "../db/db.js";
+import {
+  approveMemoryCandidate,
+  approveMemoryCandidateWithHooks,
+  rejectMemoryCandidate,
+  stageMemoryCandidate,
+} from "../services/memoryCandidateService.js";
+import { insertMemoryCandidate } from "../models/memoryCandidateModel.js";
+import { createMemoryCandidate } from "../types/memoryCandidateContract.js";
+
+const execFileAsync = promisify(execFile);
+
+function resetCandidateFixtures() {
+  db.pragma("foreign_keys = OFF");
+  db.prepare("DELETE FROM memory_candidates").run();
+  db.prepare("DELETE FROM personality_memory").run();
+  db.prepare("DELETE FROM user_memory").run();
+  db.prepare("DELETE FROM personalities").run();
+  db.prepare("DELETE FROM users").run();
+  db.pragma("foreign_keys = ON");
+
+  db.prepare(`
+    INSERT INTO users (id, displayName, ageBand, locale)
+    VALUES (7, 'Kai', 'adult', 'en-US')
+  `).run();
+  db.prepare(`
+    INSERT INTO personalities (
+      id, name, description, traits, quirks, mood, systemPrompt, ownerId
+    ) VALUES (42, 'Test Persona', '', '[]', '[]', 'neutral', '', 7)
+  `).run();
+}
+
+function recreateMemoryCandidateTable() {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS memory_candidates (
+      candidateId TEXT PRIMARY KEY,
+      targetType TEXT NOT NULL,
+      targetId INTEGER NOT NULL,
+      content TEXT NOT NULL,
+      normalizedContent TEXT NOT NULL,
+      memoryType TEXT NOT NULL DEFAULT 'note',
+      importance INTEGER NOT NULL DEFAULT 5,
+      sourceModality TEXT NOT NULL,
+      sourceTurnId TEXT,
+      extractorName TEXT NOT NULL,
+      extractorVersion TEXT NOT NULL DEFAULT '1',
+      confidence REAL,
+      provenanceClass TEXT NOT NULL DEFAULT 'unknown',
+      evidenceSummary TEXT NOT NULL DEFAULT '',
+      lifecycleStatus TEXT NOT NULL DEFAULT 'pending',
+      promotedMemoryId INTEGER,
+      retryCount INTEGER NOT NULL DEFAULT 0,
+      lastError TEXT NOT NULL DEFAULT '',
+      createdAt TEXT NOT NULL,
+      resolvedAt TEXT,
+      duplicateHash TEXT NOT NULL
+    )
+  `);
+}
+
+function candidate(overrides = {}) {
+  return {
+    targetType: "user",
+    targetId: 7,
+    content: "User likes concise answers.",
+    memoryType: "preference",
+    importance: 7,
+    sourceModality: "text",
+    sourceTurnId: "turn-text-001",
+    extractorName: "userMemoryService",
+    extractorVersion: "1",
+    confidence: null,
+    provenanceClass: "explicit",
+    evidenceSummary: "User said they prefer concise answers.",
+    lifecycleStatus: "pending",
+    ...overrides,
+  };
+}
+
+function startConcurrencyProcess(databaseFile, candidateId, operation) {
+  const script = `
+    process.env.VOXIS_SQLITE_PATH = process.argv[1];
+    const { approveMemoryCandidateWithHooks, rejectMemoryCandidate } = await import('./services/memoryCandidateService.js');
+    process.stdout.write('READY\\n');
+    await new Promise((resolve) => {
+      let input = '';
+      process.stdin.setEncoding('utf8');
+      process.stdin.on('data', (chunk) => {
+        input += chunk;
+        if (input.includes('\\n')) resolve();
+      });
+    });
+    const req = { voxisUser: { id: 7 }, clerkUserId: 'user_7' };
+    const result = process.argv[3] === 'reject'
+      ? rejectMemoryCandidate({ req, candidateId: process.argv[2] })
+      : approveMemoryCandidateWithHooks({ req, candidateId: process.argv[2] });
+    process.stdout.write(JSON.stringify(result) + '\\n');
+  `;
+
+  const child = spawn(process.execPath, ["--input-type=module", "--eval", script, databaseFile, candidateId, operation], {
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+  let stdout = "";
+  let stderr = "";
+  let readySignaled = false;
+  let resolveReady;
+  let rejectReady;
+  let resolveResult;
+  let rejectResult;
+  const ready = new Promise((resolve, reject) => {
+    resolveReady = resolve;
+    rejectReady = reject;
+  });
+  const result = new Promise((resolve, reject) => {
+    resolveResult = resolve;
+    rejectResult = reject;
+  });
+  result.catch(() => {});
+
+  child.stdout.setEncoding("utf8");
+  child.stderr.setEncoding("utf8");
+  child.stdout.on("data", (chunk) => {
+    stdout += chunk;
+    if (!readySignaled && stdout.includes("READY\n")) {
+      readySignaled = true;
+      resolveReady();
+    }
+  });
+  child.stderr.on("data", (chunk) => {
+    stderr += chunk;
+  });
+  child.on("error", (error) => {
+    rejectReady(error);
+    rejectResult(error);
+  });
+  child.on("close", (code) => {
+    if (!readySignaled) rejectReady(new Error(`Concurrency child exited before READY: ${stderr}`));
+    if (code !== 0) {
+      rejectResult(new Error(`Concurrency child exited with code ${code}: ${stderr}`));
+      return;
+    }
+    const resultLine = stdout.split(/\r?\n/).find((line) => line && line !== "READY");
+    try {
+      resolveResult(JSON.parse(resultLine));
+    } catch (error) {
+      rejectResult(new Error(`Could not parse concurrency child result: ${error.message}; output: ${stdout}`));
+    }
+  });
+
+  return {
+    ready,
+    result,
+    release: () => child.stdin.end("release\n"),
+  };
+}
+
+async function initializeConcurrencyDatabase(databaseFile) {
+  const script = `
+    process.env.VOXIS_SQLITE_PATH = process.argv[1];
+    const { default: db } = await import('./db/db.js');
+    db.prepare("INSERT OR IGNORE INTO users (id, displayName) VALUES (7, 'Kai')").run();
+  `;
+  await execFileAsync(process.execPath, ["--input-type=module", "--eval", script, databaseFile]);
+}
+
+function req() {
+  return { voxisUser: { id: 7 }, clerkUserId: "user_7" };
+}
+
+describe("memory candidate service", () => {
+  beforeEach(() => {
+    vi.unstubAllEnvs();
+    vi.stubEnv("VOXIS_EXPERIMENT_MEMORY_REVIEW", "off");
+    resetCandidateFixtures();
+  });
+
+  afterAll(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it("creates a validated candidate envelope", () => {
+    vi.stubEnv("VOXIS_EXPERIMENT_MEMORY_REVIEW", "on");
+    const result = stageMemoryCandidate(candidate());
+
+    expect(result).toMatchObject({ ok: true, lifecycleStatus: "pending", duplicate: false });
+    expect(result.candidateId).toBeTruthy();
+    const row = db.prepare("SELECT * FROM memory_candidates WHERE candidateId = ?").get(result.candidateId);
+    expect(row).toMatchObject({
+      targetType: "user",
+      targetId: 7,
+      sourceModality: "text",
+      sourceTurnId: "turn-text-001",
+      provenanceClass: "explicit",
+      confidence: null,
+      lifecycleStatus: "pending",
+    });
+  });
+
+  it("normalizes an omitted source turn ID to null", () => {
+    const result = createMemoryCandidate({
+      targetType: "user",
+      targetId: 7,
+      content: "User likes concise answers.",
+      sourceModality: "text",
+      extractorName: "userMemoryService",
+    });
+
+    expect(result.sourceTurnId).toBeNull();
+  });
+
+  it("preserves default-off compatibility writes", () => {
+    const result = stageMemoryCandidate(candidate());
+
+    expect(result).toMatchObject({ ok: true, lifecycleStatus: "compatibility_bypassed" });
+    expect(db.prepare("SELECT content FROM user_memory WHERE userId = 7").all())
+      .toEqual([{ content: "User likes concise answers." }]);
+  });
+
+  it("stages review-mode candidates without promoting durable memory", () => {
+    vi.stubEnv("VOXIS_EXPERIMENT_MEMORY_REVIEW", "on");
+    const result = stageMemoryCandidate(candidate({ sourceModality: "voice", sourceTurnId: "turn-voice-001" }));
+
+    expect(result.lifecycleStatus).toBe("pending");
+    expect(db.prepare("SELECT id FROM user_memory WHERE userId = 7").all()).toEqual([]);
+  });
+
+  it("falls back to legacy persistence when staging fails in compatibility mode", () => {
+    db.exec("DROP TABLE IF EXISTS memory_candidates");
+    try {
+      const result = stageMemoryCandidate(candidate());
+      expect(result).toMatchObject({
+        ok: true,
+        lifecycleStatus: "compatibility_bypassed",
+        candidatePersisted: false,
+      });
+      expect(db.prepare("SELECT content FROM user_memory WHERE userId = 7").all())
+        .toEqual([{ content: "User likes concise answers." }]);
+    } finally {
+      recreateMemoryCandidateTable();
+    }
+  });
+
+  it("does not fall back to legacy persistence when review staging fails", () => {
+    vi.stubEnv("VOXIS_EXPERIMENT_MEMORY_REVIEW", "on");
+    db.exec("DROP TABLE IF EXISTS memory_candidates");
+    try {
+      const result = stageMemoryCandidate(candidate());
+      expect(result).toMatchObject({
+        ok: false,
+        lifecycleStatus: "compatibility_failed",
+        reason: "candidate_staging_failed",
+      });
+      expect(db.prepare("SELECT id FROM user_memory WHERE userId = 7").all()).toEqual([]);
+    } finally {
+      recreateMemoryCandidateTable();
+    }
+  });
+
+  it("falls back to compatibility bypass after compatibility promotion failure", () => {
+    vi.stubEnv("VOXIS_EXPERIMENT_MEMORY_REVIEW", "off");
+    const result = stageMemoryCandidate(candidate(), {
+      beforeLifecycleUpdate: () => {
+        throw new Error("Injected compatibility lifecycle failure.");
+      },
+    });
+
+    expect(result.lifecycleStatus).toBe("compatibility_bypassed");
+    expect(db.prepare("SELECT content FROM user_memory WHERE userId = 7").all())
+      .toEqual([{ content: "User likes concise answers." }]);
+  });
+
+  it("deduplicates candidate IDs by scoped target, type, and normalized content", () => {
+    vi.stubEnv("VOXIS_EXPERIMENT_MEMORY_REVIEW", "on");
+    const first = stageMemoryCandidate(candidate());
+    const second = stageMemoryCandidate(candidate({ content: "  User   likes concise answers. " }));
+
+    expect(second.duplicate).toBe(true);
+    expect(second.candidateId).toBe(first.candidateId);
+    expect(db.prepare("SELECT COUNT(*) AS count FROM memory_candidates").get().count).toBe(1);
+  });
+
+  it("normalizes memory-type case for candidate duplicates", () => {
+    vi.stubEnv("VOXIS_EXPERIMENT_MEMORY_REVIEW", "on");
+
+    const first = stageMemoryCandidate(candidate({ memoryType: "Preference", content: "Case normalized fact." }));
+    const second = stageMemoryCandidate(candidate({ memoryType: " preference ", content: "Case normalized fact." }));
+
+    expect(second.duplicate).toBe(true);
+    expect(second.candidateId).toBe(first.candidateId);
+  });
+
+  it("does not collapse identical content across different memory types", () => {
+    vi.stubEnv("VOXIS_EXPERIMENT_MEMORY_REVIEW", "on");
+
+    const preference = stageMemoryCandidate(candidate({ memoryType: "preference", content: "Shared content." }));
+    const fact = stageMemoryCandidate(candidate({ memoryType: "fact", content: "Shared content." }));
+
+    expect(preference.duplicate).toBe(false);
+    expect(fact.duplicate).toBe(false);
+    expect(preference.candidateId).not.toBe(fact.candidateId);
+  });
+
+  it("normalizes memory-type case for duplicate candidates", () => {
+    vi.stubEnv("VOXIS_EXPERIMENT_MEMORY_REVIEW", "on");
+    const first = stageMemoryCandidate(candidate({ memoryType: "Preference", content: "Case test fact." }));
+    const second = stageMemoryCandidate(candidate({ memoryType: " preference ", content: "Case test fact." }));
+
+    expect(second.duplicate).toBe(true);
+    expect(second.candidateId).toBe(first.candidateId);
+  });
+
+  it("keeps identical content distinct across memory types", () => {
+    vi.stubEnv("VOXIS_EXPERIMENT_MEMORY_REVIEW", "on");
+    const preference = stageMemoryCandidate(candidate({ memoryType: "Preference", content: "Shared content." }));
+    const fact = stageMemoryCandidate(candidate({ memoryType: "Fact", content: "Shared content." }));
+
+    expect(preference.duplicate).toBe(false);
+    expect(fact.duplicate).toBe(false);
+    expect(preference.candidateId).not.toBe(fact.candidateId);
+  });
+
+  it("does not reuse rejected or compatibility_failed candidates as duplicates", () => {
+    vi.stubEnv("VOXIS_EXPERIMENT_MEMORY_REVIEW", "on");
+
+    const rejected = stageMemoryCandidate(candidate({ content: "Previously rejected fact." }));
+    rejectMemoryCandidate({ req: req(), candidateId: rejected.candidateId });
+    const retriedAfterReject = stageMemoryCandidate(candidate({ content: "Previously rejected fact." }));
+    expect(retriedAfterReject.duplicate).toBe(false);
+
+    const failed = stageMemoryCandidate(candidate({ content: "Previously failed fact." }));
+    db.prepare(`
+      UPDATE memory_candidates
+      SET lifecycleStatus = 'compatibility_failed'
+      WHERE candidateId = ?
+    `).run(failed.candidateId);
+    const retriedAfterFailure = stageMemoryCandidate(candidate({ content: "Previously failed fact." }));
+    expect(retriedAfterFailure.duplicate).toBe(false);
+  });
+
+  it("reuses approved and compatibility_bypassed terminal candidate duplicates", () => {
+    vi.stubEnv("VOXIS_EXPERIMENT_MEMORY_REVIEW", "on");
+
+    const approved = stageMemoryCandidate(candidate({ content: "Approved terminal fact." }));
+    db.prepare(`
+      UPDATE memory_candidates
+      SET lifecycleStatus = 'approved', promotedMemoryId = 55
+      WHERE candidateId = ?
+    `).run(approved.candidateId);
+    const approvedDuplicate = stageMemoryCandidate(candidate({ content: "Approved terminal fact." }));
+    expect(approvedDuplicate).toMatchObject({ lifecycleStatus: "approved", promotedMemoryId: 55, duplicate: true });
+
+    const bypassed = stageMemoryCandidate(candidate({ content: "Bypassed terminal fact." }));
+    db.prepare(`
+      UPDATE memory_candidates
+      SET lifecycleStatus = 'compatibility_bypassed', promotedMemoryId = 56
+      WHERE candidateId = ?
+    `).run(bypassed.candidateId);
+    const bypassedDuplicate = stageMemoryCandidate(candidate({ content: "Bypassed terminal fact." }));
+    expect(bypassedDuplicate).toMatchObject({ lifecycleStatus: "compatibility_bypassed", promotedMemoryId: 56, duplicate: true });
+  });
+
+  it("returns an existing durable memory for a scoped normalized duplicate", () => {
+    vi.stubEnv("VOXIS_EXPERIMENT_MEMORY_REVIEW", "on");
+    const existingId = Number(db.prepare(`
+      INSERT INTO user_memory (userId, memoryType, content, importance)
+      VALUES (7, 'preference', 'User likes concise answers.', 7)
+    `).run().lastInsertRowid);
+    const staged = stageMemoryCandidate(candidate({ content: "  User   likes concise answers. " }));
+
+    const approved = approveMemoryCandidate({ req: req(), candidateId: staged.candidateId });
+
+    expect(approved).toMatchObject({ ok: true, lifecycleStatus: "approved", promotedMemoryId: existingId, durableDuplicate: true });
+    expect(db.prepare("SELECT COUNT(*) AS count FROM user_memory WHERE userId = 7").get().count).toBe(1);
+  });
+
+  it("rejects without changing durable memory", () => {
+    vi.stubEnv("VOXIS_EXPERIMENT_MEMORY_REVIEW", "on");
+    const staged = stageMemoryCandidate(candidate());
+
+    const rejected = rejectMemoryCandidate({ req: req(), candidateId: staged.candidateId });
+
+    expect(rejected).toMatchObject({ ok: true, lifecycleStatus: "rejected" });
+    expect(db.prepare("SELECT id FROM user_memory WHERE userId = 7").all()).toEqual([]);
+    expect(rejectMemoryCandidate({ req: req(), candidateId: staged.candidateId }).ok).toBe(false);
+  });
+
+  it("rolls back a failed promotion and records promotion_failed", () => {
+    vi.stubEnv("VOXIS_EXPERIMENT_MEMORY_REVIEW", "on");
+    const staged = stageMemoryCandidate(candidate());
+
+    const failed = approveMemoryCandidateWithHooks({
+      req: req(),
+      candidateId: staged.candidateId,
+      beforeLifecycleUpdate: () => {
+        throw new Error("Injected lifecycle update failure.");
+      },
+    });
+
+    expect(failed.lifecycleStatus).toBe("promotion_failed");
+    expect(failed.failureStateRecordingFailed).toBe(false);
+    expect(db.prepare("SELECT id FROM user_memory WHERE userId = 7").all()).toEqual([]);
+    expect(db.prepare("SELECT lifecycleStatus, retryCount FROM memory_candidates WHERE candidateId = ?").get(staged.candidateId))
+      .toMatchObject({ lifecycleStatus: "promotion_failed", retryCount: 1 });
+
+    const retried = approveMemoryCandidate({ req: req(), candidateId: staged.candidateId });
+    expect(retried).toMatchObject({ ok: true, lifecycleStatus: "approved" });
+    expect(db.prepare("SELECT id FROM user_memory WHERE userId = 7").all()).toHaveLength(1);
+  });
+
+  it("makes two competing approvals idempotent and creates one durable memory", () => {
+    vi.stubEnv("VOXIS_EXPERIMENT_MEMORY_REVIEW", "on");
+    const staged = stageMemoryCandidate(candidate());
+
+    const first = approveMemoryCandidate({ req: req(), candidateId: staged.candidateId });
+    const second = approveMemoryCandidate({ req: req(), candidateId: staged.candidateId });
+
+    expect(first.ok).toBe(true);
+    expect(second).toMatchObject({ ok: true, lifecycleStatus: "approved", idempotent: true });
+    expect(second.promotedMemoryId).toBe(first.promotedMemoryId);
+    expect(db.prepare("SELECT id FROM user_memory WHERE userId = 7").all()).toHaveLength(1);
+  });
+
+  it("uses independent processes for competing approvals", async () => {
+    vi.stubEnv("VOXIS_EXPERIMENT_MEMORY_REVIEW", "on");
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), "voxis-candidate-concurrency-"));
+    const file = path.join(directory, "candidate.sqlite");
+    await initializeConcurrencyDatabase(file);
+    const conn1 = new Database(file);
+    const conn2 = new Database(file);
+    try {
+      const staged = insertMemoryCandidate(candidate(), conn1);
+
+      const processes = [
+        startConcurrencyProcess(file, staged.candidate.candidateId, "approve"),
+        startConcurrencyProcess(file, staged.candidate.candidateId, "approve"),
+      ];
+      await Promise.all(processes.map((process) => process.ready));
+      processes.forEach((process) => process.release());
+      const [firstResult, secondResult] = await Promise.all(processes.map((process) => process.result));
+
+      expect(firstResult.ok).toBe(true);
+      expect(secondResult).toMatchObject({ ok: true, lifecycleStatus: "approved" });
+      expect(conn1.prepare("SELECT COUNT(*) AS count FROM user_memory").get().count).toBe(1);
+      expect(conn2.prepare("SELECT lifecycleStatus FROM memory_candidates WHERE candidateId = ?").get(staged.candidate.candidateId).lifecycleStatus).toBe("approved");
+    } finally {
+      conn1.close();
+      conn2.close();
+      fs.rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it("uses independent processes for an approval versus rejection race", async () => {
+    vi.stubEnv("VOXIS_EXPERIMENT_MEMORY_REVIEW", "on");
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), "voxis-candidate-race-"));
+    const file = path.join(directory, "candidate.sqlite");
+    await initializeConcurrencyDatabase(file);
+    const conn1 = new Database(file);
+    const conn2 = new Database(file);
+    try {
+      const staged = insertMemoryCandidate(candidate({ content: "Lifecycle race fact." }), conn1);
+
+      const processes = [
+        startConcurrencyProcess(file, staged.candidate.candidateId, "approve"),
+        startConcurrencyProcess(file, staged.candidate.candidateId, "reject"),
+      ];
+      await Promise.all(processes.map((process) => process.ready));
+      processes.forEach((process) => process.release());
+      const [approvalResult, rejectionResult] = await Promise.all(processes.map((process) => process.result));
+
+      const terminal = conn1.prepare("SELECT lifecycleStatus, promotedMemoryId FROM memory_candidates WHERE candidateId = ?").get(staged.candidate.candidateId);
+      const durableCount = conn1.prepare("SELECT COUNT(*) AS count FROM user_memory").get().count;
+      const acceptedResults = [approvalResult, rejectionResult].filter((result) => result.ok).length;
+
+      expect(acceptedResults).toBe(1);
+      expect(["approved", "rejected"]).toContain(terminal.lifecycleStatus);
+      expect(durableCount).toBe(terminal.lifecycleStatus === "approved" ? 1 : 0);
+    } finally {
+      conn1.close();
+      conn2.close();
+      fs.rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps identical user content distinct across memory types", () => {
+    vi.stubEnv("VOXIS_EXPERIMENT_MEMORY_REVIEW", "on");
+    db.prepare(`
+      INSERT INTO user_memory (userId, memoryType, content, importance)
+      VALUES (7, 'preference', 'Shared durable fact.', 7)
+    `).run();
+
+    const staged = stageMemoryCandidate(candidate({
+      memoryType: "fact",
+      content: "Shared durable fact.",
+    }));
+    approveMemoryCandidate({ req: req(), candidateId: staged.candidateId });
+
+    expect(db.prepare(`
+      SELECT memoryType FROM user_memory WHERE userId = 7 AND content = 'Shared durable fact.' ORDER BY id
+    `).all()).toEqual([{ memoryType: "preference" }, { memoryType: "fact" }]);
+  });
+
+  it("keeps identical personality content distinct across memory types", () => {
+    vi.stubEnv("VOXIS_EXPERIMENT_MEMORY_REVIEW", "on");
+    db.prepare(`
+      INSERT INTO personality_memory (personalityId, memoryType, content, importance)
+      VALUES (42, 'preference', 'Shared persona fact.', 7)
+    `).run();
+
+    const staged = stageMemoryCandidate(candidate({
+      targetType: "personality",
+      targetId: 42,
+      memoryType: "fact",
+      content: "Shared persona fact.",
+    }));
+    approveMemoryCandidate({ req: req(), candidateId: staged.candidateId });
+
+    expect(db.prepare(`
+      SELECT memoryType FROM personality_memory WHERE personalityId = 42 AND content = 'Shared persona fact.' ORDER BY id
+    `).all()).toEqual([{ memoryType: "preference" }, { memoryType: "fact" }]);
+  });
+
+  it("allows admin approval only when the target personality exists", () => {
+    vi.stubEnv("VOXIS_EXPERIMENT_MEMORY_REVIEW", "on");
+    vi.stubEnv("VOXIS_LOCAL", "true");
+    const staged = stageMemoryCandidate(candidate({
+      targetType: "personality",
+      targetId: 42,
+      content: "Admin existing persona fact.",
+      memoryType: "fact",
+    }));
+
+    const approved = approveMemoryCandidate({
+      req: { voxisUser: { id: 99 }, clerkUserId: "admin_99" },
+      candidateId: staged.candidateId,
+    });
+
+    const nonexistent = stageMemoryCandidate(candidate({
+      targetType: "personality",
+      targetId: 404,
+      content: "Admin missing persona fact.",
+      memoryType: "fact",
+    }));
+    const blocked = approveMemoryCandidate({
+      req: { voxisUser: { id: 99 }, clerkUserId: "admin_99" },
+      candidateId: nonexistent.candidateId,
+    });
+
+    expect(approved.ok).toBe(true);
+    expect(blocked).toMatchObject({ ok: false, statusCode: 404 });
+  });
+
+  it("stores unavailable source-turn provenance as SQL NULL", () => {
+    vi.stubEnv("VOXIS_EXPERIMENT_MEMORY_REVIEW", "on");
+    const staged = stageMemoryCandidate(candidate({ sourceTurnId: null }));
+
+    expect(staged.lifecycleStatus).toBe("pending");
+    const row = db.prepare("SELECT sourceTurnId FROM memory_candidates WHERE candidateId = ?").get(staged.candidateId);
+    expect(row.sourceTurnId).toBeNull();
+  });
+
+  it("rejects persona approval without target ownership", () => {
+    vi.stubEnv("VOXIS_EXPERIMENT_MEMORY_REVIEW", "on");
+    const staged = stageMemoryCandidate(candidate({
+      targetType: "personality",
+      targetId: 42,
+      content: "Persona fact.",
+      memoryType: "fact",
+    }));
+
+    const result = approveMemoryCandidate({
+      req: { voxisUser: { id: 99 }, clerkUserId: "user_99" },
+      candidateId: staged.candidateId,
+    });
+
+    expect(result.ok).toBe(false);
+    expect(result.statusCode).toBe(404);
+  });
+
+  it("rejects user approval for another user", () => {
+    vi.stubEnv("VOXIS_EXPERIMENT_MEMORY_REVIEW", "on");
+    const staged = stageMemoryCandidate(candidate());
+
+    const result = approveMemoryCandidate({
+      req: { voxisUser: { id: 99 }, clerkUserId: "user_99" },
+      candidateId: staged.candidateId,
+    });
+
+    expect(result.ok).toBe(false);
+    expect(result.statusCode).toBe(404);
+  });
+
+  it("preserves persona and user candidate modality and source turn metadata", () => {
+    vi.stubEnv("VOXIS_EXPERIMENT_MEMORY_REVIEW", "on");
+    const user = stageMemoryCandidate(candidate({ sourceModality: "text", sourceTurnId: "text-turn" }));
+    const persona = stageMemoryCandidate(candidate({
+      targetType: "personality",
+      targetId: 42,
+      content: "Test Persona likes exact data.",
+      memoryType: "fact",
+      sourceModality: "voice",
+      sourceTurnId: "voice-turn",
+    }));
+
+    expect(db.prepare("SELECT sourceModality, sourceTurnId FROM memory_candidates WHERE candidateId = ?").get(user.candidateId))
+      .toEqual({ sourceModality: "text", sourceTurnId: "text-turn" });
+    expect(db.prepare("SELECT sourceModality, sourceTurnId FROM memory_candidates WHERE candidateId = ?").get(persona.candidateId))
+      .toEqual({ sourceModality: "voice", sourceTurnId: "voice-turn" });
+  });
+});

@@ -29,3 +29,7 @@ export function isMemoryLayersEnabled() {
 export function isInfluenceNotesEnabled() {
   return enabled("VOXIS_INFLUENCE_NOTES");
 }
+
+export function isMemoryCandidateReviewEnabled() {
+  return enabled("VOXIS_EXPERIMENT_MEMORY_REVIEW");
+}

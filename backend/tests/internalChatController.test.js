@@ -18,6 +18,7 @@ const mockGetRecentChatMessagesForUser = vi.fn();
 const mockSearchRawChatHistory = vi.fn();
 const mockUpsertUserMemoryWithEmbedding = vi.fn();
 const mockExtractUserMemoriesFromMessage = vi.fn();
+const mockStageExtractedUserMemoryCandidates = vi.fn();
 const mockGetLatestModeForUserPersonality = vi.fn(() => null);
 const mockRetrieveVisualObservations = vi.fn();
 const mockCaptureStructuredVisionObservations = vi.fn();
@@ -51,6 +52,7 @@ vi.mock("../models/userMemoryModel.js", () => ({
 vi.mock("../services/userMemoryService.js", () => ({
   buildUserMemoryPromptSection: (...args) => mockBuildUserMemoryPromptSection(...args),
   extractUserMemoriesFromMessage: (...args) => mockExtractUserMemoriesFromMessage(...args),
+  stageExtractedUserMemoryCandidates: (...args) => mockStageExtractedUserMemoryCandidates(...args),
 }));
 
 vi.mock("../services/llmService.js", () => ({
@@ -268,12 +270,12 @@ describe("internalChatHandler", () => {
 
     expect(res.statusCode).toBe(200);
     await new Promise((resolve) => setImmediate(resolve));
-    expect(mockUpsertUserMemoryWithEmbedding).toHaveBeenCalledWith(
-      7,
-      "User prefers concise replies",
-      "preference",
-      7,
-    );
+    expect(mockStageExtractedUserMemoryCandidates).toHaveBeenCalledWith({
+      userId: 7,
+      message: "Do you remember how I like replies?",
+      sourceModality: "voice",
+      sourceTurnId: expect.any(String),
+    });
     expect(mockSearchRawChatHistory).toHaveBeenCalledWith(7, 7, "Do you remember how I like replies?", 3);
     const [llmMessages] = mockGenerateChatCompletionWithMeta.mock.calls[0];
     expect(llmMessages.some((message) => String(message.content).includes("RECALLED PAST CONVERSATION MOMENTS"))).toBe(true);

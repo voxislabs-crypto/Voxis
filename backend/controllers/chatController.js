@@ -75,7 +75,7 @@ import {
 } from "../models/userMemoryModel.js";
 import {
   buildUserMemoryPromptSection,
-  extractUserMemoriesFromMessage,
+  stageExtractedUserMemoryCandidates,
 } from "../services/userMemoryService.js";
 import {
   LIVE_VISION_CONTEXT_PROMPT,
@@ -2310,6 +2310,8 @@ export async function chatHandler(req, res, next) {
             assistantReply: reply,
             existingFacts: memoryFacts,
             memoryLimit: MEMORY_MAX,
+            sourceModality: "text",
+            sourceTurnId: canonicalTurnId,
           });
 
           stream.write("debug", {
@@ -2352,15 +2354,12 @@ export async function chatHandler(req, res, next) {
 
       if (policy.userId) {
         try {
-          const inferredUserMemories = extractUserMemoriesFromMessage(message);
-          for (const memory of inferredUserMemories) {
-            await upsertUserMemoryWithEmbedding(
-              policy.userId,
-              memory.content,
-              memory.memoryType,
-              memory.importance,
-            );
-          }
+          const inferredUserMemories = stageExtractedUserMemoryCandidates({
+            userId: policy.userId,
+            message,
+            sourceModality: "text",
+            sourceTurnId: canonicalTurnId,
+          });
 
           stream.write("debug", {
             phase: "user-memory-write",
@@ -2428,6 +2427,8 @@ export async function chatHandler(req, res, next) {
           assistantReply: reply,
           existingFacts: memoryFacts,
           memoryLimit: MEMORY_MAX,
+          sourceModality: "text",
+          sourceTurnId: canonicalTurnId,
         }).catch((err) => {
           console.warn("[Chat] memory extraction failed (non-fatal)", {
             personalityId,
@@ -2440,15 +2441,12 @@ export async function chatHandler(req, res, next) {
     if (policy.userId) {
       setImmediate(async () => {
         try {
-          const inferredUserMemories = extractUserMemoriesFromMessage(message);
-          for (const memory of inferredUserMemories) {
-            await upsertUserMemoryWithEmbedding(
-              policy.userId,
-              memory.content,
-              memory.memoryType,
-              memory.importance,
-            );
-          }
+          stageExtractedUserMemoryCandidates({
+            userId: policy.userId,
+            message,
+            sourceModality: "text",
+            sourceTurnId: canonicalTurnId,
+          });
         } catch (err) {
           console.warn("[Chat] user memory extraction failed (non-fatal)", {
             personalityId,

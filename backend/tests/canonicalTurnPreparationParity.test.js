@@ -153,6 +153,7 @@ vi.mock("../services/visualMemoryService.js", () => ({
 vi.mock("../services/userMemoryService.js", () => ({
   buildUserMemoryPromptSection: () => "",
   extractUserMemoriesFromMessage: () => [],
+  stageExtractedUserMemoryCandidates: () => [],
 }));
 vi.mock("../services/personalityMemoryWrite.js", () => ({ writeExtractedPersonalityMemories: vi.fn(async () => []) }));
 vi.mock("../services/preferencesService.js", () => ({

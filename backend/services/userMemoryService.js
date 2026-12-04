@@ -1,4 +1,5 @@
 import { extractUserEmotionalPreferences } from "./preferencesService.js";
+import { stageMemoryCandidate } from "./memoryCandidateService.js";
 import { hasPotentialPii } from "./memoryPrivacy.js";
 
 function normalizeWhitespace(text) {
@@ -20,6 +21,7 @@ export function extractUserMemoriesFromMessage(message) {
       memoryType: "preference",
       content: `User likes ${normalizeWhitespace(likeMatch[1]).replace(/[.!?]+$/, "")}`,
       importance: 7,
+      provenanceClass: "explicit",
     });
   }
 
@@ -29,6 +31,7 @@ export function extractUserMemoriesFromMessage(message) {
       memoryType: "preference",
       content: `User dislikes ${normalizeWhitespace(dislikeMatch[1]).replace(/[.!?]+$/, "")}`,
       importance: 7,
+      provenanceClass: "explicit",
     });
   }
 
@@ -38,6 +41,7 @@ export function extractUserMemoriesFromMessage(message) {
       memoryType: "preference",
       content: `User's favorite ${normalizeWhitespace(favoriteMatch[1])} is ${normalizeWhitespace(favoriteMatch[2]).replace(/[.!?]+$/, "")}`,
       importance: 8,
+      provenanceClass: "explicit",
     });
   }
 
@@ -49,6 +53,7 @@ export function extractUserMemoriesFromMessage(message) {
         memoryType: "fact",
         content: `User says they are ${statement}`,
         importance: 5,
+        provenanceClass: "explicit",
       });
     }
   }
@@ -59,6 +64,7 @@ export function extractUserMemoriesFromMessage(message) {
       memoryType: "long_term_goal",
       content: `User wants to ${normalizeWhitespace(longTermGoalMatch[1]).replace(/[.!?]+$/, "")}`,
       importance: 6,
+      provenanceClass: "explicit",
     });
   }
 
@@ -70,7 +76,7 @@ export function extractUserMemoriesFromMessage(message) {
       (c) => c.content.toLowerCase().includes(item.content.toLowerCase().slice(5, 40)),
     );
     if (!alreadyCovered) {
-      candidates.push(item);
+      candidates.push({ ...item, provenanceClass: "inferred" });
     }
   }
 
@@ -81,6 +87,39 @@ export function extractUserMemoriesFromMessage(message) {
     }))
     .filter((item) => item.content && !hasPotentialPii(item.content))
     .slice(0, 4);
+}
+
+export function stageExtractedUserMemoryCandidates({
+  userId,
+  message,
+  sourceModality = "text",
+  sourceTurnId,
+} = {}) {
+  const numericUserId = Number(userId);
+  if (!Number.isInteger(numericUserId) || numericUserId <= 0) return [];
+  const turnId = typeof sourceTurnId === "string" && sourceTurnId.trim()
+    ? sourceTurnId.trim()
+    : null;
+
+  return extractUserMemoriesFromMessage(message).map((item) => {
+    const candidate = stageMemoryCandidate({
+      targetType: "user",
+      targetId: numericUserId,
+      content: item.content,
+      memoryType: item.memoryType,
+      importance: item.importance,
+      sourceModality,
+      sourceTurnId: turnId,
+      extractorName: "userMemoryService",
+      extractorVersion: "1",
+      confidence: null,
+      provenanceClass: item.provenanceClass === "inferred" ? "inferred" : "explicit",
+      evidenceSummary: turnId
+        ? `Extracted from user ${sourceModality} turn ${turnId}.`
+        : `Extracted from user ${sourceModality} input; source turn provenance is unavailable.`,
+    });
+    return { ...item, candidate };
+  });
 }
 
 export function buildUserMemoryPromptSection(userMemories = []) {

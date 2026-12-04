@@ -5,7 +5,9 @@ import { applyDualRegulatorSchema } from "../services/dualRegulatorSchema.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-const databasePath = path.join(__dirname, "..", "voxis.sqlite");
+const databasePath = process.env.VOXIS_SQLITE_PATH
+  ? path.resolve(process.env.VOXIS_SQLITE_PATH)
+  : path.join(__dirname, "..", "voxis.sqlite");
 
 const db = new Database(databasePath);
 
@@ -18,7 +20,16 @@ function hasColumn(tableName, columnName) {
 
 function ensureColumn(tableName, columnName, definition) {
   if (!hasColumn(tableName, columnName)) {
-    db.exec(`ALTER TABLE ${tableName} ADD COLUMN ${columnName} ${definition}`);
+    try {
+      db.exec(`ALTER TABLE ${tableName} ADD COLUMN ${columnName} ${definition}`);
+    } catch (error) {
+      // When multiple processes bootstrap simultaneously, one may add the column
+      // between the check and ALTER TABLE in another process.
+      if (hasColumn(tableName, columnName)) {
+        return;
+      }
+      throw error;
+    }
   }
 }
 
@@ -284,6 +295,54 @@ db.exec(`
 db.exec(`
   CREATE INDEX IF NOT EXISTS idx_user_memory_user_id
   ON user_memory (userId, importance DESC, id DESC)
+`);
+
+db.exec(`
+  CREATE TABLE IF NOT EXISTS memory_candidates (
+    candidateId TEXT PRIMARY KEY,
+    targetType TEXT NOT NULL,
+    targetId INTEGER NOT NULL,
+    content TEXT NOT NULL,
+    normalizedContent TEXT NOT NULL,
+    memoryType TEXT NOT NULL DEFAULT 'note',
+    importance INTEGER NOT NULL DEFAULT 5,
+    sourceModality TEXT NOT NULL,
+    sourceTurnId TEXT,
+    extractorName TEXT NOT NULL,
+    extractorVersion TEXT NOT NULL DEFAULT '1',
+    confidence REAL,
+    provenanceClass TEXT NOT NULL DEFAULT 'unknown',
+    evidenceSummary TEXT NOT NULL DEFAULT '',
+    lifecycleStatus TEXT NOT NULL DEFAULT 'pending',
+    promotedMemoryId INTEGER,
+    retryCount INTEGER NOT NULL DEFAULT 0,
+    lastError TEXT NOT NULL DEFAULT '',
+    createdAt TEXT NOT NULL,
+    resolvedAt TEXT,
+    duplicateHash TEXT NOT NULL
+  )
+`);
+
+ensureColumn("memory_candidates", "resolvedAt", "TEXT");
+ensureColumn("memory_candidates", "duplicateHash", "TEXT NOT NULL DEFAULT ''");
+ensureColumn("memory_candidates", "promotedMemoryId", "INTEGER");
+ensureColumn("memory_candidates", "retryCount", "INTEGER NOT NULL DEFAULT 0");
+ensureColumn("memory_candidates", "lastError", "TEXT NOT NULL DEFAULT ''");
+ensureColumn("memory_candidates", "confidence", "REAL");
+
+db.exec(`
+  CREATE INDEX IF NOT EXISTS idx_memory_candidates_target_status
+  ON memory_candidates (targetType, targetId, lifecycleStatus)
+`);
+
+db.exec(`
+  CREATE INDEX IF NOT EXISTS idx_memory_candidates_duplicate
+  ON memory_candidates (targetType, targetId, memoryType, duplicateHash)
+`);
+
+db.exec(`
+  CREATE INDEX IF NOT EXISTS idx_memory_candidates_source_turn
+  ON memory_candidates (sourceTurnId)
 `);
 
 db.exec(`

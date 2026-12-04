@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const extractMemoryFacts = vi.fn();
 const upsertMemoryFactWithEmbedding = vi.fn();
 const pruneMemory = vi.fn();
+const stageMemoryCandidate = vi.fn(() => ({ lifecycleStatus: "compatibility_bypassed" }));
 
 vi.mock("../services/llmService.js", () => ({
   extractMemoryFacts,
@@ -13,6 +14,10 @@ vi.mock("../models/memoryModel.js", () => ({
   pruneMemory,
 }));
 
+vi.mock("../services/memoryCandidateService.js", () => ({
+  stageMemoryCandidate,
+}));
+
 const { writeExtractedPersonalityMemories } = await import("../services/personalityMemoryWrite.js");
 
 describe("writeExtractedPersonalityMemories", () => {
@@ -21,6 +26,8 @@ describe("writeExtractedPersonalityMemories", () => {
     upsertMemoryFactWithEmbedding.mockReset();
     pruneMemory.mockReset();
     upsertMemoryFactWithEmbedding.mockResolvedValue(1);
+    stageMemoryCandidate.mockReset();
+    stageMemoryCandidate.mockReturnValue({ lifecycleStatus: "compatibility_bypassed" });
   });
 
   it("writes extracted facts and prunes when any were saved", async () => {
@@ -44,7 +51,14 @@ describe("writeExtractedPersonalityMemories", () => {
       ],
       existingFacts: [],
     });
-    expect(upsertMemoryFactWithEmbedding).toHaveBeenCalledWith(7, "likes rain", "user_pref", 6);
+    expect(stageMemoryCandidate).toHaveBeenCalledWith(expect.objectContaining({
+      targetType: "personality",
+      targetId: 7,
+      content: "likes rain",
+      memoryType: "user_pref",
+      importance: 6,
+      sourceModality: "text",
+    }));
     expect(pruneMemory).toHaveBeenCalledWith(7, 50);
     expect(facts).toHaveLength(1);
   });

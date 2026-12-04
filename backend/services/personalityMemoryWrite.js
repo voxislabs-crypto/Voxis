@@ -1,5 +1,6 @@
-import { pruneMemory, upsertMemoryFactWithEmbedding } from "../models/memoryModel.js";
+import { pruneMemory } from "../models/memoryModel.js";
 import { extractMemoryFacts } from "./llmService.js";
+import { stageMemoryCandidate } from "./memoryCandidateService.js";
 
 export const PERSONALITY_MEMORY_LIMIT = 50;
 
@@ -13,6 +14,8 @@ export async function writeExtractedPersonalityMemories({
   assistantReply,
   existingFacts = [],
   memoryLimit = PERSONALITY_MEMORY_LIMIT,
+  sourceModality = "text",
+  sourceTurnId,
 }) {
   const newFacts = await extractMemoryFacts({
     personality,
@@ -23,16 +26,34 @@ export async function writeExtractedPersonalityMemories({
     existingFacts,
   });
 
+  let compatibilityWrites = 0;
+  const turnId = typeof sourceTurnId === "string" && sourceTurnId.trim()
+    ? sourceTurnId.trim()
+    : null;
+
   for (const fact of newFacts) {
-    await upsertMemoryFactWithEmbedding(
-      personalityId,
-      fact.content,
-      fact.memoryType,
-      fact.importance,
-    );
+    const staged = stageMemoryCandidate({
+      targetType: "personality",
+      targetId: personalityId,
+      content: fact.content,
+      memoryType: fact.memoryType,
+      importance: fact.importance,
+      sourceModality,
+      sourceTurnId: turnId,
+      extractorName: "llmService.extractMemoryFacts",
+      extractorVersion: "1",
+      confidence: null,
+      provenanceClass: "inferred",
+      evidenceSummary: turnId
+        ? `Extracted from ${sourceModality} turn ${turnId} and existing persona memory context.`
+        : `Extracted from ${sourceModality} input; source turn provenance is unavailable.`,
+    });
+    if (staged.lifecycleStatus === "compatibility_bypassed") {
+      compatibilityWrites += 1;
+    }
   }
 
-  if (newFacts.length > 0) {
+  if (compatibilityWrites > 0) {
     pruneMemory(personalityId, memoryLimit);
   }
 

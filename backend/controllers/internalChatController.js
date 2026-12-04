@@ -8,14 +8,14 @@ import {
 } from "../models/chatModel.js";
 import { getPersonalityById } from "../models/personalityModel.js";
 import { getRelevantPersonalityMemory } from "../models/memoryModel.js";
-import { getRelevantUserMemory, upsertUserMemoryWithEmbedding } from "../models/userMemoryModel.js";
+import { getRelevantUserMemory } from "../models/userMemoryModel.js";
 import {
   buildPersonaPromptPackage,
   generateChatCompletionWithMeta,
 } from "../services/llmService.js";
 import {
   buildUserMemoryPromptSection,
-  extractUserMemoriesFromMessage,
+  stageExtractedUserMemoryCandidates,
 } from "../services/userMemoryService.js";
 import {
   captureStructuredVisionObservations,
@@ -695,20 +695,19 @@ export function finishAdvancedChatTurn(prepared, reply, userMessageId, assistant
   if (!prepared.visionFramesAttached) {
     setImmediate(() => {
       if (prepared.moodUserId) {
-        const inferredUserMemories = extractUserMemoriesFromMessage(prepared.queryText);
-        Promise.all(inferredUserMemories.map((memory) => (
-          upsertUserMemoryWithEmbedding(
-            prepared.moodUserId,
-            memory.content,
-            memory.memoryType,
-            memory.importance,
-          )
-        ))).catch((error) => {
+        try {
+          stageExtractedUserMemoryCandidates({
+            userId: prepared.moodUserId,
+            message: prepared.queryText,
+            sourceModality: "voice",
+            sourceTurnId: prepared.canonicalTurn?.turn?.turnId || null,
+          });
+        } catch (error) {
           console.warn("[InternalChat] user memory extraction failed (non-fatal)", {
             personalityId: prepared.personalityId,
             error: error?.message || error,
           });
-        });
+        }
       }
       writeExtractedPersonalityMemories({
         personality: prepared.personality,
@@ -716,6 +715,8 @@ export function finishAdvancedChatTurn(prepared, reply, userMessageId, assistant
         userMessage: prepared.queryText,
         assistantReply: reply,
         existingFacts: prepared.memoryFacts,
+        sourceModality: "voice",
+        sourceTurnId: prepared.canonicalTurn?.turn?.turnId || null,
       }).catch((error) => {
         console.warn("[internal-chat] memory extraction failed (non-fatal)", {
           personalityId: prepared.personalityId,
