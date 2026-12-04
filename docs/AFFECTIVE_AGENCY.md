@@ -32,9 +32,10 @@ In ordinary conversation, the persona stays in character and does not volunteer 
 ## Roadmap
 
 1. **Deeper contextual appraisal:** the current layer records the rule-classified cue and persona reading. Next, represent what the persona thinks mattered, its uncertainty, and what evidence could change that interpretation. Keep appraisal distinct from stored factual memory.
-2. **Attention and choice:** let affect and appraisal influence what the persona notices and which conversational action it chooses, without forcing a fixed emotional performance.
-3. **Continuity:** test accumulation, conflict, de-escalation, and carryover across turns and modalities.
-4. **Evaluation:** use paired-persona scenarios where identical events lead to distinct, personality-consistent reactions; separately test direct consciousness questions for honest disclosure.
+2. **Elapsed-time dynamics:** calculate recovery and idle affect changes from wall-clock elapsed time, not the number of user turns or cognition-loop runs. Apply one persisted timestamp consistently to mood recovery, stress, emotional drift, and idle grudges.
+3. **Attention and choice:** extend beyond prompt guidance if testing shows value, letting affect and appraisal influence retrieval/attention without overriding factual relevance or forcing emotional performance.
+4. **Continuity:** test accumulation, conflict, de-escalation, and carryover across turns and modalities.
+5. **Evaluation:** use paired-persona scenarios where identical events lead to distinct, personality-consistent reactions; separately test direct consciousness questions for honest disclosure.
 
 ## Non-Goals
 
@@ -54,3 +55,10 @@ In ordinary conversation, the persona stays in character and does not volunteer 
 - Focused persistence command: `cd /workspaces/Voxis/backend && npx vitest run tests/moodModel.test.js` — 1 file, 5 passed, 0 failed.
 - Affective mood command: `cd /workspaces/Voxis/backend && npx vitest run tests/moodEngine.test.js` — 1 file, 38 passed, 0 failed.
 - Integrated command: `cd /workspaces/Voxis/backend && npx vitest run tests/moodEngine.test.js tests/moodModel.test.js tests/personaIdentity.test.js tests/llmService.test.js tests/voiceGuardrails.test.js tests/internalChatController.test.js tests/voiceTurn.test.js tests/responseStrategy.test.js` — 8 files, 133 passed, 1 failed. The sole failure is the Reginald DB lookup fixture described above.
+
+## Milestone 3: Attention and Expressive Choice
+
+- Implicit affect context directs the persona to examine available conversation, relevant memories, relationships, and goals for the stakes behind an appraisal; it prohibits invented evidence and encourages multiple interpretations when uncertain.
+- Affect is explicitly context rather than a dialogue command. The persona chooses whether to express, ask, answer, hold, challenge, redirect, soften, revise, or leave the state unspoken.
+- The mood prompt regression suite passed 38/38. Integrated affect, persistence, identity, LLM, voice, and response-strategy suites passed 133/134 across 8 files; the sole failure remains the Reginald DB lookup fixture.
+- Attention currently operates over context already retrieved for the turn. Affect-driven memory retrieval/ranking is deferred until evidence shows it improves recall without distorting factual relevance.

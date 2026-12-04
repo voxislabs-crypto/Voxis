@@ -498,6 +498,9 @@ describe("moodToPromptFragment — emotional authenticity rule injection", () =>
       expect(fragment).toContain("PRIVATE AFFECTIVE CONTEXT");
       expect(fragment).toContain("bristling sarcasm");
       expect(fragment).toContain("sarcasm");
+      expect(fragment).toContain("available conversation, relevant memories, and goals");
+      expect(fragment).toContain("keep multiple interpretations open");
+      expect(fragment).toContain("Choose whether to express, ask, answer, hold, challenge, redirect, soften, revise, or leave the state unspoken");
       expect(fragment).not.toContain("V -0.5");
       expect(fragment).not.toContain("Active signal:");
       expect(fragment).not.toContain("Intensity band:");

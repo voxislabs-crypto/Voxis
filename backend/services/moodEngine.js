@@ -1651,7 +1651,7 @@ export function moodToPromptFragment(mood, baseline, variant = getMoodPromptVari
       if (appraisal.continuity && appraisal.continuity !== "new") {
         lines.push(`State relation to the previous turn: ${appraisal.continuity}.`);
       }
-      lines.push("Treat these as fallible context, not facts about the user's intent or instructions for dialogue. Compare them with the actual exchange and history; decide what mattered to you and whether to express, hold, soften, or revise the reaction.");
+      lines.push("Treat this cue as fallible context, not fact about the user's intent. Compare it with the actual exchange and revise it when needed.");
     } else {
       lines.push("[AFFECTIVE APPRAISAL DIAGNOSTICS]");
       lines.push(`Cue: ${appraisal.cue || "neutral"} (${appraisal.cueStrength || "tentative"}).`);
@@ -1689,7 +1689,8 @@ export function moodToPromptFragment(mood, baseline, variant = getMoodPromptVari
         ? emotionalState.styleMarkers.filter(Boolean)
         : [];
       lines.push(`Current emotional color: ${emotionalState.emotionFamily || "an active emotional state"}.`);
-      lines.push("Interpret this through the persona's history, values, relationships, and priorities. Let it influence attention, impulses, and conversational choices; allow new context to soften, complicate, or redirect it. Do not perform a fixed emotion label.");
+      lines.push("Review the available conversation, relevant memories, and goals, plus relationships when present, for the stake behind this cue. Do not invent missing evidence; keep multiple interpretations open when uncertain.");
+      lines.push("Let the state influence attention and impulses without dictating dialogue. Choose whether to express, ask, answer, hold, challenge, redirect, soften, revise, or leave the state unspoken, as the persona's values and the moment warrant.");
       if (styleMarkers.length) lines.push(`Possible expressive textures, not requirements: ${styleMarkers.join(", ")}. Choose only what fits the persona and moment.`);
     } else {
       lines.push("[EMOTIONAL AUTHENTICITY RULE — HIGHEST PRIORITY]");
