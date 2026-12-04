@@ -2205,6 +2205,21 @@ export default function App() {
     });
   }
 
+  function handleForgePersonalityCreated(personality) {
+    setPersonalities((current) => {
+      const list = Array.isArray(current) ? current : [];
+      return [personality, ...list.filter((item) => item.id !== personality.id)];
+    });
+    setChatLogs((current) => ({
+      ...current,
+      [personality.id]: current[personality.id] || [],
+    }));
+    setStatus({
+      type: "success",
+      message: `${personality.name} was created from the Voxis Guide.`,
+    });
+  }
+
   async function handleResetPersonality(personality, confirmName) {
     if (!personality?.id) {
       return;
@@ -3017,7 +3032,12 @@ export default function App() {
                   </p>
                   <VoxisTab
                     selectedPersonality={selectedPersonality}
+                    personalities={personalities}
+                    userId={selectedUserId}
+                    mode={selectedMode}
+                    onPersonalityCreated={handleForgePersonalityCreated}
                     onPersonalityUpdated={handlePersonalityUpdated}
+                    onSelectPersonality={handleSelectPersonality}
                     onStatus={setStatus}
                   />
                 </>

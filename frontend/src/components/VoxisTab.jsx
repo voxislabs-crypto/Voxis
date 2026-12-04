@@ -898,6 +898,81 @@ const forgeStyles = `
     min-height: 1.5em;
   }
 
+  .guide-turn-list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    max-height: 280px;
+    overflow-y: auto;
+    padding: 2px 6px 4px 0;
+    scrollbar-width: thin;
+  }
+
+  .guide-turn {
+    width: fit-content;
+    max-width: min(88%, 760px);
+    padding: 9px 12px;
+    border: 1px solid rgba(38, 255, 255, 0.18);
+    border-radius: 12px;
+    background: rgba(5, 14, 24, 0.72);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+
+  .guide-turn.is-user {
+    align-self: flex-end;
+    border-color: rgba(255, 43, 214, 0.28);
+    background: rgba(72, 15, 58, 0.35);
+  }
+
+  .guide-turn-speaker {
+    display: block;
+    margin-bottom: 3px;
+    color: #26ffff;
+    font-size: 0.62rem;
+    font-weight: 700;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+  }
+
+  .guide-turn.is-user .guide-turn-speaker {
+    color: #ff8be6;
+  }
+
+  .guide-turn[data-status="thinking"] .guide-turn-content {
+    color: rgba(245, 233, 255, 0.58);
+  }
+
+  .forge-mode-switch {
+    display: inline-flex;
+    gap: 3px;
+    padding: 3px;
+    border: 1px solid rgba(38, 255, 255, 0.2);
+    border-radius: 9px;
+    background: rgba(1, 8, 18, 0.62);
+  }
+
+  .forge-mode-switch button {
+    border: 0;
+    border-radius: 6px;
+    padding: 6px 9px;
+    background: transparent;
+    color: rgba(245, 233, 255, 0.65);
+    cursor: pointer;
+    font-size: 0.68rem;
+  }
+
+  .forge-mode-switch button[aria-pressed="true"] {
+    background: rgba(38, 255, 255, 0.14);
+    color: #a9ffff;
+  }
+
+  .forge-session-status {
+    color: rgba(245, 233, 255, 0.68);
+    font-size: 0.68rem;
+    letter-spacing: 0.08em;
+  }
+
   .persona-echo-body.is-thinking::after {
     content: "";
     display: inline-block;
@@ -1759,6 +1834,7 @@ function OrbitalArray({
 
 export default function VoxisTab({
   selectedPersonality: personality,
+  onPersonalityCreated,
   onPersonalityUpdated,
   onSelectPersonality,
   personalities = [],
@@ -1772,6 +1848,7 @@ export default function VoxisTab({
   const [refinePrompt, setRefinePrompt] = useState("");
   const [checkedRefinements, setCheckedRefinements] = useState(new Set());
   const [inputValue, setInputValue] = useState("");
+  const [guideTurns, setGuideTurns] = useState([]);
   const inputRef = useRef(null);
   const [listening, setListening] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -1793,14 +1870,21 @@ export default function VoxisTab({
   const [shiftApplying, setShiftApplying] = useState(false);
   const [recentGuideActions, setRecentGuideActions] = useState([]);
   const [isCreatingPersona, setIsCreatingPersona] = useState(false);
+  const [isModifyingPersona, setIsModifyingPersona] = useState(false);
   const [previewCreationSpec, setPreviewCreationSpec] = useState(null);
+  const isCreatingPersonaRef = useRef(false);
+  const isModifyingPersonaRef = useRef(false);
+  const voiceTranscriptRef = useRef("");
+  isCreatingPersonaRef.current = isCreatingPersona;
+  isModifyingPersonaRef.current = isModifyingPersona;
 
   // Reset create mode when a persona is selected externally
   useEffect(() => {
-    if (personality && isCreatingPersona) {
+    if (personality && (isCreatingPersona || isModifyingPersona)) {
       setIsCreatingPersona(false);
+      setIsModifyingPersona(false);
     }
-  }, [personality]);
+  }, [personality, isCreatingPersona, isModifyingPersona]);
 
   useEffect(() => {
     if (!pendingGuideAction) {
@@ -2298,7 +2382,25 @@ export default function VoxisTab({
   const sendForgeMessage = async (message, options = {}) => {
     const text = message.trim();
     if (!text) return;
-    // Guide mode can work without a selected personality (for pure creation)
+    const taskMode = options.taskMode
+      || (options.createMode === true || isCreatingPersonaRef.current
+        ? "create"
+        : isModifyingPersonaRef.current ? "modify" : "auto");
+    const userTurnId = `user-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+    const assistantTurnId = `assistant-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+
+    setGuideTurns((current) => [
+      ...current,
+      ...(options.displayUserMessage === false
+        ? []
+        : [{ id: userTurnId, role: "user", content: text, status: "complete" }]),
+      { id: assistantTurnId, role: "assistant", content: "", status: "thinking" },
+    ].slice(-30));
+    const updateAssistantTurn = (content, status = "streaming") => {
+      setGuideTurns((current) => current.map((turn) => (
+        turn.id === assistantTurnId ? { ...turn, content, status } : turn
+      )));
+    };
 
     if (echoAbortRef.current) {
       try {
@@ -2311,9 +2413,6 @@ export default function VoxisTab({
     echoAbortRef.current = controller;
 
     stopSpeaking();
-    if (!isCreatingPersona) {
-      setEcho({ name: "Voxis", body: "Hi. I'm Voxis — your personality architect and cognitive companion. I can help you create new personas from scratch through conversation, or modify existing ones (like making Rick more sarcastic). What would you like to build or change today?", error: false });
-    }
     setEchoStreaming(true);
     let finalReply = "";
     let finalRefinementSuggestions = [];
@@ -2331,7 +2430,7 @@ export default function VoxisTab({
           guideMode: true,           // Use the special Voxis guide meta-persona
           useVoxisGuide: true,
           recentGuideActions: recentGuideActions.slice(-5),
-          createMode: isCreatingPersona,
+          createMode: taskMode === "create",
           // Better context passing for the guide
           allPersonas: personalities.map(p => ({
             id: p.id,
@@ -2339,7 +2438,7 @@ export default function VoxisTab({
             description: (p.description || "").slice(0, 200),
             traits: (p.traits || []).slice(0, 5),
           })),
-          currentPersonaContext: personality ? {
+          currentPersonaContext: taskMode === "modify" && personality ? {
             id: personality.id,
             name: personality.name,
             description: personality.description || "",
@@ -2365,6 +2464,7 @@ export default function VoxisTab({
           /* ignore */
         }
         setEcho({ name: "Voxis", body: errMsg, error: true });
+        updateAssistantTurn(errMsg, "error");
         setEchoStreaming(false);
         return;
       }
@@ -2382,6 +2482,7 @@ export default function VoxisTab({
             error,
             driveReads: driveReads.slice(),
           });
+          updateAssistantTurn(body, error ? "error" : "streaming");
         };
         while (true) {
           const { value, done } = await reader.read();
@@ -2438,10 +2539,12 @@ export default function VoxisTab({
           error: false,
           driveReads: Array.isArray(data.driveReads) ? data.driveReads : [],
         });
+        updateAssistantTurn(finalReply || "(Voxis did not return a reply.)", "complete");
       }
 
       // Parse Voxis guide actions but do NOT execute yet - show confirmation UI
       if (finalReply) {
+        updateAssistantTurn(finalReply, "complete");
         const action = parseVoxisGuideAction(finalReply);
         if (action) {
           setPendingGuideAction(action);
@@ -2453,10 +2556,11 @@ export default function VoxisTab({
     } catch (err) {
       if (err.name !== "AbortError") {
         setEcho({
-          name: personality.name,
+          name: personality?.name || "Voxis",
           body: err.message || "Forge link failed.",
           error: true,
         });
+        updateAssistantTurn(err.message || "Forge link failed.", "error");
       }
     } finally {
       setEchoStreaming(false);
@@ -2544,13 +2648,15 @@ export default function VoxisTab({
         if (res.ok) {
           const created = await res.json();
           showToast(`Persona "${created.name}" created!`);
-          if (onPersonalityUpdated) onPersonalityUpdated(created);
+          if (onPersonalityCreated) onPersonalityCreated(created);
+          else if (onPersonalityUpdated) onPersonalityUpdated(created);
           if (onSelectPersonality && created.id) {
             setTimeout(() => onSelectPersonality(created.id), 600);
           }
           setRecentGuideActions(prev => [...prev, { type: "create", name: created.name, time: Date.now() }].slice(-10));
           setPendingGuideAction(null);
           setIsCreatingPersona(false);
+          setIsModifyingPersona(false);
           setPreviewCreationSpec(null);
           // Tell Voxis it succeeded
           void sendForgeMessage(`The persona was created successfully.`);
@@ -2643,20 +2749,36 @@ export default function VoxisTab({
     rec.continuous = false;
     rec.interimResults = true;
     rec.lang = "en-US";
+    voiceTranscriptRef.current = "";
+    stopSpeaking();
+    if (echoAbortRef.current) {
+      echoAbortRef.current.abort();
+    }
     rec.onstart = () => setListening(true);
     rec.onresult = (event) => {
       const text = Array.from(event.results)
         .map((r) => r[0].transcript)
         .join(" ");
+      voiceTranscriptRef.current = text;
       setInputValue(text);
     };
-    rec.onerror = () => {
+    rec.onerror = (event) => {
+      voiceTranscriptRef.current = "";
       setListening(false);
       recognitionRef.current = null;
+      if (event.error && event.error !== "no-speech") {
+        showToast("Voice input stopped. You can continue by typing.", true);
+      }
     };
     rec.onend = () => {
       setListening(false);
       recognitionRef.current = null;
+      const transcript = voiceTranscriptRef.current.trim();
+      voiceTranscriptRef.current = "";
+      if (transcript) {
+        setInputValue("");
+        sendForgeMessage(transcript);
+      }
     };
     recognitionRef.current = rec;
     rec.start();
@@ -2738,12 +2860,14 @@ export default function VoxisTab({
 
       <header className="forge-header">
         <div className="forge-title">Personality Forge</div>
-        <div className="forge-link">Neural Link · Stable</div>
+        <div className="forge-link" aria-live="polite">
+          {listening ? "Listening" : echoStreaming ? "Thinking" : isSpeaking ? "Speaking" : "Ready"}
+        </div>
       </header>
 
       {showSelector ? (
         <div className="forge-toast">
-          Select a persona on the left to begin forging — or use the form to create one first.
+          Talk naturally to Voxis to create a persona, or select one when you want to modify it.
         </div>
       ) : null}
 
@@ -2811,9 +2935,27 @@ export default function VoxisTab({
           </div>
           <div
             className={`persona-echo-body ${echoStreaming && !echo.error ? "is-thinking" : ""}`}
+            role="log"
+            aria-live="polite"
+            aria-relevant="additions text"
           >
             <DriveReadList reads={echo.driveReads} live={echoStreaming} />
-            {echo.body || (echoStreaming ? "" : "(no reply)")}
+            {guideTurns.length ? (
+              <div className="guide-turn-list">
+                {guideTurns.slice(-12).map((turn) => (
+                  <div
+                    className={`guide-turn ${turn.role === "user" ? "is-user" : "is-guide"}`}
+                    data-status={turn.status}
+                    key={turn.id}
+                  >
+                    <span className="guide-turn-speaker">{turn.role === "user" ? "You" : "Voxis"}</span>
+                    <span className="guide-turn-content">
+                      {turn.content || (turn.status === "thinking" ? "Thinking through the next step…" : "")}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            ) : echo.body || (echoStreaming ? "" : "(no reply)")}
           </div>
         </div>
       ) : null}
@@ -2848,6 +2990,7 @@ export default function VoxisTab({
             <button 
               onClick={() => {
                 setIsCreatingPersona(false);
+                setIsModifyingPersona(false);
                 setPreviewCreationSpec(null);
                 setEcho({ name: "Voxis", body: "Exited creation mode. How else can I help with personas today?", error: false });
               }}
@@ -2892,9 +3035,46 @@ export default function VoxisTab({
 
       {/* Voxis Guide Home Base controls */}
       <div style={{ margin: "0 22px 12px", display: "flex", gap: 8, flexWrap: "wrap" }}>
+        <div className="forge-mode-switch" role="group" aria-label="Guide task mode">
+          <button
+            type="button"
+            aria-pressed={!isCreatingPersona && !isModifyingPersona}
+            onClick={() => {
+              setIsCreatingPersona(false);
+              setIsModifyingPersona(false);
+            }}
+          >
+            Auto
+          </button>
+          <button
+            type="button"
+            aria-pressed={isCreatingPersona}
+            onClick={() => {
+              setIsCreatingPersona(true);
+              setIsModifyingPersona(false);
+            }}
+          >
+            Create
+          </button>
+          <button
+            type="button"
+            aria-pressed={isModifyingPersona}
+            disabled={!personality}
+            onClick={() => {
+              setIsCreatingPersona(false);
+              setIsModifyingPersona(true);
+            }}
+          >
+            Modify
+          </button>
+        </div>
+        <span className="forge-session-status">
+          {isCreatingPersona ? "New persona session" : isModifyingPersona ? `Modifying ${personality?.name || "persona"}` : "Describe what you want to create or change"}
+        </span>
         <button
           onClick={() => {
             setIsCreatingPersona(true);
+            setIsModifyingPersona(false);
             clearRefinements();
             setPendingGuideAction(null);
             // Clear orbs for new creation
@@ -2902,7 +3082,7 @@ export default function VoxisTab({
             const starter = "Let's enter persona creation mode. I'm ready to build a brand new persona from scratch with you. Please confirm we are in create mode and ask me the first question: what kind of personality or vibe are we going for?";
             setEcho({ name: "Voxis", body: starter, error: false });
             // Kick off the actual interactive conversation
-            sendForgeMessage(starter);
+            sendForgeMessage(starter, { taskMode: "create", displayUserMessage: false });
             // Focus input for back-and-forth
             setTimeout(() => inputRef.current?.focus(), 100);
             // Make sure Voxis acknowledges create mode in its first response
@@ -2925,8 +3105,10 @@ export default function VoxisTab({
         <button
           onClick={() => {
             if (personality) {
+              setIsCreatingPersona(false);
+              setIsModifyingPersona(true);
               setEcho({ name: "Voxis", body: `What would you like to change about ${personality.name}? (e.g. "make them more sarcastic", "add a dark secret", "tone down the aggression")`, error: false });
-              sendForgeMessage(`I want to modify ${personality.name}. Let's discuss changes interactively.`);
+              sendForgeMessage(`I want to modify ${personality.name}. Let's discuss changes interactively.`, { taskMode: "modify" });
             } else {
               setEcho({ name: "Voxis", body: "Select or name a persona first, then tell me what to tweak.", error: false });
             }
@@ -3161,14 +3343,16 @@ export default function VoxisTab({
                 Focus Trait <strong>{activeTrait}</strong>
               </>
             ) : (
-              <>Speak a trait, mood, or behavior to seed the forge.</>
+              <>{listening ? "Listening… your speech will send when you finish." : "Speak a request or type a message. Voice input sends when you finish speaking."}</>
             )}
           </div>
           <button
             type="button"
             className={`mic-button ${listening ? "is-listening" : ""}`}
             onClick={startListening}
-            aria-label="Speak to the Forge"
+            aria-label={listening ? "Finish speaking to Voxis" : "Speak a turn to Voxis"}
+            aria-pressed={listening}
+            title={listening ? "Finish this voice turn" : "Speak; Voxis will respond when you finish"}
           >
             <svg width="26" height="26" viewBox="0 0 24 24" fill="none">
               <path
@@ -3180,14 +3364,15 @@ export default function VoxisTab({
           <input
             className="speak-input"
             type="text"
-            placeholder={isCreatingPersona ? "Tell Voxis about the new persona or answer its questions..." : "Speak to the Forge…"}
+            placeholder={isCreatingPersona ? "Describe the persona or answer Voxis…" : "Tell Voxis what you want to make or change…"}
             value={inputValue}
             onChange={(e) => setInputValue(e.target.value)}
-            disabled={busy}
+            disabled={busy || listening}
+            aria-label="Message Voxis Guide"
             ref={inputRef}
           />
-          <button type="submit" className="speak-submit" disabled={busy || !inputValue.trim()}>
-            Forge
+          <button type="submit" className="speak-submit" disabled={busy || listening || !inputValue.trim()}>
+            Send
           </button>
         </form>
       </div>
