@@ -20,6 +20,7 @@ import {
   buildEmotionalRepairPrompt,
   tickIdleGrudges,
 } from "../services/moodEngine.js";
+import { applyDecay, initDriftState } from "../services/emotionMemoryDrift.js";
 
 // ── Personality fixtures ─────────────────────────────────────────────────────
 
@@ -578,6 +579,88 @@ describe("moodToPromptFragment — emotional authenticity rule injection", () =>
 
 // ────────────────────────────────────────────────────────────────────────────
 describe("stepMoodDetailed diagnostics", () => {
+  it("recovers mood and stress by elapsed time, not update frequency", async () => {
+    const startedAt = Date.parse("2026-01-01T00:00:00.000Z");
+    const baseline = { valence: 0, arousal: 0, dominance: 0 };
+    const currentMood = {
+      valence: 0.4,
+      arousal: 0.2,
+      dominance: 0.2,
+      stress: 0.6,
+      affectUpdatedAt: new Date(startedAt).toISOString(),
+      grudgesUpdatedAt: new Date(startedAt).toISOString(),
+      emotionalState: { active: false, signal: "neutral", intensity: 1, carryoverTurnsRemaining: 0 },
+    };
+    const oneUpdate = await stepMoodDetailed({
+      currentMood,
+      baseline,
+      message: NEUTRAL_MESSAGE,
+      personality: KIND,
+      nowMs: startedAt + 120_000,
+    });
+    const firstUpdate = await stepMoodDetailed({
+      currentMood,
+      baseline,
+      message: NEUTRAL_MESSAGE,
+      personality: KIND,
+      nowMs: startedAt + 60_000,
+    });
+    const twoUpdates = await stepMoodDetailed({
+      currentMood: firstUpdate.mood,
+      baseline,
+      message: NEUTRAL_MESSAGE,
+      personality: KIND,
+      nowMs: startedAt + 120_000,
+    });
+
+    for (const axis of ["valence", "arousal", "dominance", "stress"]) {
+      expect(twoUpdates.mood[axis]).toBeCloseTo(oneUpdate.mood[axis], 6);
+    }
+  });
+
+  it("charges idle grudges equally for equal elapsed time", () => {
+    const startedAt = Date.parse("2026-01-01T00:00:00.000Z");
+    const currentMood = {
+      grudgesUpdatedAt: new Date(startedAt).toISOString(),
+      grudges: [{
+        id: "g-clock",
+        thought: "The silence stayed with me.",
+        triggerKeywords: ["silence"],
+        drainKeywords: ["sorry"],
+        charge: 0.4,
+        presentation: "held",
+        addressed: false,
+        source: "live",
+      }],
+    };
+    const oneTick = tickIdleGrudges(currentMood, {
+      personality: KIND,
+      nowMs: startedAt + 30 * 60_000,
+    });
+    const firstTick = tickIdleGrudges(currentMood, {
+      personality: KIND,
+      nowMs: startedAt + 15 * 60_000,
+    });
+    const twoTicks = tickIdleGrudges(firstTick, {
+      personality: KIND,
+      nowMs: startedAt + 30 * 60_000,
+    });
+
+    expect(twoTicks.grudges[0].charge).toBeCloseTo(oneTick.grudges[0].charge, 6);
+  });
+
+  it("decays emotional drift and singing pressure by elapsed time, not tick count", () => {
+    const initial = initDriftState({
+      angry: { driftWeight: 1.5, singingPressure: 2 },
+    });
+    const onePass = applyDecay(initial, 240, "none");
+    const firstPass = applyDecay(initial, 120, "none");
+    const twoPasses = applyDecay(firstPass, 120, "none");
+
+    expect(twoPasses.angry.driftWeight).toBeCloseTo(onePass.angry.driftWeight, 6);
+    expect(twoPasses.angry.singingPressure).toBeCloseTo(onePass.angry.singingPressure, 6);
+  });
+
   it("persists a bounded appraisal and revises it when a counter-signal arrives", async () => {
     const baseline = moodFromLabel("pleasantly dangerous");
     const first = await stepMoodDetailed({
@@ -758,23 +841,27 @@ describe("stress and grudges", () => {
   const baseline = { valence: 0.2, arousal: 0.1, dominance: 0.3 };
 
   it("builds stress across hostile turns and keeps it on a quiet turn", async () => {
+    const startedAt = Date.parse("2026-01-01T00:00:00.000Z");
     const first = await stepMood({
       currentMood: { ...baseline },
       baseline,
       message: INSULT_MESSAGE,
       personality: BRATTY,
+      nowMs: startedAt + 60_000,
     });
     const second = await stepMood({
       currentMood: first,
       baseline,
       message: INSULT_MESSAGE,
       personality: BRATTY,
+      nowMs: startedAt + 120_000,
     });
     const quiet = await stepMood({
       currentMood: second,
       baseline,
       message: NEUTRAL_MESSAGE,
       personality: BRATTY,
+      nowMs: startedAt + 180_000,
     });
 
     expect(second.stress).toBeGreaterThan(first.stress);
@@ -785,8 +872,9 @@ describe("stress and grudges", () => {
   });
 
   it("queues the held grudge in the prompt and cuts it when the user explains", async () => {
+    const startedAt = Date.parse("2026-01-01T00:00:00.000Z");
     const armed = await stepMood({
-      currentMood: { ...baseline, stress: 0.4, grudges: [{
+      currentMood: { ...baseline, affectUpdatedAt: new Date(startedAt).toISOString(), grudgesUpdatedAt: new Date(startedAt).toISOString(), stress: 0.4, grudges: [{
         id: "g-absence",
         thought: "You disappeared and left me holding it.",
         triggerKeywords: ["pathetic", "where were you"],
@@ -799,6 +887,7 @@ describe("stress and grudges", () => {
       baseline,
       message: "That was pathetic. Where were you?",
       personality: BRATTY,
+      nowMs: startedAt + 1_000,
     });
 
     const fragment = moodToPromptFragment(armed, baseline);
@@ -811,6 +900,7 @@ describe("stress and grudges", () => {
       baseline,
       message: "I'm sorry, I had to leave town.",
       personality: BRATTY,
+      nowMs: startedAt + 2_000,
     });
     const explainedGrudge = explained.grudges.find((grudge) => grudge.id === "g-absence");
     expect(explainedGrudge.addressed).toBe(true);
@@ -821,6 +911,7 @@ describe("stress and grudges", () => {
       baseline,
       message: NEUTRAL_MESSAGE,
       personality: BRATTY,
+      nowMs: startedAt + 62_000,
     });
     const laterGrudge = later.grudges.find((grudge) => grudge.id === "g-absence");
     expect(laterGrudge.charge).toBeLessThan(explainedGrudge.charge - 0.1);

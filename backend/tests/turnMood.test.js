@@ -1,8 +1,9 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import db from "../db/db.js";
 import { getUserMood } from "../models/moodModel.js";
 import { advanceTurnMood, withSpeechMood } from "../services/turnMood.js";
+import * as emotionMemoryDrift from "../services/emotionMemoryDrift.js";
 
 const personalityId = 910431;
 const userId = 910432;
@@ -101,5 +102,37 @@ describe("turn mood source", () => {
 
     expect(getUserMood(personalityId, userId)).toBeNull();
     expect(storedRowMood().valence).toBeCloseTo(stepped.newMood.valence);
+  });
+
+  it("uses the persisted UTC timestamp to catch up emotion drift after downtime", async () => {
+    ensureFixture();
+    const startedAt = Date.parse("2026-01-01T22:00:00.000Z");
+    const savedAt = new Date(startedAt).toISOString();
+    db.prepare(`
+      INSERT INTO personality_user_mood
+        (personalityId, userId, moodState, moodHistory, emotionDrift, updatedAt)
+      VALUES (?, ?, ?, '[]', ?, ?)
+    `).run(
+      personalityId,
+      userId,
+      JSON.stringify({ ...userMood, affectUpdatedAt: savedAt, grudgesUpdatedAt: savedAt, driftUpdatedAt: savedAt }),
+      JSON.stringify({ angry: { driftWeight: 1.5, baselineWeight: 1, singingPressure: 1 } }),
+      savedAt,
+    );
+    const applyDecaySpy = vi.spyOn(emotionMemoryDrift, "applyDecay");
+
+    try {
+      await advanceTurnMood({
+        personality: personality(),
+        userId,
+        message: "Tell me about the weather.",
+        recentMessages: [],
+        nowMs: startedAt + 8 * 60 * 60_000,
+      });
+
+      expect(applyDecaySpy).toHaveBeenCalledWith(expect.any(Object), 8 * 60 * 60, "none");
+    } finally {
+      applyDecaySpy.mockRestore();
+    }
   });
 });

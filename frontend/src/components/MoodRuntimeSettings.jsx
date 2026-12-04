@@ -308,7 +308,7 @@ export default function MoodRuntimeSettings({ onStatus }) {
         <div className="mood-settings-section">
           <h3 className="mood-settings-heading">Recovery Curves by Archetype</h3>
           <div className="mood-settings-label-hint">
-            How fast each archetype's mood returns to baseline between turns (0.01–0.25)
+            Fraction of remaining mood distance recovered per minute (0.01–0.25)
           </div>
 
           <div className="mood-settings-recovery-grid">

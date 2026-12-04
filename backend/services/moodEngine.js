@@ -13,6 +13,12 @@
 // ---------------------------------------------------------------------------
 
 import { adjudicateMoodShift, isMoodAdjudicationEnabled } from "./llmService.js";
+import {
+  AFFECT_DECAY_REFERENCE_SECONDS,
+  elapsedDecayFraction,
+  elapsedLinearAmount,
+  elapsedSecondsSince,
+} from "./affectClock.js";
 
 // Default runtime configuration. Can be overridden per-request via settings.
 const DEFAULT_MOOD_RUNTIME = {
@@ -562,7 +568,7 @@ function getReactionProfile({ personality, signalType, previousState }) {
   };
 }
 
-function getExistingEmotionalState(currentMood = {}, baseline) {
+function getExistingEmotionalState(currentMood = {}, baseline, elapsedSeconds = 0) {
   const stored = currentMood?.emotionalState && typeof currentMood.emotionalState === "object"
     ? currentMood.emotionalState
     : {};
@@ -575,7 +581,11 @@ function getExistingEmotionalState(currentMood = {}, baseline) {
     signal: String(stored.signal || "neutral").trim() || "neutral",
     emotionFamily: String(stored.emotionFamily || "").trim(),
     intensity: Number.isFinite(Number(stored.intensity)) ? Number(stored.intensity) : fallbackIntensity,
-    carryoverTurnsRemaining: Math.max(0, Number(stored.carryoverTurnsRemaining) || 0),
+    carryoverTurnsRemaining: Math.max(
+      0,
+      (Number(stored.carryoverTurnsRemaining) || 0)
+        - Math.floor(Math.max(0, elapsedSeconds) / AFFECT_DECAY_REFERENCE_SECONDS),
+    ),
     styleMarkers: Array.isArray(stored.styleMarkers) ? stored.styleMarkers.map((item) => String(item || "").trim()).filter(Boolean) : [],
     lastDecayRate: Number(stored.lastDecayRate) || DEFAULT_MOOD_RUNTIME.recoveryCurves.default,
     appraisal: stored.appraisal && typeof stored.appraisal === "object" && !Array.isArray(stored.appraisal)
@@ -764,7 +774,7 @@ function resolveCarryoverTurns({ signalType, previousState, reaction }) {
   return reaction.carryoverTurns;
 }
 
-function finalizeEmotionalState({ mood, baseline, signal, reaction, previousState, decayRate }) {
+function finalizeEmotionalState({ mood, baseline, signal, reaction, previousState, decayRate, nowMs = Date.now() }) {
   const computedIntensity = deriveIntensityBand(distanceFromBaseline(mood, baseline));
   const minimumIntensity = minimumAllowedIntensity({
     previousState,
@@ -797,6 +807,7 @@ function finalizeEmotionalState({ mood, baseline, signal, reaction, previousStat
 
   return {
     ...stabilizedMood,
+    affectUpdatedAt: new Date(nowMs).toISOString(),
     emotionalState: {
       active: intensity > 0,
       archetype: reaction.archetype,
@@ -971,11 +982,11 @@ function isManipulativeOrAmbiguousTurn(message, recentMessages = [], personality
   );
 }
 
-async function resolveMoodEvent({ currentMood, baseline, message, personality, recentMessages = [] }) {
+async function resolveMoodEvent({ currentMood, baseline, message, personality, recentMessages = [], elapsedSeconds = 0 }) {
   const ruleBasedEvent = analyzeMessageSentiment(message);
   const ambiguous = isManipulativeOrAmbiguousTurn(message, recentMessages, personality);
   const signal = classifySocialSignal(message);
-  const previousState = getExistingEmotionalState(currentMood, baseline);
+  const previousState = getExistingEmotionalState(currentMood, baseline, elapsedSeconds);
   const reaction = getReactionProfile({
     personality,
     signalType: signal.type,
@@ -1063,71 +1074,9 @@ async function resolveMoodEvent({ currentMood, baseline, message, personality, r
 // Public: advance mood by one turn
 // ---------------------------------------------------------------------------
 
-export async function stepMood({ currentMood, baseline, message, personality, recentMessages = [], runtimeConfig = null }) {
-  const runtime = resolveMoodRuntimeConfig({ ...DEFAULT_MOOD_RUNTIME, ...(runtimeConfig || {}) });
-  const sensitivity = getSensitivity(personality);
-  const { event, diagnostics } = await resolveMoodEvent({
-    currentMood,
-    baseline,
-    message,
-    personality,
-    recentMessages,
-  });
-
-  // Apply sensitivity-scaled impact
-  const impacted = {
-    valence:   currentMood.valence   + event.valenceImpact   * sensitivity,
-    arousal:   currentMood.arousal   + event.arousalImpact   * sensitivity,
-    dominance: currentMood.dominance + event.dominanceImpact * sensitivity,
-  };
-
-  // Momentum: blend current with impacted to prevent instant jumps.
-  // Hostility spikes (explicit identity attacks, profanity) bypass smoothing so the
-  // character registers a full emotional reaction immediately rather than across turns.
-  const smoothed = diagnostics.hostilespikeActive
-    ? { ...impacted }
-    : {
-        valence:   blendWithRuntimeInertia(currentMood.valence, impacted.valence, runtime),
-        arousal:   blendWithRuntimeInertia(currentMood.arousal, impacted.arousal, runtime),
-        dominance: blendWithRuntimeInertia(currentMood.dominance, impacted.dominance, runtime),
-      };
-
-  const baseDecayRate = resolveDecayRate({
-    signalType: diagnostics.signal.type,
-    previousState: diagnostics.previousState,
-    reaction: diagnostics.reaction,
-  });
-  const decayRate = applyRecoveryCurve(baseDecayRate, {
-    personality,
-    signalType: diagnostics.signal.type,
-    runtime,
-  });
-
-  const decayedMood = {
-    valence: clamp(lerp(smoothed.valence, baseline.valence, decayRate)),
-    arousal: clamp(lerp(smoothed.arousal, baseline.arousal, decayRate)),
-    dominance: clamp(lerp(smoothed.dominance, baseline.dominance, decayRate)),
-  };
-  const { capped } = applyPerTurnDeltaCaps(currentMood, decayedMood, runtime.perTurnDeltaCap);
-  const affective = advanceAffectiveState({
-    currentMood,
-    message,
-    personality,
-    signalType: diagnostics.signal.type,
-  });
-
-  return {
-    ...finalizeEmotionalState({
-      mood: capped,
-      baseline,
-      signal: diagnostics.signal,
-      reaction: diagnostics.reaction,
-      previousState: diagnostics.previousState,
-      decayRate,
-    }),
-    stress: affective.stress,
-    grudges: affective.grudges,
-  };
+export async function stepMood(options) {
+  const { mood } = await stepMoodDetailed(options);
+  return mood;
 }
 
 export async function stepMoodDetailed({
@@ -1138,15 +1087,31 @@ export async function stepMoodDetailed({
   recentMessages = [],
   preferenceDelta = null,
   runtimeConfig = null,
+  nowMs = Date.now(),
 }) {
   const runtime = resolveMoodRuntimeConfig({ ...DEFAULT_MOOD_RUNTIME, ...(runtimeConfig || {}) });
   const sensitivity = getSensitivity(personality);
+  const elapsedSeconds = elapsedSecondsSince(
+    currentMood?.affectUpdatedAt || currentMood?.updatedAt,
+    nowMs,
+    AFFECT_DECAY_REFERENCE_SECONDS,
+  );
+  const grudgeElapsedSeconds = elapsedSecondsSince(
+    currentMood?.grudgesUpdatedAt || currentMood?.updatedAt,
+    nowMs,
+    GRUDGE_IDLE_REFERENCE_SECONDS,
+  );
+  const moodForTurn = {
+    ...currentMood,
+    grudges: ageGrudges(currentMood?.grudges, grudgeElapsedSeconds),
+  };
   const { event, diagnostics } = await resolveMoodEvent({
-    currentMood,
+    currentMood: moodForTurn,
     baseline,
     message,
     personality,
     recentMessages,
+    elapsedSeconds,
   });
 
   // Layer persona preference delta on top of the social-signal event.
@@ -1162,20 +1127,6 @@ export async function stepMoodDetailed({
     dominanceImpact: event.dominanceImpact + prefDominance,
   };
 
-  const impacted = {
-    valence: currentMood.valence + combinedEvent.valenceImpact * sensitivity,
-    arousal: currentMood.arousal + combinedEvent.arousalImpact * sensitivity,
-    dominance: currentMood.dominance + combinedEvent.dominanceImpact * sensitivity,
-  };
-
-  const smoothed = diagnostics.hostilespikeActive
-    ? { ...impacted }
-    : {
-        valence: blendWithRuntimeInertia(currentMood.valence, impacted.valence, runtime),
-        arousal: blendWithRuntimeInertia(currentMood.arousal, impacted.arousal, runtime),
-        dominance: blendWithRuntimeInertia(currentMood.dominance, impacted.dominance, runtime),
-      };
-
   const baseDecayRate = resolveDecayRate({
     signalType: diagnostics.signal.type,
     previousState: diagnostics.previousState,
@@ -1186,18 +1137,33 @@ export async function stepMoodDetailed({
     signalType: diagnostics.signal.type,
     runtime,
   });
-
-  const decayedMood = {
-    valence: clamp(lerp(smoothed.valence, baseline.valence, decayRate)),
-    arousal: clamp(lerp(smoothed.arousal, baseline.arousal, decayRate)),
-    dominance: clamp(lerp(smoothed.dominance, baseline.dominance, decayRate)),
+  const decayFraction = elapsedDecayFraction(decayRate, elapsedSeconds, AFFECT_DECAY_REFERENCE_SECONDS);
+  const recoveredMood = {
+    valence: clamp(lerp(currentMood.valence, baseline.valence, decayFraction)),
+    arousal: clamp(lerp(currentMood.arousal, baseline.arousal, decayFraction)),
+    dominance: clamp(lerp(currentMood.dominance, baseline.dominance, decayFraction)),
   };
-  const { capped, deltaCapsApplied } = applyPerTurnDeltaCaps(currentMood, decayedMood, runtime.perTurnDeltaCap);
+
+  const impacted = {
+    valence: recoveredMood.valence + combinedEvent.valenceImpact * sensitivity,
+    arousal: recoveredMood.arousal + combinedEvent.arousalImpact * sensitivity,
+    dominance: recoveredMood.dominance + combinedEvent.dominanceImpact * sensitivity,
+  };
+
+  const smoothed = diagnostics.hostilespikeActive
+    ? { ...impacted }
+    : {
+        valence: blendWithRuntimeInertia(recoveredMood.valence, impacted.valence, runtime),
+        arousal: blendWithRuntimeInertia(recoveredMood.arousal, impacted.arousal, runtime),
+        dominance: blendWithRuntimeInertia(recoveredMood.dominance, impacted.dominance, runtime),
+      };
+  const { capped, deltaCapsApplied } = applyPerTurnDeltaCaps(recoveredMood, smoothed, runtime.perTurnDeltaCap);
   const affective = advanceAffectiveState({
-    currentMood,
+    currentMood: moodForTurn,
     message,
     personality,
     signalType: diagnostics.signal.type,
+    elapsedSeconds,
   });
 
   const mood = {
@@ -1208,9 +1174,11 @@ export async function stepMoodDetailed({
       reaction: diagnostics.reaction,
       previousState: diagnostics.previousState,
       decayRate,
+      nowMs,
     }),
     stress: affective.stress,
     grudges: affective.grudges,
+    grudgesUpdatedAt: new Date(nowMs).toISOString(),
   };
 
   return {
@@ -1221,15 +1189,22 @@ export async function stepMoodDetailed({
       decayRate,
       baseDecayRate,
       runtime,
+      elapsedSeconds,
+      decayFraction,
       impacted,
       smoothed,
-      decayedMood,
+      decayedMood: recoveredMood,
       deltaCapsApplied,
       stateSnapshots: {
         before: {
           valence: Number(currentMood?.valence || 0),
           arousal: Number(currentMood?.arousal || 0),
           dominance: Number(currentMood?.dominance || 0),
+        },
+        afterElapsedDecay: {
+          valence: Number(recoveredMood.valence || 0),
+          arousal: Number(recoveredMood.arousal || 0),
+          dominance: Number(recoveredMood.dominance || 0),
         },
         afterMerge: {
           valence: Number(impacted.valence || 0),
@@ -1242,9 +1217,9 @@ export async function stepMoodDetailed({
           dominance: Number(smoothed.dominance || 0),
         },
         afterDecay: {
-          valence: Number(decayedMood.valence || 0),
-          arousal: Number(decayedMood.arousal || 0),
-          dominance: Number(decayedMood.dominance || 0),
+          valence: Number(recoveredMood.valence || 0),
+          arousal: Number(recoveredMood.arousal || 0),
+          dominance: Number(recoveredMood.dominance || 0),
         },
         afterClamp: {
           valence: Number(capped.valence || 0),
@@ -1280,13 +1255,14 @@ export async function stepMoodDetailed({
 
 const STRESS_PER_HOSTILE = 0.15;
 const STRESS_PER_CHALLENGE = 0.08;
-const STRESS_DECAY = 0.02;
+const STRESS_DECAY_PER_MINUTE = 0.02;
 const STRESS_CAP = 1;
 const STRESS_SPIKE = 0.25;
 const STRESS_DRAIN = 0.2;
 const GRUDGE_IDLE_CHARGE = 0.08;
+const GRUDGE_IDLE_REFERENCE_SECONDS = 15 * 60;
 const GRUDGE_RESOLUTION_KEEP = 0.4;
-const GRUDGE_ADDRESSED_DECAY = 0.15;
+const GRUDGE_ADDRESSED_DECAY_PER_MINUTE = 0.15;
 const MAX_GRUDGES = 4;
 
 const PERSONA_TRIGGERS = {
@@ -1379,6 +1355,28 @@ function normalizeGrudges(value) {
     .slice(0, MAX_GRUDGES);
 }
 
+function ageGrudges(grudges, elapsedSeconds) {
+  const idleCharge = elapsedLinearAmount(
+    GRUDGE_IDLE_CHARGE,
+    elapsedSeconds,
+    GRUDGE_IDLE_REFERENCE_SECONDS,
+  );
+  const addressedDecay = elapsedLinearAmount(
+    GRUDGE_ADDRESSED_DECAY_PER_MINUTE,
+    elapsedSeconds,
+    AFFECT_DECAY_REFERENCE_SECONDS,
+  );
+  return normalizeGrudges(grudges)
+    .map((grudge) => ({
+      ...grudge,
+      charge: roundAffect(grudge.addressed
+        ? Math.max(0, grudge.charge - addressedDecay)
+        : Math.min(1, grudge.charge + idleCharge)),
+    }))
+    .filter((grudge) => grudge.charge > 0.04 || grudge.presentation === "queued")
+    .slice(0, MAX_GRUDGES);
+}
+
 function highestGrudge(grudges) {
   return [...grudges].sort((left, right) => right.charge - left.charge)[0] || null;
 }
@@ -1425,7 +1423,7 @@ function upsertLiveGrudge(grudges, { thought, keywords, drainKeywords, charge })
   ].slice(0, MAX_GRUDGES);
 }
 
-function advanceAffectiveState({ currentMood, message, personality, signalType }) {
+function advanceAffectiveState({ currentMood, message, personality, signalType, elapsedSeconds = 0 }) {
   const text = String(message || "");
   const lower = text.toLowerCase();
   const triggers = getPersonaTriggers(personality);
@@ -1434,12 +1432,15 @@ function advanceAffectiveState({ currentMood, message, personality, signalType }
   const hostile = RX.hostileHigh.test(text) || signalType === "insult" || spikeHits.length > 0;
   const challenging = RX.challenging.test(text) || signalType === "challenge";
 
-  let stress = clamp01(currentMood?.stress);
+  let stress = clamp01(
+    clamp01(currentMood?.stress)
+      - elapsedLinearAmount(STRESS_DECAY_PER_MINUTE, elapsedSeconds, AFFECT_DECAY_REFERENCE_SECONDS),
+  );
   if (hostile) stress += STRESS_PER_HOSTILE;
   if (challenging) stress += STRESS_PER_CHALLENGE;
   if (spikeHits.length) stress += STRESS_SPIKE;
   if (drainHits.length) stress -= STRESS_DRAIN;
-  stress = roundAffect(Math.max(0, Math.min(STRESS_CAP, stress - STRESS_DECAY)));
+  stress = roundAffect(Math.max(0, Math.min(STRESS_CAP, stress)));
 
   let grudges = normalizeGrudges(currentMood?.grudges);
   const matched = grudges
@@ -1494,7 +1495,6 @@ function advanceAffectiveState({ currentMood, message, personality, signalType }
       return {
         ...grudge,
         presentation: grudge.presentation === "queued" ? "delivered" : grudge.presentation,
-        charge: roundAffect(Math.max(0, grudge.charge - GRUDGE_ADDRESSED_DECAY)),
       };
     })
     .filter((grudge) => grudge.charge > 0.04 || grudge.presentation === "queued")
@@ -1503,10 +1503,15 @@ function advanceAffectiveState({ currentMood, message, personality, signalType }
   return { stress, grudges };
 }
 
-export function tickIdleGrudges(currentMood = {}, { personality = {}, thoughts = [] } = {}) {
+export function tickIdleGrudges(currentMood = {}, { personality = {}, thoughts = [], nowMs = Date.now() } = {}) {
   const base = currentMood && typeof currentMood === "object" ? currentMood : {};
   const triggers = getPersonaTriggers(personality);
-  let grudges = normalizeGrudges(base.grudges);
+  const elapsedSeconds = elapsedSecondsSince(
+    base.grudgesUpdatedAt || base.updatedAt,
+    nowMs,
+    GRUDGE_IDLE_REFERENCE_SECONDS,
+  );
+  let grudges = ageGrudges(base.grudges, elapsedSeconds);
   const thought = thoughts.map((item) => String(item || "").trim()).find(Boolean);
 
   if (thought) {
@@ -1542,21 +1547,15 @@ export function tickIdleGrudges(currentMood = {}, { personality = {}, thoughts =
     }
   }
 
-  grudges = grudges.map((grudge) => {
-    if (grudge.addressed) {
-      return { ...grudge, charge: roundAffect(Math.max(0, grudge.charge - 0.05)) };
-    }
-    return {
-      ...grudge,
-      presentation: "held",
-      charge: roundAffect(Math.min(1, grudge.charge + GRUDGE_IDLE_CHARGE)),
-    };
-  }).filter((grudge) => grudge.charge > 0.04);
+  grudges = grudges.map((grudge) => (grudge.addressed
+    ? grudge
+    : { ...grudge, presentation: "held" }));
 
   return {
     ...base,
     stress: roundAffect(clamp01(base.stress)),
     grudges,
+    grudgesUpdatedAt: new Date(nowMs).toISOString(),
   };
 }
 

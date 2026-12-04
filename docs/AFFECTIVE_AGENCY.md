@@ -32,10 +32,11 @@ In ordinary conversation, the persona stays in character and does not volunteer 
 ## Roadmap
 
 1. **Deeper contextual appraisal:** the current layer records the rule-classified cue and persona reading. Next, represent what the persona thinks mattered, its uncertainty, and what evidence could change that interpretation. Keep appraisal distinct from stored factual memory.
-2. **Elapsed-time dynamics:** calculate recovery and idle affect changes from wall-clock elapsed time, not the number of user turns or cognition-loop runs. Apply one persisted timestamp consistently to mood recovery, stress, emotional drift, and idle grudges.
-3. **Attention and choice:** extend beyond prompt guidance if testing shows value, letting affect and appraisal influence retrieval/attention without overriding factual relevance or forcing emotional performance.
-4. **Continuity:** test accumulation, conflict, de-escalation, and carryover across turns and modalities.
-5. **Evaluation:** use paired-persona scenarios where identical events lead to distinct, personality-consistent reactions; separately test direct consciousness questions for honest disclosure.
+2. **Elapsed-time dynamics:** calculate recovery and idle affect changes from wall-clock elapsed time, not the number of user turns or cognition-loop runs. Use independent persisted timestamps for independently updated domains (mood/stress, grudges, and drift) so one scheduler cannot reset another domain's decay clock.
+3. **Temporal Awareness:** add a separate user-local time resolver, configurable day-period classifier, and soft Temporal Consideration object. Keep civil local time/timezone separate from UTC elapsed-time clocks. Time may inform pacing or suggestions, but must never imply that the user is asleep, working, or available.
+4. **Attention and choice:** extend beyond prompt guidance if testing shows value, letting affect and appraisal influence retrieval/attention without overriding factual relevance or forcing emotional performance.
+5. **Continuity:** test accumulation, conflict, de-escalation, and carryover across turns and modalities.
+6. **Evaluation:** use paired-persona scenarios where identical events lead to distinct, personality-consistent reactions; separately test direct consciousness questions for honest disclosure.
 
 ## Non-Goals
 
@@ -62,3 +63,28 @@ In ordinary conversation, the persona stays in character and does not volunteer 
 - Affect is explicitly context rather than a dialogue command. The persona chooses whether to express, ask, answer, hold, challenge, redirect, soften, revise, or leave the state unspoken.
 - The mood prompt regression suite passed 38/38. Integrated affect, persistence, identity, LLM, voice, and response-strategy suites passed 133/134 across 8 files; the sole failure remains the Reginald DB lookup fixture.
 - Attention currently operates over context already retrieved for the turn. Affect-driven memory retrieval/ranking is deferred until evidence shows it improves recall without distorting factual relevance.
+
+## Milestone 4: Elapsed-Time Affect Dynamics
+
+- Mood recovery, stress decay, idle grudge charge/cooldown, emotional drift, and singing-pressure fade use elapsed seconds rather than the number of handler or cognition-loop executions.
+- Time is recorded as UTC ISO timestamps in existing mood JSON, with separate clocks for mood/stress (`affectUpdatedAt`), grudges (`grudgesUpdatedAt`), and drift (`driftUpdatedAt`). No SQLite schema migration is required.
+- Mood recovery-curve settings represent the fraction of remaining distance recovered per 60 seconds. Stress decays by 0.02 per minute; idle grudge charge preserves the prior default cadence at 0.08 per 15 minutes; addressed-grudge cooldown is 0.15 per minute. Emotion drift continues to use its existing per-second rates; singing pressure decays exponentially at its prior 120-second reference interval.
+- The backend uses `Date.now()`/UTC epoch time. On restart or after downtime, saved state catches up lazily at the next mood update or cognition idle tick; no background process runs while Voxis is stopped. Backward clock movement clamps elapsed time to zero, and elapsed intervals cap at one year.
+- Existing signed-in mood rows use their `updatedAt` as a compatibility fallback when a domain timestamp is missing. Legacy anonymous mood JSON has no reliable prior update time, so it receives one reference interval once; subsequent writes persist dedicated timestamps.
+- Focused command: `cd /workspaces/Voxis/backend && npx vitest run tests/affectClock.test.js tests/moodEngine.test.js tests/moodModel.test.js tests/turnMood.test.js` — 4 files, 54 passed, 0 failed.
+- Integrated command: `cd /workspaces/Voxis/backend && npx vitest run tests/affectClock.test.js tests/moodEngine.test.js tests/moodModel.test.js tests/turnMood.test.js tests/cognitionLoopService.test.js tests/internalChatController.test.js tests/voiceTurn.test.js tests/llmService.test.js tests/voiceGuardrails.test.js tests/responseStrategy.test.js tests/personaIdentity.test.js` — 11 files, 155 passed, 1 failed. The only failure is the existing Reginald DB lookup fixture (`getPersonalityById(910004)` returns `undefined`).
+- Frontend build: `cd /workspaces/Voxis && npm run build` — passed; existing Vite deprecation, `/voxis-config.js` module-script, and chunk-size warnings remain.
+
+Elapsed affect time is intentionally separate from **Temporal Awareness**: the latter will use a user-local timezone and soft day-period considerations, not affect-decay timing.
+
+## Milestone 4: Elapsed-Time Affect Dynamics
+
+- Recovery and idle affect changes are based on elapsed UTC seconds, not the number of user turns or cognition-loop executions.
+- Mood/stress, grudge, and drift domains have independent persisted timestamps in the existing mood JSON. A cognition-loop grudge update cannot reset the mood or drift clock.
+- The backend reads the host system clock with `Date.now()` and persists UTC ISO timestamps. On restart or after downtime, elapsed state catches up lazily on the next mood update or idle-grudge pass; no process runs in the background while Voxis is stopped.
+- Recovery-curve values represent the fraction of remaining VAD distance recovered per 60 seconds. Stress decays by 0.02 per minute. Idle grudge charge accrues by 0.08 per 15 minutes; addressed-grudge cooldown is 0.15 per minute. Emotion-drift weights use actual elapsed seconds with their existing per-second rates; singing pressure decays exponentially at its previous 120-second reference interval.
+- Per-turn reaction caps, signal-driven mood changes, and grudge reinforcement remain event-based. They are not scheduler decays.
+- Existing signed-in mood rows fall back to their `updatedAt` when domain timestamps are absent. Legacy anonymous rows without a timestamp receive one reference interval once, then persist timestamps. Negative elapsed time is clamped to zero; elapsed deltas cap at one year. No SQLite migration was required.
+- Focused command: `cd /workspaces/Voxis/backend && npx vitest run tests/affectClock.test.js tests/moodEngine.test.js tests/moodModel.test.js tests/turnMood.test.js` — 4 files, 54 passed, 0 failed.
+- Integrated command: `cd /workspaces/Voxis/backend && npx vitest run tests/affectClock.test.js tests/moodEngine.test.js tests/moodModel.test.js tests/turnMood.test.js tests/cognitionLoopService.test.js tests/internalChatController.test.js tests/voiceTurn.test.js tests/llmService.test.js tests/voiceGuardrails.test.js tests/responseStrategy.test.js tests/personaIdentity.test.js` — 11 files, 155 passed, 1 failed. The only failure is the existing Reginald DB lookup fixture (`getPersonalityById(910004)` returns `undefined`).
+- Frontend build: `cd /workspaces/Voxis && npm run build` — passed; existing Vite deprecation, `/voxis-config.js` module-script, and chunk-size warnings remain.

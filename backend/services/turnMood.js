@@ -20,6 +20,7 @@ import {
 } from "./emotionMemoryDrift.js";
 import { moodFromLabel, moodToLabel, stepMoodDetailed } from "./moodEngine.js";
 import { computePreferenceMoodDelta, matchPreferencesInMessage } from "./preferencesService.js";
+import { elapsedSecondsSince } from "./affectClock.js";
 
 function hasVad(value) {
   return Boolean(value) && typeof value === "object" && "valence" in value;
@@ -73,17 +74,30 @@ export async function stepAndPersistTurnMood({
   moodBaseline,
   perUserMood = null,
   preferenceDelta = null,
+  nowMs = Date.now(),
 }) {
+  const timedCurrentMood = {
+    ...currentMood,
+    affectUpdatedAt: currentMood?.affectUpdatedAt || perUserMood?.updatedAt || null,
+    grudgesUpdatedAt: currentMood?.grudgesUpdatedAt || perUserMood?.updatedAt || null,
+    driftUpdatedAt: currentMood?.driftUpdatedAt || perUserMood?.updatedAt || null,
+  };
   const moodStep = await stepMoodDetailed({
-    currentMood,
+    currentMood: timedCurrentMood,
     baseline: moodBaseline,
     message,
     personality,
     recentMessages,
     preferenceDelta,
     runtimeConfig: getMoodRuntimeConfig(),
+    nowMs,
   });
-  const newMood = moodStep.mood;
+  const driftElapsedSeconds = elapsedSecondsSince(
+    timedCurrentMood.driftUpdatedAt,
+    nowMs,
+    120,
+  );
+  let newMood = moodStep.mood;
   const moodLabel = moodToLabel(newMood);
   personality.mood = moodLabel;
 
@@ -98,9 +112,10 @@ export async function stepAndPersistTurnMood({
   );
   const driftSource = perUserMood ? perUserMood.emotionDrift : personality.emotionDrift;
   let driftState = normalizeDriftState(driftSource || {});
-  driftState = applyDecay(driftState, 120, personality.singingProfile?.archetype || "none");
+  driftState = applyDecay(driftState, driftElapsedSeconds, personality.singingProfile?.archetype || "none");
   driftState = applyEmotionResidue(driftState, previousMoodLabel);
   driftState = applyEmotionDrift(driftState, moodLabel.toLowerCase(), moodIntensity);
+  newMood = { ...newMood, driftUpdatedAt: new Date(nowMs).toISOString() };
 
   const loadedMoodHistory = perUserMood && Array.isArray(perUserMood.moodHistory)
     ? perUserMood.moodHistory
@@ -134,7 +149,7 @@ export async function stepAndPersistTurnMood({
 
 // Text chat steps through stepAndPersistTurnMood directly.
 // Council, the live call, and the persona opener use this wrapper.
-export async function advanceTurnMood({ personality, userId = null, message, recentMessages = [] }) {
+export async function advanceTurnMood({ personality, userId = null, message, recentMessages = [], nowMs = Date.now() }) {
   const personalityId = positiveId(personality?.id);
   const loaded = loadTurnMood(personality, userId);
   const personaPreferences = personalityId ? getPersonaPreferences(personalityId) : [];
@@ -159,6 +174,7 @@ export async function advanceTurnMood({ personality, userId = null, message, rec
     moodBaseline: loaded.moodBaseline,
     perUserMood: loaded.perUserMood,
     preferenceDelta,
+    nowMs,
   });
 
   return {

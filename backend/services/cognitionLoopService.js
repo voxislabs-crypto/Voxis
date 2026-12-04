@@ -464,7 +464,10 @@ function settleIdleGrudges(personality, thoughts, userId = null) {
   const scopedUserId = positiveId(userId);
   const stored = scopedUserId ? getUserMood(personality.id, scopedUserId) : null;
   const sourceMood = stored?.moodState && typeof stored.moodState === "object"
-    ? stored.moodState
+    ? {
+        ...stored.moodState,
+        grudgesUpdatedAt: stored.moodState.grudgesUpdatedAt || stored.updatedAt || null,
+      }
     : (personality.moodState || {});
   const nextMood = tickIdleGrudges(sourceMood, { personality, thoughts });
   const before = JSON.stringify(sourceMood?.grudges || []);

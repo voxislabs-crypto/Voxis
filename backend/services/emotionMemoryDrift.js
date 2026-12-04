@@ -155,7 +155,7 @@ export function applyEmotionDrift(driftState, emotionLabel, intensity = 0.5, edg
 
 // ---------------------------------------------------------------------------
 // Apply natural decay to all emotion drift weights
-// deltaSeconds: time since last decay pass (or per-turn constant)
+// deltaSeconds: actual elapsed seconds since the last decay pass.
 // If decayRate is not provided, uses the DEFAULT_DECAY_RATE
 // ---------------------------------------------------------------------------
 
@@ -167,8 +167,9 @@ export function applyDecay(driftState, deltaSeconds = 60, archetype = "none") {
     const mem = { ...state[emotion] };
     const decayed = mem.driftWeight - decayRate * deltaSeconds;
     mem.driftWeight = Math.max(mem.baselineWeight * DRIFT_MIN_MULTIPLIER, decayed);
-    // Singing pressure decays naturally each turn
-    mem.singingPressure = (mem.singingPressure || 0) * SINGING_PRESSURE_DECAY;
+    // Preserve the historical pressure fade at its 120-second reference interval.
+    const pressureIntervals = Math.max(0, Number(deltaSeconds) || 0) / 120;
+    mem.singingPressure = (mem.singingPressure || 0) * (SINGING_PRESSURE_DECAY ** pressureIntervals);
     state[emotion] = mem;
   }
 
