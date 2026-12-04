@@ -15,12 +15,16 @@ const mockRunUserContextTurn = vi.fn();
 const mockCreateChatMessage = vi.fn();
 const mockEmbedChatMessageAsync = vi.fn();
 const mockGetRecentChatMessagesForUser = vi.fn();
+const mockSearchRawChatHistory = vi.fn();
+const mockUpsertUserMemoryWithEmbedding = vi.fn();
+const mockExtractUserMemoriesFromMessage = vi.fn();
 const mockGetLatestModeForUserPersonality = vi.fn(() => null);
 const mockRetrieveVisualObservations = vi.fn();
 const mockCaptureStructuredVisionObservations = vi.fn();
 const mockBuildVisualMemoryPromptSection = vi.fn();
 const mockRetrieveRelevantWorkingVisionObservations = vi.fn();
 const mockBuildWorkingVisionPromptSection = vi.fn();
+const mockBuildUserMemoryPromptSection = vi.fn();
 const mockWriteExtractedPersonalityMemories = vi.fn(async () => []);
 
 vi.mock("../models/personalityModel.js", () => ({
@@ -31,6 +35,7 @@ vi.mock("../models/chatModel.js", () => ({
   createChatMessage: (...args) => mockCreateChatMessage(...args),
   embedChatMessageAsync: (...args) => mockEmbedChatMessageAsync(...args),
   getRecentChatMessagesForUser: (...args) => mockGetRecentChatMessagesForUser(...args),
+  searchRawChatHistory: (...args) => mockSearchRawChatHistory(...args),
   getLatestModeForUserPersonality: (...args) => mockGetLatestModeForUserPersonality(...args),
 }));
 
@@ -40,6 +45,12 @@ vi.mock("../models/memoryModel.js", () => ({
 
 vi.mock("../models/userMemoryModel.js", () => ({
   getRelevantUserMemory: (...args) => mockGetRelevantUserMemory(...args),
+  upsertUserMemoryWithEmbedding: (...args) => mockUpsertUserMemoryWithEmbedding(...args),
+}));
+
+vi.mock("../services/userMemoryService.js", () => ({
+  buildUserMemoryPromptSection: (...args) => mockBuildUserMemoryPromptSection(...args),
+  extractUserMemoriesFromMessage: (...args) => mockExtractUserMemoriesFromMessage(...args),
 }));
 
 vi.mock("../services/llmService.js", () => ({
@@ -122,6 +133,9 @@ describe("internalChatHandler", () => {
     mockBuildWorkingVisionPromptSection.mockImplementation((observations) => (
       observations.length ? "== RELEVANT RECENT VISUAL OBSERVATIONS ==\nA recent mug observation." : ""
     ));
+    mockBuildUserMemoryPromptSection.mockImplementation((memories) => (
+      memories?.length ? "== USER CONTEXT ==\nThe user is currently at home." : ""
+    ));
     mockBuildPersonaPromptPackage.mockReturnValue({ prompt: "YOU ARE ARA" });
     mockMoodFromLabel.mockReturnValue({ valence: 0, arousal: 0, dominance: 0 });
     mockMoodToLabel.mockReturnValue("calm");
@@ -134,6 +148,9 @@ describe("internalChatHandler", () => {
     mockCreateChatMessage.mockImplementation(({ role }) => ({ id: role === "user" ? 11 : 12 }));
     mockEmbedChatMessageAsync.mockResolvedValue(undefined);
     mockGetRecentChatMessagesForUser.mockReturnValue([]);
+    mockSearchRawChatHistory.mockResolvedValue([]);
+    mockUpsertUserMemoryWithEmbedding.mockResolvedValue(undefined);
+    mockExtractUserMemoriesFromMessage.mockReturnValue([]);
     mockAdvanceTurnMood.mockResolvedValue({
       newMood: { valence: 0.2, arousal: -0.1, dominance: 0.3 },
       moodLabel: "calm",
@@ -146,6 +163,42 @@ describe("internalChatHandler", () => {
       adaptation: { promptFragment: "Adaptation: acknowledge the feeling" },
       flags: { affect: true, model: true, theory: true, adaptation: true },
     });
+  });
+
+  it("adds scoped raw recall to a personal voice turn and writes inferred user memories", async () => {
+    mockGetRecentChatMessagesForUser.mockReturnValue([
+      { role: "user", content: "I prefer concise replies.", deliveryStatus: "complete" },
+      { role: "assistant", content: "Understood.", deliveryStatus: "complete" },
+    ]);
+    mockSearchRawChatHistory.mockResolvedValue([
+      { content: "I prefer concise replies.", assistantReply: "Understood." },
+    ]);
+    mockExtractUserMemoriesFromMessage.mockReturnValue([
+      { memoryType: "preference", content: "User prefers concise replies", importance: 7 },
+    ]);
+
+    const res = mockRes();
+    await internalChatHandler({
+      isVoiceTurn: true,
+      moodUserId: 7,
+      advanceMood: true,
+      body: {
+        personalityId: 7,
+        messages: [{ role: "user", content: "Do you remember how I like replies?" }],
+      },
+    }, res, vi.fn());
+
+    expect(res.statusCode).toBe(200);
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(mockUpsertUserMemoryWithEmbedding).toHaveBeenCalledWith(
+      7,
+      "User prefers concise replies",
+      "preference",
+      7,
+    );
+    expect(mockSearchRawChatHistory).toHaveBeenCalledWith(7, 7, "Do you remember how I like replies?", 3);
+    const [llmMessages] = mockGenerateChatCompletionWithMeta.mock.calls[0];
+    expect(llmMessages.some((message) => String(message.content).includes("RECALLED PAST CONVERSATION MOMENTS"))).toBe(true);
   });
 
   it("returns plain JSON and injects extraContext ahead of the caller messages", async () => {

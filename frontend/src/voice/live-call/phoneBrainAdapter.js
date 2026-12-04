@@ -105,6 +105,7 @@ export function createPhoneBrainAdapter({
           index: event.payload.index,
           text: segmentTexts.get(event.payload.index),
           contentType: type,
+          sfxTimeline: Array.isArray(event.payload.sfxTimeline) ? event.payload.sfxTimeline : [],
         });
         if (accepted === false) {
           if (typeof URL.revokeObjectURL === "function") {

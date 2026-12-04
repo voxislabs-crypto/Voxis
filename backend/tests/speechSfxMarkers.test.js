@@ -12,6 +12,42 @@ const rick = {
 };
 
 describe("Rick burp markers", () => {
+  it("does not turn a non-burp persona's explicit burp cue into an SFX", () => {
+    const ara = {
+      name: "Ara",
+      vocalMannerisms: {
+        sfxTags: ["giggle"],
+        sfxFrequency: 0,
+        sfxPlacement: "random",
+      },
+    };
+    const packet = buildSpeechPacket(
+      "*BURP* I have a thought.",
+      ara,
+      null,
+      { styleMode: "performance", channel: "tts", ttsEngine: "cartesia", appendInjectedPhrase: false },
+    );
+
+    expect(packet.sfx).toEqual([]);
+    expect(packet.speech).not.toContain("[SFX:burp]");
+  });
+
+  it("does not honor a caller-supplied SFX marker outside the persona allowlist", () => {
+    const ara = {
+      name: "Ara",
+      vocalMannerisms: { sfxTags: ["giggle"], sfxFrequency: 0 },
+    };
+    const packet = buildSpeechPacket(
+      "[SFX:burp] I have a thought.",
+      ara,
+      null,
+      { styleMode: "performance", channel: "tts", ttsEngine: "cartesia", appendInjectedPhrase: false },
+    );
+
+    expect(packet.sfx).toEqual([]);
+    expect(packet.speech).not.toContain("[SFX:burp]");
+  });
+
   it("keeps explicit burp cues when the line also has emphasis", () => {
     const packet = buildSpeechPacket(
       "*BUUUURP* hello _really_ there. *BRAAAP* done.",

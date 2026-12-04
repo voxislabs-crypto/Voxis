@@ -30,6 +30,7 @@ import {
 import { stripSfxCues } from "../voice/sfxCueText.js";
 import { isSoproSentenceStream, readSoproSentenceStream } from "../voice/soproSentenceStream.js";
 import { sfxTargetSeconds } from "../voice/sfxSchedule.js";
+import { getPersonaSfxTags, isPersonaSfxAllowed } from "../voice/sfxTagPolicy.js";
 import DriveReadList from "./DriveReadList.jsx";
 import VisionCapture from "./VisionCapture.jsx";
 import VisualMemoryPanel from "./VisualMemoryPanel.jsx";
@@ -3713,16 +3714,19 @@ export default function ChatWindow({
     const queue = [];
     let lastIndex = 0;
 
-    // Merge persona configured tags into triggers for fallback regex
-    const triggers = { ...SFX_TRIGGERS };
-    const extra = Array.isArray(personaSfxMap?.sfxTags) ? personaSfxMap.sfxTags : [];
+    const allowedTags = getPersonaSfxTags(personaSfxMap);
+    const allowed = new Set(allowedTags);
+    const triggers = Object.fromEntries(
+      Object.entries(SFX_TRIGGERS).filter(([tag]) => allowed.has(tag)),
+    );
+    const extra = allowedTags;
     extra.forEach((t) => {
       const k = String(t || '').trim().toLowerCase();
       if (k && !triggers[k]) triggers[k] = [k];
     });
 
     const events = Array.isArray(sfxTimeline) && sfxTimeline.length > 0
-      ? [...sfxTimeline].sort((a, b) => {
+      ? sfxTimeline.filter((event) => isPersonaSfxAllowed(event?.tag || event?.trigger, allowedTags)).sort((a, b) => {
           const pa = Number(a.progress ?? (a.ms != null ? a.ms / 1000 / 30 : 0)); // rough
           const pb = Number(b.progress ?? (b.ms != null ? b.ms / 1000 / 30 : 0));
           return pa - pb;
@@ -3783,7 +3787,11 @@ export default function ChatWindow({
         let sfxTag = Object.keys(SFX_TRIGGERS).find(key =>
           SFX_TRIGGERS[key].some(t => triggerWord.includes(t.replace(/[*]/g, '')))
         );
-        sfxTag = sfxTag || (personaSfxMap[triggerWord] || 'burp');
+        sfxTag = sfxTag && allowed.has(sfxTag) ? sfxTag : (extra.find((tag) => triggerWord === tag) || "");
+        if (!sfxTag || !isPersonaSfxAllowed(sfxTag, allowedTags)) {
+          lastIndex = match.index + match[0].length;
+          continue;
+        }
 
         queue.push({
           type: 'sfx',
@@ -4245,7 +4253,7 @@ export default function ChatWindow({
     pendingSfxTimelineRef.current = tl;
 
     // Build queue for this chunk too (legacy streaming path)
-    const playQueue = buildSfxPlayQueue('', tl, personality?.vocalMannerisms || {});
+    const playQueue = buildSfxPlayQueue('', tl, personality);
     sfxPlayQueueRef.current = playQueue;
 
     setLastMessageSfx(tl);
@@ -4531,7 +4539,7 @@ export default function ChatWindow({
     const playQueue = buildSfxPlayQueue(
       clip.text || latestAssistantSpeechText || "",
       timeline,
-      personality?.vocalMannerisms || {},
+      personality,
     );
     sfxPlayQueueRef.current = playQueue;
     if (new URLSearchParams(window.location.search).has("debug=sfx") && playQueue.length > 0) {
@@ -5308,6 +5316,12 @@ export default function ChatWindow({
       onSegmentDelivered: (segment) => {
         phoneSessionRef.current?.noteSegmentDelivered(segment);
         phoneBrainRef.current?.acknowledgeSegment(segment);
+      },
+      onSfxEvent: (event) => {
+        const allowedTags = getPersonaSfxTags(personality);
+        if (isPersonaSfxAllowed(event?.tag, allowedTags)) {
+          playSfxTag(event.tag, null, event);
+        }
       },
       onPlaybackEnded: () => {
         setIsAudioPlaying(false);

@@ -280,6 +280,7 @@ test("plays the first audio segment before the rest of the stream arrives", asyn
         byteLength: 3,
         independentlyPlayable: true,
         headerIncluded: true,
+        sfxTimeline: [{ tag: "giggle", position: "throughout", progress: 0.4 }],
       }));
       send(streamEvent(4, "segment_complete", { index: 0 }));
       await new Promise((resolve) => {
@@ -341,6 +342,7 @@ test("plays the first audio segment before the rest of the stream arrives", asyn
   });
   assert.equal(segments.length, 1);
   assert.equal(segments[0].index, 0);
+  assert.deepEqual(segments[0].sfxTimeline, [{ tag: "giggle", position: "throughout", progress: 0.4 }]);
   assert.equal(speaking, 1);
   releaseRest();
   const result = await pending;

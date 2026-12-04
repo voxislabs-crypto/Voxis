@@ -52,8 +52,15 @@ function shouldInject(seed, threshold) {
  * Uses a single capture + replacer approach so new spellings are easy to add
  * without a bunch of separate regex lines.
  */
-function normalizeExplicitSfxCues(text) {
+function normalizeExplicitSfxCues(text, allowedTags = []) {
   let t = String(text || "");
+  const allowed = new Set(allowedTags.map((tag) => normalizeSfxTag(tag)).filter(isValidSfxTag));
+  const isAllowed = (tag) => {
+    const normalized = normalizeSfxTag(tag);
+    if (!isValidSfxTag(normalized)) return false;
+    if (allowed.has(normalized)) return true;
+    return allowed.has("burp") && ["braap", "urrrp", "long_burp"].includes(normalized);
+  };
 
   // Helper: decide which SFX tag based on the captured burp-like word.
   // Supports extended spellings (BUUUURP, BRAAAAP, URRRRP, etc.)
@@ -71,7 +78,7 @@ function normalizeExplicitSfxCues(text) {
       return match; // not a burp cue, leave it alone
     }
     const tag = getBurpSfxTag(word);
-    return `[SFX:${tag}]`;
+    return isAllowed(tag) ? `[SFX:${tag}]` : match;
   };
 
   // Asterisked: *BUUUUUURP*, *BRAAAP*, etc.
@@ -87,8 +94,15 @@ function normalizeExplicitSfxCues(text) {
   t = t.replace(/\b(BUUU+RP|BRAAA+P|URRR+P|BRRR+RP|BURP|BELCH|BRAAP|URRRP)\b/gi, burpReplacer);
 
   // giggle / chuckle
-  t = t.replace(/\*+\s*(giggle|giggle+|chuckle)\s*\*+/gi, "[SFX:giggle]");
-  t = t.replace(/[\(\[]\s*(giggle|chuckle)\s*[\)\]]/gi, "[SFX:giggle]");
+  t = t.replace(/\*+\s*(giggle|giggle+|chuckle)\s*\*+/gi, (match) => (
+    isAllowed("giggle") ? "[SFX:giggle]" : match
+  ));
+  t = t.replace(/[\(\[]\s*(giggle|chuckle)\s*[\)\]]/gi, (match) => (
+    isAllowed("giggle") ? "[SFX:giggle]" : match
+  ));
+  t = t.replace(/\[SFX:([a-zA-Z0-9_-]+)\]/gi, (match, tag) => (
+    isAllowed(tag) ? `[SFX:${normalizeSfxTag(tag)}]` : ""
+  ));
   return t;
 }
 
@@ -505,7 +519,24 @@ function injectSfxMarkers(text, personality, inputSeed, precisionMode) {
 
 export function buildSpeechPacket(rawText, personality = {}, moodOverride = null, options = {}) {
   const rawInput = String(rawText || "").replace(/\s+/g, " ").trim();
-  const input = normalizeExplicitSfxCues(rawInput);
+  const isRick = String(personality.name || "").toLowerCase().includes("rick");
+  const hasSfxTags = Array.isArray(personality.vocalMannerisms?.sfxTags)
+    && personality.vocalMannerisms.sfxTags.length > 0;
+  const workingPersonality = (isRick && !hasSfxTags)
+    ? {
+        ...personality,
+        vocalMannerisms: {
+          ...(personality.vocalMannerisms || {}),
+          sfxTags: ["burp"],
+          sfxFrequency: 0.28,
+          sfxPlacement: "random",
+        },
+      }
+    : personality;
+  const allowedSfxTags = Array.isArray(workingPersonality.vocalMannerisms?.sfxTags)
+    ? workingPersonality.vocalMannerisms.sfxTags
+    : [];
+  const input = normalizeExplicitSfxCues(rawInput, allowedSfxTags);
   if (!input) {
     return {
       speech: "",
@@ -609,24 +640,6 @@ export function buildSpeechPacket(rawText, personality = {}, moodOverride = null
   }
 
   // Backward compatibility: Rick personas without sfxTags configured get the old burp behavior
-  const isRick = String(personality.name || "").toLowerCase().includes("rick");
-  const hasSfxTags = Array.isArray(personality.vocalMannerisms?.sfxTags) && personality.vocalMannerisms.sfxTags.length > 0;
-
-  // Rick without sfxTags configured falls back to burp tag system so we get
-  // proper sfx timeline events (including "throughout" placement) and the new
-  // addon sound behavior instead of only the old [BURP] prefix hack.
-  const workingPersonality = (isRick && !hasSfxTags)
-    ? {
-        ...personality,
-        vocalMannerisms: {
-          ...(personality.vocalMannerisms || {}),
-          sfxTags: ["burp"],
-          sfxFrequency: 0.28,
-          sfxPlacement: "random", // becomes "throughout" inside inject for burp
-        },
-      }
-    : personality;
-
   // Keep Rick's classic "I-uh-I" stutter as flavor, independent of SFX injection.
   if (!precisionMode && isRick && shouldInject(`${rawInput}:rick-stutter`, 0.18)) {
     output = output.replace(/\bI\b/g, "I-uh-I");

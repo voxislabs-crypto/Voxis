@@ -43,6 +43,7 @@ export function createLiveCallPlaybackAdapter({
   onPlaybackError,
   onAudibleStart,
   onSegmentDelivered,
+  onSfxEvent,
   requirePlaybackEvidence = false,
   scheduleRetry = (fn) => {
     setTimeout(fn, 0);
@@ -71,6 +72,7 @@ export function createLiveCallPlaybackAdapter({
   let watchdogTimer = null;
   let watchdogAudio = null;
   let watchdogListener = null;
+  let sfxTimeUpdateHandler = null;
   const closedTurns = [];
   const capacityWaiters = [];
 
@@ -148,6 +150,10 @@ export function createLiveCallPlaybackAdapter({
     }
     watchdogAudio = null;
     watchdogListener = null;
+    if (audioElement && sfxTimeUpdateHandler && audioElement.ontimeupdate === sfxTimeUpdateHandler) {
+      audioElement.ontimeupdate = null;
+    }
+    sfxTimeUpdateHandler = null;
   }
 
   function mountParent() {
@@ -193,6 +199,7 @@ export function createLiveCallPlaybackAdapter({
   function prepareClip(audio, url, playbackRate) {
     audio.onended = null;
     audio.onplaying = null;
+    audio.ontimeupdate = null;
     try {
       audio.pause();
     } catch {
@@ -312,11 +319,42 @@ export function createLiveCallPlaybackAdapter({
     let lastWatchdogPosition = 0;
     clearClipTimers();
     prepareClip(audio, url, playbackRate);
+    const sfxEvents = Array.isArray(currentSegment?.sfxTimeline) ? currentSegment.sfxTimeline : [];
+    const playedSfx = new Set();
+    const checkSfxTimeline = (atEnd = false) => {
+      const duration = Number(audio.duration);
+      const currentTime = Number(audio.currentTime) || 0;
+      for (let index = 0; index < sfxEvents.length; index += 1) {
+        if (playedSfx.has(index)) continue;
+        const event = sfxEvents[index];
+        const position = String(event?.position || "throughout").toLowerCase();
+        const rawProgress = Number(event?.progress);
+        const progress = Number.isFinite(rawProgress)
+          ? Math.max(0, Math.min(1, rawProgress))
+          : position === "before" ? 0 : position === "after" ? 1 : null;
+        const due = (atEnd && position === "after")
+          || progress === 0
+          || (progress != null && Number.isFinite(duration) && duration > 0 && currentTime >= duration * progress);
+        if (!due) continue;
+        playedSfx.add(index);
+        try {
+          onSfxEvent?.(event, currentSegment);
+        } catch {
+          /* SFX playback must not break speech playback. */
+        }
+      }
+    };
+    if (sfxEvents.length > 0) {
+      sfxTimeUpdateHandler = () => checkSfxTimeline(false);
+      audio.ontimeupdate = sfxTimeUpdateHandler;
+      checkSfxTimeline(false);
+    }
 
     const finishClip = () => {
       if (clipFinished || clip !== clipSerial || token !== playToken) {
         return;
       }
+      checkSfxTimeline(true);
       clipFinished = true;
       heard = false;
       clearClipTimers();
@@ -567,7 +605,7 @@ export function createLiveCallPlaybackAdapter({
     scheduleClip(url, turnIdValue);
   }
 
-  function enqueueSegment({ url, turnId, segmentId = null, index, text = "" } = {}) {
+  function enqueueSegment({ url, turnId, segmentId = null, index, text = "", sfxTimeline = [] } = {}) {
     if (disposed || !url || !turnId || !Number.isInteger(index) || index < 0) {
       return false;
     }
@@ -610,7 +648,7 @@ export function createLiveCallPlaybackAdapter({
         segmentIndex: index,
       });
     }
-    queue.push({ url, turnId, segmentId, index, text });
+    queue.push({ url, turnId, segmentId, index, text, sfxTimeline: Array.isArray(sfxTimeline) ? sfxTimeline : [] });
     queue.sort((left, right) => left.index - right.index);
     emitStageEvent({
       event: "voice.stage",

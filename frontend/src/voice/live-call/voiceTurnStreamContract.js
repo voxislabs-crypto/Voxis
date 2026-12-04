@@ -153,7 +153,7 @@ export const VOICE_TURN_STREAM_CONTRACT = Object.freeze({
         "independentlyPlayable",
         "headerIncluded",
       ]),
-      optionalPayload: Object.freeze(["sampleRate", "channels", "bitDepth"]),
+      optionalPayload: Object.freeze(["sampleRate", "channels", "bitDepth", "sfxTimeline"]),
       order: "After text_segment for the same index, and after audio_segment for every lower index.",
       missing: "Playback does not skip ahead. The turn ends in error if the hole is still open at turn_complete.",
       duplicate: "Same index is ignored and is not played twice.",

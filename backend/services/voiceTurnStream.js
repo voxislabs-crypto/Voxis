@@ -352,7 +352,11 @@ export async function runProgressiveSpeechTurn({
           segmentId: segment.segmentId,
           sequence: nextSequence(),
           event: "audio_segment",
-          payload: { index: segment.index, ...described },
+          payload: {
+            index: segment.index,
+            ...described,
+            ...(Array.isArray(audio?.sfx) && audio.sfx.length ? { sfxTimeline: audio.sfx } : {}),
+          },
         }));
         if (!wroteAudio || stopReason) {
           break;

@@ -75,6 +75,14 @@ In ordinary conversation, the persona stays in character and does not volunteer 
 - Integrated command: `cd /workspaces/Voxis/backend && npx vitest run tests/affectClock.test.js tests/moodEngine.test.js tests/moodModel.test.js tests/turnMood.test.js tests/cognitionLoopService.test.js tests/internalChatController.test.js tests/voiceTurn.test.js tests/llmService.test.js tests/voiceGuardrails.test.js tests/responseStrategy.test.js tests/personaIdentity.test.js` — 11 files, 155 passed, 1 failed. The only failure is the existing Reginald DB lookup fixture (`getPersonalityById(910004)` returns `undefined`).
 - Frontend build: `cd /workspaces/Voxis && npm run build` — passed; existing Vite deprecation, `/voxis-config.js` module-script, and chunk-size warnings remain.
 
+## Milestone 6: Persona SFX and Live Memory Parity
+
+- Explicit and spontaneous SFX markers are authorized against each persona's configured `vocalMannerisms.sfxTags` allowlist. Unconfigured personas cannot gain burp behavior merely from an LLM cue; Rick retains only a narrow no-config burp compatibility fallback.
+- Live-call `audio_segment` payloads carry `sfxTimeline`. The PlaybackAdapter schedules allowed events against the owned audio element's real playback clock and dispatches each event exactly once.
+- Normal chat and live call share the persona-SFX allowlist policy; unknown cues do not silently default to burp.
+- Internal live turns now use scoped raw recall for personal queries and write inferred user preferences after completed, non-vision turns. Persona/user memory retrieval remains under `(personalityId, userId)` scope.
+- Verification: backend SFX allowlist tests 5/5; frontend SFX/live-call policy tests 37/37; combined backend memory/SFX suites 163/163; frontend production build passed.
+
 Elapsed affect time is intentionally separate from **Temporal Awareness**: the latter will use a user-local timezone and soft day-period considerations, not affect-decay timing.
 
 ## Milestone 5: Temporal Awareness Foundation

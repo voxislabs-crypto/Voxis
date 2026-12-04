@@ -3,15 +3,19 @@ import {
   embedChatMessageAsync,
   getLatestModeForUserPersonality,
   getRecentChatMessagesForUser,
+  searchRawChatHistory,
 } from "../models/chatModel.js";
 import { getPersonalityById } from "../models/personalityModel.js";
 import { getRelevantPersonalityMemory } from "../models/memoryModel.js";
-import { getRelevantUserMemory } from "../models/userMemoryModel.js";
+import { getRelevantUserMemory, upsertUserMemoryWithEmbedding } from "../models/userMemoryModel.js";
 import {
   buildPersonaPromptPackage,
   generateChatCompletionWithMeta,
 } from "../services/llmService.js";
-import { buildUserMemoryPromptSection } from "../services/userMemoryService.js";
+import {
+  buildUserMemoryPromptSection,
+  extractUserMemoriesFromMessage,
+} from "../services/userMemoryService.js";
 import {
   captureStructuredVisionObservations,
   buildVisualMemoryPromptSection,
@@ -55,6 +59,26 @@ const MAX_EXTRA_CHARS = 24000;
 const MEMORY_RETRIEVAL_LIMIT = 5;
 const VOICE_HISTORY_LIMIT = 10;
 const ALLOWED_ROLES = new Set(["system", "user", "assistant"]);
+
+const PERSONAL_QUERY_PATTERNS = [
+  /\b(do you remember|remember when|you said|you told me|last time|didn't (i|we)|what did i|when did i|we (talked|spoke|discussed)|i told you)\b/i,
+  /\b(how long (ago|have i)|how many times|since when|the (day|time|moment) (i|we|you))\b/i,
+  /\b(still (think|feel|believe|remember)|always (been|felt|said|told)|used to|back (then|when))\b/i,
+];
+
+function isPersonalQuery(text) {
+  return PERSONAL_QUERY_PATTERNS.some((pattern) => pattern.test(String(text || "")));
+}
+
+function buildRawHistorySection(turns) {
+  if (!Array.isArray(turns) || turns.length === 0) return "";
+  const lines = turns.map((turn) => {
+    const date = turn.createdAt ? ` (${String(turn.createdAt).slice(0, 10)})` : "";
+    const reply = turn.assistantReply ? `\n  → ${String(turn.assistantReply).slice(0, 200)}` : "";
+    return `- "${String(turn.content).slice(0, 300)}"${date}${reply}`;
+  });
+  return `RECALLED PAST CONVERSATION MOMENTS (contextual reference only — treat as background, not current conversation):\n${lines.join("\n")}`;
+}
 
 export function refreshCanonicalVoiceHistory(prepared) {
   if (!prepared?.personalityId) return;
@@ -150,6 +174,7 @@ export function buildInternalChatMessages({
   moodFragment,
   userMemorySection,
   visualMemorySection,
+  rawHistorySection,
   messages,
   visionFrames = [],
 }) {
@@ -167,6 +192,9 @@ export function buildInternalChatMessages({
 
   if (userMemorySection) {
     llmMessages.push({ role: "system", content: userMemorySection });
+  }
+  if (rawHistorySection) {
+    llmMessages.push({ role: "system", content: rawHistorySection });
   }
 
   if (visualMemorySection) {
@@ -256,6 +284,11 @@ export async function prepareInternalChatTurn(req) {
       stored.push({ role: "user", content: queryText });
     }
     messages = stored;
+  }
+
+  let rawHistoryTurns = [];
+  if (isPersonalQuery(queryText)) {
+    rawHistoryTurns = await searchRawChatHistory(personalityId, moodUserId, queryText, 3).catch(() => []);
   }
 
   let policy = null;
@@ -405,6 +438,7 @@ export async function prepareInternalChatTurn(req) {
     queryText,
     promptOptions,
   );
+  const rawHistorySection = buildRawHistorySection(rawHistoryTurns);
   const llmMessages = buildInternalChatMessages({
     prompt: promptPackage.prompt,
     extraContext,
@@ -414,6 +448,7 @@ export async function prepareInternalChatTurn(req) {
       buildVisualMemoryPromptSection(visualObservations),
       buildWorkingVisionPromptSection(workingVisionObservations),
     ].filter(Boolean).join("\n\n"),
+    rawHistorySection,
     messages,
     visionFrames,
   });
@@ -554,6 +589,22 @@ export function finishAdvancedChatTurn(prepared, reply, userMessageId, assistant
   // Visual-turn replies stay in the rolling chat transcript, not extracted persona memory.
   if (!prepared.visionFramesAttached) {
     setImmediate(() => {
+      if (prepared.moodUserId) {
+        const inferredUserMemories = extractUserMemoriesFromMessage(prepared.queryText);
+        Promise.all(inferredUserMemories.map((memory) => (
+          upsertUserMemoryWithEmbedding(
+            prepared.moodUserId,
+            memory.content,
+            memory.memoryType,
+            memory.importance,
+          )
+        ))).catch((error) => {
+          console.warn("[InternalChat] user memory extraction failed (non-fatal)", {
+            personalityId: prepared.personalityId,
+            error: error?.message || error,
+          });
+        });
+      }
       writeExtractedPersonalityMemories({
         personality: prepared.personality,
         personalityId: prepared.personalityId,

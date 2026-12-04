@@ -14,9 +14,11 @@ class MockAudio {
     this.playbackRate = 1;
     this.muted = false;
     this.currentTime = 0;
+    this.duration = 10;
     this.preload = "";
     this.onended = null;
     this.onplaying = null;
+    this.ontimeupdate = null;
     this.playCalls = 0;
     this.pauseCalls = 0;
     this.paused = true;
@@ -165,6 +167,37 @@ test("plays sentence blobs in index order and drops the queue on barge-in", asyn
   assert.equal(adapter.enqueueSegment({ url: "blob:next", turnId: "turn-b", index: 0 }), true);
   await flush();
   assert.equal(element.src, "blob:next");
+});
+
+test("plays a segment SFX at its timeline position exactly once", async () => {
+  const effects = [];
+  const delivered = [];
+  const { adapter, element } = createPlaybackAdapter({
+    onSfxEvent: (event) => effects.push(event),
+    onSegmentDelivered: (segment) => delivered.push(segment),
+  });
+
+  adapter.enqueueSegment({
+    url: "blob:with-sfx",
+    turnId: "turn-sfx",
+    segmentId: "turn-sfx:s0",
+    index: 0,
+    text: "A spoken line.",
+    sfxTimeline: [{ tag: "giggle", position: "throughout", progress: 0.4 }],
+  });
+  await flush();
+  assert.equal(effects.length, 0);
+
+  element.currentTime = 3.9;
+  element.ontimeupdate?.();
+  assert.equal(effects.length, 0);
+  element.currentTime = 4.1;
+  element.ontimeupdate?.();
+  element.ontimeupdate?.();
+  assert.deepEqual(effects.map(({ tag }) => tag), ["giggle"]);
+
+  element.onended();
+  assert.equal(delivered.length, 1);
 });
 
 test("stops playback and drops a queued sentence on barge-in", async () => {
