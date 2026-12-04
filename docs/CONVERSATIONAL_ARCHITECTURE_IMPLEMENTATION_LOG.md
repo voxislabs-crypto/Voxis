@@ -111,3 +111,41 @@ Status: implemented; awaiting owner review before orchestrator extraction or mem
 - Anonymous text and voice sessions share rows keyed only by `(personalityId, null)`; a future session-key migration would be needed for stronger anonymous isolation.
 - Persona lineage and sibling opener reads remain separate from canonical conversational turn history.
 - `PersonaTurnOrchestrator` extraction and memory/preference lifecycle redesign are not started.
+
+## Phase 3: Canonical Turn Context Parity
+
+Status: implemented for the shared preparation context; awaiting owner review. Not committed.
+
+### Changes
+
+- Defined a shared immutable context shape for policy, canonical conversation history and raw recall, affect and appraisal/carryover, persona/user memory, visual observations and attached-frame count, temporal context, cognition, and shared vision-question capability.
+- Separated canonical identity (`personalityId`, `ownerId`, and scoped key) from shared context. Channel and turn ID remain distinct in turn metadata; voice interruption reconciliation stays in `channelContext` and is excluded from parity comparisons.
+- Text chat now creates its snapshot after policy, mood, memory, vision, temporal, interaction-core, and response-strategy preparation have resolved. Internal/voice preparation maps its corresponding resolved values into the same shared context builder and continues to reuse the existing voice `turnId`.
+- Added an integration parity test that runs ordinary text chat through `chatHandler` and voice through `prepareInternalChatTurn()`, with deterministic model/persistence boundaries and the real shared context builder. It compares independently resolved shared contexts and excludes channel metadata.
+- The independent test caught and corrected an omitted policy argument in the internal snapshot adapter.
+- Guide turns remain outside this persona turn contract. Text web/drive operations and voice delivery/playback remain channel-specific; no persistence, history ownership, interruption, or delivery behavior was changed.
+- Context is cloned before freezing so snapshot immutability does not freeze objects still owned by the active pipeline. `deepFreeze()` now traverses already-frozen parents and handles cycles.
+
+### Changed Files
+
+- `backend/types/canonicalTurnContract.js`
+- `backend/controllers/chatController.js`
+- `backend/controllers/internalChatController.js`
+- `backend/tests/canonicalTurnContract.test.js`
+- `backend/tests/canonicalTurnParity.test.js`
+- `backend/tests/canonicalTurnPreparationParity.test.js`
+- `backend/tests/internalChatController.test.js`
+
+### Verification
+
+- Focused command: `cd /workspaces/Voxis/backend && npx vitest run tests/canonicalTurnContract.test.js tests/canonicalTurnParity.test.js tests/canonicalTurnPreparationParity.test.js tests/internalChatController.test.js tests/voiceTurn.test.js tests/chatAuthorization.test.js` — 6 files passed, 63 tests passed.
+- Frontend command: `node --test frontend/src/voice/live-call/__tests__/*.test.js frontend/src/voice/__tests__/*.test.js` — 88 tests passed.
+- Frontend build: `npm run build` — passed; existing Vite deprecation, external `/voxis-config.js`, and chunk-size warnings remain.
+- Source diagnostics: no errors in changed source/test files. Final `git diff --check`: clean.
+- Full backend command: `cd /workspaces/Voxis/backend && npx vitest run` — 835 passed, 13 failed across 7 files. The failures are the existing 8 drive-reader/chat fixture failures, one voice-clone timeout, one Piper command/environment failure, one missing Reginald persona fixture, one auth environment failure, and one Guide voice asset failure.
+- The prior stashed comparison also reported the same 13 failures, but it used default `git stash -q`, which does not include untracked files. Treat it as a comparison with tracked worktree edits stashed, not as a pristine `HEAD` baseline run.
+
+### Deferred
+
+- The snapshot remains descriptive: controllers still own their respective preparation and execution, chat history remains owned by existing persistence paths, and voice delivery acknowledgments remain owned by `voiceDeliveryModel`.
+- Making the canonical snapshot operational, extracting a turn orchestrator, and unifying additional channel-specific capabilities are not part of this phase.

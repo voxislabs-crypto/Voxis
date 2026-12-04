@@ -1,3 +1,8 @@
+import { randomUUID } from "node:crypto";
+import {
+  createCanonicalTurnContext,
+  createCanonicalTurnSnapshot,
+} from "../types/canonicalTurnContract.js";
 import {
   ensureVoxisGuideStore,
   getAllPersonalities,
@@ -987,6 +992,11 @@ export async function chatHandler(req, res, next) {
       timeZone: req.body?.timeZone,
       config: getTemporalAwarenessConfig(),
     });
+    const canonicalTurnId = typeof req.body?.turnId === "string"
+      && req.body.turnId.trim()
+      && req.body.turnId.trim().length <= 200
+      ? req.body.turnId.trim()
+      : randomUUID();
 
     if (saveVisionCorrection && !policy.userId) {
       return res.status(400).json({ error: "A signed-in user is required to save a visual correction." });
@@ -1383,6 +1393,35 @@ export async function chatHandler(req, res, next) {
       enabled: isResponseStrategyEnabled(),
     });
     streamedDebugData.responseStrategy = responseStrategy;
+
+    const canonicalTurn = isVoxisGuide
+      ? null
+      : createCanonicalTextTurnSnapshot({
+        turnId: canonicalTurnId,
+        personalityId,
+        userId: userScopedId,
+        preparedAt: new Date().toISOString(),
+        policy,
+        conversation: { history, currentMessage: message, rawRecallTurns: rawHistoryTurns },
+        affect: {
+          mood: newMood,
+          baseline: moodBaseline,
+          userAffect: userContext?.affect,
+          appraisal: newMood?.emotionalState?.appraisal,
+          carryoverTurnsRemaining: newMood?.emotionalState?.carryoverTurnsRemaining,
+        },
+        memory: { personaFacts: memoryFacts, userFacts: userMemoryFacts },
+        vision: {
+          observations: visualObservations,
+          workingObservations: workingVisionObservations,
+          targetedQuestion: targetedVisionQuestion,
+          attachedFrameCount: visionFrames.length,
+        },
+        temporal: temporalContext,
+        cognition: { interactionCore, responseStrategy },
+        capabilities: { visionQuestion: interactionCore?.interactionPolicy?.allowVisionQuestion },
+      });
+    req.onCanonicalTurn?.(canonicalTurn);
 
     let promptPackage;
     const guideMode = Boolean(
@@ -2378,6 +2417,39 @@ export async function chatHandler(req, res, next) {
 
     return next(error);
   }
+}
+
+export function createCanonicalTextTurnSnapshot({
+  turnId = randomUUID(),
+  personalityId,
+  userId,
+  preparedAt,
+  policy,
+  conversation,
+  affect,
+  memory,
+  vision,
+  temporal,
+  cognition,
+  capabilities,
+} = {}) {
+  return createCanonicalTurnSnapshot({
+    turnId,
+    personalityId,
+    userId,
+    channel: "text",
+    preparedAt: preparedAt || new Date().toISOString(),
+    context: createCanonicalTurnContext({
+      policy,
+      conversation,
+      affect,
+      memory,
+      vision,
+      temporal,
+      cognition,
+      capabilities,
+    }),
+  });
 }
 
 export function chatHistoryHandler(req, res, next) {

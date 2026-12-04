@@ -88,6 +88,7 @@ vi.mock("../services/personalityMemoryWrite.js", () => ({
 }));
 
 const {
+  prepareInternalChatTurn,
   internalChatHandler,
   persistAdvancedChatTurn,
 } = await import("../controllers/internalChatController.js");
@@ -163,6 +164,48 @@ describe("internalChatHandler", () => {
       adaptation: { promptFragment: "Adaptation: acknowledge the feeling" },
       flags: { affect: true, model: true, theory: true, adaptation: true },
     });
+  });
+
+  it("includes the resolved shared context in the canonical voice snapshot", async () => {
+    mockGetRecentChatMessagesForUser.mockReturnValue([
+      { role: "user", content: "Earlier message" },
+      { role: "assistant", content: "Earlier reply" },
+    ]);
+    const prepared = await prepareInternalChatTurn({
+      isVoiceTurn: true,
+      moodUserId: 7,
+      body: {
+        personalityId: 7,
+        turnId: "voice-context-001",
+        messages: [
+          { role: "user", content: "Earlier message" },
+          { role: "assistant", content: "Earlier reply" },
+          { role: "user", content: "How are you?" },
+        ],
+      },
+    });
+
+    expect(prepared.ok).toBe(true);
+    expect(prepared.canonicalTurn).toMatchObject({
+      turn: { turnId: "voice-context-001", channel: "voice" },
+      identity: { personalityId: 7, ownerId: 7, scopeKey: "7:7" },
+      context: {
+        conversation: {
+          currentMessage: "How are you?",
+          history: [
+            { role: "user", content: "Earlier message" },
+            { role: "assistant", content: "Earlier reply" },
+          ],
+        },
+        affect: { mood: prepared.moodState, baseline: prepared.moodBaseline },
+        memory: { personaFacts: prepared.memoryFacts },
+        temporal: expect.any(Object),
+        cognition: { responseStrategy: expect.any(Object) },
+      },
+      channelContext: { interruption: { reconciliationEnabled: true } },
+    });
+    expect(prepared.canonicalTurn.context).not.toHaveProperty("channel");
+    expect(Object.isFrozen(prepared.canonicalTurn.context)).toBe(true);
   });
 
   it("adds scoped raw recall to a personal voice turn and writes inferred user memories", async () => {

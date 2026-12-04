@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import {
   createChatMessage,
   embedChatMessageAsync,
@@ -52,6 +53,10 @@ import {
 import { voiceMonotonicNow } from "../../frontend/src/voice/live-call/voiceTelemetry.js";
 import { getTemporalAwarenessConfig } from "../models/settingsModel.js";
 import { buildTemporalContext } from "../services/temporalAwareness.js";
+import {
+  createCanonicalTurnContext,
+  createCanonicalTurnSnapshot,
+} from "../types/canonicalTurnContract.js";
 
 const MAX_MESSAGES = 40;
 const MAX_MESSAGE_CHARS = 16000;
@@ -65,6 +70,42 @@ const PERSONAL_QUERY_PATTERNS = [
   /\b(how long (ago|have i)|how many times|since when|the (day|time|moment) (i|we|you))\b/i,
   /\b(still (think|feel|believe|remember)|always (been|felt|said|told)|used to|back (then|when))\b/i,
 ];
+
+export function createCanonicalInternalTurnSnapshot({
+  turnId = randomUUID(),
+  personalityId,
+  userId,
+  channel = "voice",
+  preparedAt,
+  policy,
+  conversation,
+  affect,
+  memory,
+  vision,
+  temporal,
+  cognition,
+  capabilities,
+  channelContext,
+} = {}) {
+  return createCanonicalTurnSnapshot({
+    turnId,
+    personalityId,
+    userId,
+    channel,
+    preparedAt: preparedAt || new Date().toISOString(),
+    context: createCanonicalTurnContext({
+      policy,
+      conversation,
+      affect,
+      memory,
+      vision,
+      temporal,
+      cognition,
+      capabilities,
+    }),
+    channelContext,
+  });
+}
 
 function isPersonalQuery(text) {
   return PERSONAL_QUERY_PATTERNS.some((pattern) => pattern.test(String(text || "")));
@@ -477,6 +518,42 @@ export async function prepareInternalChatTurn(req) {
 
   return {
     ok: true,
+    canonicalTurn: createCanonicalInternalTurnSnapshot({
+      turnId: typeof req.body?.turnId === "string" && req.body.turnId.trim()
+        ? req.body.turnId.trim()
+        : randomUUID(),
+      personalityId,
+      userId: moodUserId,
+      channel: req.isVoiceTurn === true ? "voice" : "text",
+      preparedAt: new Date().toISOString(),
+      policy,
+      conversation: { history, currentMessage: queryText, rawRecallTurns: rawHistoryTurns },
+      affect: {
+        mood: moodState,
+        baseline: moodBaseline,
+        userAffect: userContext?.affect,
+        appraisal: moodState?.emotionalState?.appraisal,
+        carryoverTurnsRemaining: moodState?.emotionalState?.carryoverTurnsRemaining,
+      },
+      memory: { personaFacts: memoryFacts, userFacts: userMemoryFacts },
+      vision: {
+        observations: visualObservations,
+        workingObservations: workingVisionObservations,
+        targetedQuestion: targetedVisionQuestion,
+        attachedFrameCount: visionFrames.length,
+      },
+      temporal: temporalContext,
+      cognition: { interactionCore, responseStrategy },
+      capabilities: { visionQuestion: interactionCore?.interactionPolicy?.allowVisionQuestion },
+      channelContext: req.isVoiceTurn === true
+        ? {
+          interruption: {
+            reconciliationEnabled: Boolean(interactionCore?.interactionPolicy?.allowInterruptReconcile),
+            context: req.voiceInterruptionContext || null,
+          },
+        }
+        : {},
+    }),
     personality,
     personalityId,
     queryText,
