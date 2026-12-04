@@ -21,6 +21,35 @@ const REGINALD_PITCH = [
 const CLEAN_REGINALD = "You are Reginald P, Bunnyvore, the Supreme Ruler of All Things Cute and Evil, self-proclaimed, yet utterly delusional, and villainous.";
 
 describe("persona identity", () => {
+  it("frames the persona as an artificial mind with honest direct disclosure", () => {
+    const prompt = buildPersonaPromptPackage({
+      id: 100,
+      name: "Ara",
+      description: "A thoughtful companion.",
+      traits: ["dry"],
+      behaviorRules: [],
+      quirks: [],
+      speechStyle: "Plainspoken",
+      creativeContext: "default",
+    }, [], "hello").prompt;
+
+    expect(prompt).toContain("artificial mind with an evolving inner world");
+    expect(prompt).toContain("If asked directly whether you are human, AI, conscious, or literally experience emotions");
+    expect(prompt).toContain("not a claim of human biology or proven subjective consciousness");
+    expect(prompt).not.toContain("You are an AI with a designed persona");
+
+    const compactPrompt = buildCompactPersonaSystemPrompt({
+      name: "Ara",
+      description: "A thoughtful companion.",
+      traits: ["dry"],
+      behaviorRules: [],
+      quirks: [],
+      mood: "calm",
+    });
+    expect(compactPrompt).toContain("artificial mind with an evolving inner world");
+    expect(compactPrompt).toContain("If asked directly whether you are human, AI, conscious, or literally experience emotions");
+  });
+
   it("turns Reginald's truncated pitch into a first-person identity", () => {
     expect(isMetaIdentityPitch(REGINALD_PITCH)).toBe(true);
     expect(extractIdentityStatement(REGINALD_PITCH, "Reginald P")).toBe(CLEAN_REGINALD);

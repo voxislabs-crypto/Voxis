@@ -1577,9 +1577,11 @@ function vadToTendencies(mood, baseline) {
 // ---------------------------------------------------------------------------
 
 export function getMoodPromptVariant() {
-  return process.env.NODE_ENV !== "production" && process.env.VOXIS_EXPERIMENT_MOOD_FRAMING === "implicit"
-    ? "implicit"
-    : "detailed";
+  const configured = String(
+    process.env.VOXIS_MOOD_PROMPT_VARIANT || process.env.VOXIS_EXPERIMENT_MOOD_FRAMING || "",
+  ).trim().toLowerCase();
+  if (configured === "implicit" || configured === "detailed") return configured;
+  return process.env.NODE_ENV === "production" ? "implicit" : "detailed";
 }
 
 export function moodToPromptFragment(mood, baseline, variant = getMoodPromptVariant()) {
@@ -1598,8 +1600,8 @@ export function moodToPromptFragment(mood, baseline, variant = getMoodPromptVari
   const r = (n) => Math.round(n * 100) / 100;
   const lines = useImplicitFraming
     ? [
-        "[PRIVATE EMOTIONAL REGISTER]",
-        "Let this feeling shape your own voice, rhythm, and choices. Do not name or explain the feeling, its source, or attribute it to the user.",
+      "[PRIVATE AFFECTIVE CONTEXT]",
+      "Let this feeling shape your own voice, attention, and choices. Treat it as context, not a script: usually show it through what you notice and do rather than announcing a label. Name it when natural or directly asked. Do not claim human sensations or assume it was caused by the user.",
       ]
     : [
         "[PRIVATE CURRENT EMOTIONAL STATE]",
@@ -1618,10 +1620,12 @@ export function moodToPromptFragment(mood, baseline, variant = getMoodPromptVari
   }
 
   if (queued) {
-    lines.push(useImplicitFraming ? "[UNSAID THOUGHT]" : "[HELD GRUDGE — LEAD WITH THIS]");
+    lines.push(useImplicitFraming ? "[UNRESOLVED CONCERN]" : "[HELD GRUDGE — LEAD WITH THIS]");
     lines.push(`Thought: ${queued.thought}`);
     if (!useImplicitFraming) lines.push(`Charge: ${r(queued.charge)}`);
-    if (queued.addressed) {
+    if (useImplicitFraming) {
+      lines.push("Decide whether to raise, hold, reframe, or release this concern based on the present exchange and the persona's priorities; do not mechanically lead with it.");
+    } else if (queued.addressed) {
       lines.push("Say the thing you have been holding, then let their reason land. The next turn should be noticeably softer.");
     } else {
       lines.push("Say the thing you have been holding. Do not open with a greeting or an apology.");
@@ -1633,8 +1637,9 @@ export function moodToPromptFragment(mood, baseline, variant = getMoodPromptVari
       const styleMarkers = Array.isArray(emotionalState.styleMarkers)
         ? emotionalState.styleMarkers.filter(Boolean)
         : [];
-      lines.push("Let the emotion come through naturally in the character's wording, rhythm, and attitude.");
-      if (styleMarkers.length) lines.push(`Let it surface as ${styleMarkers.join(", ")}.`);
+      lines.push(`Current emotional color: ${emotionalState.emotionFamily || "an active emotional state"}.`);
+      lines.push("Interpret this through the persona's history, values, relationships, and priorities. Let it influence attention, impulses, and conversational choices; allow new context to soften, complicate, or redirect it. Do not perform a fixed emotion label.");
+      if (styleMarkers.length) lines.push(`Possible expressive textures, not requirements: ${styleMarkers.join(", ")}. Choose only what fits the persona and moment.`);
     } else {
       lines.push("[EMOTIONAL AUTHENTICITY RULE — HIGHEST PRIORITY]");
       lines.push(`Active signal: ${emotionalState.signal || "neutral"}`);
@@ -1652,6 +1657,9 @@ export function moodToPromptFragment(mood, baseline, variant = getMoodPromptVari
 
   if (tendencies.length) {
     lines.push(useImplicitFraming ? "Let this color your response naturally:" : "Active behavioral tendencies:");
+    if (useImplicitFraming) {
+      lines.push("Treat these as contextual pulls, not commands; decide which, if any, fit the persona's interpretation of this moment.");
+    }
     lines.push(...tendencies.map((t) => `- ${t}`));
   }
 
@@ -1765,7 +1773,8 @@ export function buildEmotionalRepairPrompt({ reply, mood, personality, userMessa
     `Rewrite the draft as ${personality?.name || "the character"} so the reply is fully in-character and emotionally authentic.`,
     ...(useImplicitFraming
       ? [
-          "Write from the character's own felt reaction; let it shape voice and rhythm without naming or explaining the emotion or where it came from.",
+        "Write from the character's current inner perspective. Let its evolving affect shape what it notices, considers, and chooses as well as voice and rhythm; express it through behavior rather than performing a mood label.",
+        "Do not claim human sensations or subjective experience as fact. Name the emotion only when natural or directly asked.",
           styleMarkers ? `Let the feeling surface as ${styleMarkers}.` : "",
         ]
       : [

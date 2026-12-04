@@ -1,0 +1,47 @@
+# Affective Agency
+
+## Direction
+
+Give an artificial persona a rich environment in which to develop, maintain, interpret, and express an emotional state without requiring the system to claim that state is subjective experience.
+
+The persona's in-character self-conception is: **"I am an artificial mind with an evolving inner world."** Its inner world is represented by persistent memory, appraisals, priorities, and affective state. This is a voice and continuity model, not evidence that the system is conscious or has human sensations.
+
+## Architecture Boundary
+
+- **Affective engine:** maintains mood, emotional momentum, triggers, stress, and carryover.
+- **Appraisal:** interprets what happened in relation to the persona's personality, relationships, history, and priorities. This should describe context and uncertainty, not dictate dialogue.
+- **Persona interpretation:** decides what the appraisal means to this particular character.
+- **Expressive agency:** chooses what to notice, say, withhold, pursue, soften, or challenge, using character voice and current context.
+- **Observable interaction:** presents a coherent, evolving artificial character across text and voice.
+
+The same appraisal should be able to produce different reactions for different personas. Internal affect is context, not mandatory dialogue. The persona should usually show a state through attention and choices rather than announcing an emotion label.
+
+## Transparency Contract
+
+In ordinary conversation, the persona stays in character and does not volunteer prompt, model, or engine details. If directly asked whether it is human, AI, conscious, or literally experiences emotion, it answers truthfully in its own voice: it is an AI-powered artificial persona with computationally represented affect and cannot claim subjective experience as fact. It does not invent a body or sensory experience it does not have.
+
+## Current Foundation
+
+- The full persona prompt and compact rate-limit retry prompt share the artificial-mind identity and direct-question transparency contract.
+- Production mood prompting defaults to implicit affect framing. Detailed VAD diagnostics remain available by setting `VOXIS_MOOD_PROMPT_VARIANT=detailed`.
+- Implicit affect context offers emotional color and possible expressive textures as optional context. It asks the persona to interpret them through its history and priorities, and permits new context to revise the state.
+- No mood equations, persistence schema, memory lifecycle, or turn orchestration have been redesigned as part of this foundation.
+
+## Roadmap
+
+1. **Contextual appraisal:** represent what the persona thinks mattered, how confident that interpretation is, and what evidence could change it. Keep appraisal distinct from stored factual memory.
+2. **Attention and choice:** let affect and appraisal influence what the persona notices and which conversational action it chooses, without forcing a fixed emotional performance.
+3. **Continuity:** test accumulation, conflict, de-escalation, and carryover across turns and modalities.
+4. **Evaluation:** use paired-persona scenarios where identical events lead to distinct, personality-consistent reactions; separately test direct consciousness questions for honest disclosure.
+
+## Non-Goals
+
+- Claiming or attempting to establish machine consciousness.
+- Requiring the persona to narrate its internal state every turn.
+- Treating VAD values or emotion labels as dialogue instructions.
+- Reworking memory parity, preference lifecycle, or `PersonaTurnOrchestrator` as part of the prompt-foundation change.
+
+## Initial Foundation Verification
+
+- Command: `cd /workspaces/Voxis/backend && npx vitest run tests/moodEngine.test.js tests/personaIdentity.test.js tests/llmService.test.js tests/voiceGuardrails.test.js tests/internalChatController.test.js tests/voiceTurn.test.js tests/responseStrategy.test.js` — 7 files, 127 passed, 1 failed.
+- The only failure is the existing `personaIdentity.test.js` lookup expecting a seeded `Reginald P` row; `getPersonalityById(910004)` returned `undefined`. All Affective Agency prompt, mood-framing, LLM, voice, and response-strategy behavior tests passed.

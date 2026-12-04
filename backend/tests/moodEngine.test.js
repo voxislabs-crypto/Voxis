@@ -457,7 +457,7 @@ describe("moodToPromptFragment — emotional authenticity rule injection", () =>
     };
     const fragment = moodToPromptFragment(mood, NEUTRAL_BASELINE, "implicit");
 
-    expect(fragment).toContain("PRIVATE EMOTIONAL REGISTER");
+    expect(fragment).toContain("PRIVATE AFFECTIVE CONTEXT");
     expect(fragment).toContain("Let this feeling shape your own voice");
     expect(fragment).not.toContain("Active signal:");
     expect(fragment).not.toContain("Emotion family:");
@@ -466,11 +466,41 @@ describe("moodToPromptFragment — emotional authenticity rule injection", () =>
     expect(fragment).not.toContain("V -0.5");
   });
 
-  it("keeps detailed mood framing in production", () => {
+  it("defaults to implicit affect framing in production and allows detailed diagnostics explicitly", () => {
     vi.stubEnv("NODE_ENV", "production");
-    vi.stubEnv("VOXIS_EXPERIMENT_MOOD_FRAMING", "implicit");
     try {
+      expect(getMoodPromptVariant()).toBe("implicit");
+      vi.stubEnv("VOXIS_MOOD_PROMPT_VARIANT", "detailed");
       expect(getMoodPromptVariant()).toBe("detailed");
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("uses behavioral affect context by default for a production emotional state", () => {
+    vi.stubEnv("NODE_ENV", "production");
+    const mood = {
+      valence: -0.5,
+      arousal: 0.6,
+      dominance: 0.2,
+      emotionalState: {
+        active: true,
+        signal: "criticism",
+        emotionFamily: "bristling sarcasm",
+        intensity: 3,
+        carryoverTurnsRemaining: 2,
+        styleMarkers: ["sarcasm", "sharp rhythm"],
+      },
+    };
+
+    try {
+      const fragment = moodToPromptFragment(mood, NEUTRAL_BASELINE);
+      expect(fragment).toContain("PRIVATE AFFECTIVE CONTEXT");
+      expect(fragment).toContain("bristling sarcasm");
+      expect(fragment).toContain("sarcasm");
+      expect(fragment).not.toContain("V -0.5");
+      expect(fragment).not.toContain("Active signal:");
+      expect(fragment).not.toContain("Intensity band:");
     } finally {
       vi.unstubAllEnvs();
     }
@@ -492,7 +522,9 @@ describe("moodToPromptFragment — emotional authenticity rule injection", () =>
       variant: "implicit",
     });
 
-    expect(prompt).toContain("character's own felt reaction");
+    expect(prompt).toContain("character's current inner perspective");
+    expect(prompt).toContain("what it notices, considers, and chooses");
+    expect(prompt).toContain("Do not claim human sensations or subjective experience as fact.");
     expect(prompt).not.toContain("Active signal:");
     expect(prompt).not.toContain("Emotion family:");
     expect(prompt).not.toContain("Intensity band:");
