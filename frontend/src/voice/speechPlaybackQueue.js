@@ -134,6 +134,25 @@ export function collectSpeechChunks(text) {
   return chunks.filter(Boolean);
 }
 
+export function collectTwoSentenceSpeech(text, { includeTrailing = true } = {}) {
+  const { sentences, remainder } = splitCompleteSentences(text);
+  const units = sentences.slice();
+  const tail = normalizeSpeechChunk(remainder);
+  if (includeTrailing && tail) {
+    units.push(tail);
+  }
+
+  const chunks = [];
+  for (let index = 0; index < units.length; index += 2) {
+    if (!includeTrailing && index + 1 >= units.length) {
+      break;
+    }
+    const pair = [units[index], units[index + 1]].filter(Boolean).join(" ");
+    chunks.push(...splitLongSpeechChunk(pair, 440));
+  }
+  return chunks.filter(Boolean);
+}
+
 export function collectTwoPartSpeech(text) {
   const chunks = collectSpeechChunks(text);
   if (chunks.length <= 2) {

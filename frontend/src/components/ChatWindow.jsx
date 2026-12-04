@@ -12,7 +12,7 @@ import {
 } from "../utils/piperVoiceLabel.js";
 import {
   collectTwoPartSpeech,
-  collectSpeechChunks,
+  collectTwoSentenceSpeech,
   createSpeechSession,
   normalizeSpeechChunk,
   reconcileFinalSpeech,
@@ -22,8 +22,6 @@ import {
   settlePlaybackStarted,
   settleSynthesis,
   speechTurnDecision,
-  splitCompleteSentences,
-  splitLongSpeechChunk,
   submitSentence,
   takeNextPending,
   takeNextReady,
@@ -3377,8 +3375,8 @@ export default function ChatWindow({
 
     if (decision.action === "replace-turn" || decision.action === "enqueue-new-sentences") {
       if (streamBatchBaselineRef.current !== null) return;
-      const { sentences } = splitCompleteSentences(liveReply || "");
-      if (sentences.length < streamSentenceCursorRef.current) {
+      const speechChunks = collectTwoSentenceSpeech(liveReply || "", { includeTrailing: false });
+      if (speechChunks.length < streamSentenceCursorRef.current) {
         const audioElement = audioRef.current;
         if (audioElement instanceof HTMLAudioElement) {
           audioElement.pause();
@@ -3388,27 +3386,21 @@ export default function ChatWindow({
       }
 
       const generation = speechSessionRef.current.generation;
-      for (let index = streamSentenceCursorRef.current; index < sentences.length; index += 1) {
-        const parts = splitLongSpeechChunk(sentences[index]);
-        for (let partIndex = 0; partIndex < parts.length; partIndex += 1) {
-          const sentence = normalizeSpeechChunk(parts[partIndex]);
-          if (!sentence) {
-            continue;
-          }
-
-          const record = submitSentence(speechSessionRef.current, generation, {
-            text: sentence,
-            key: `${sessionKey}:${index}:${partIndex}:${sentence}`,
-            segmentIndex: index,
-          });
-          if (!record) {
-            continue;
-          }
-          streamAutoplayUsedRef.current = true;
+      for (let index = streamSentenceCursorRef.current; index < speechChunks.length; index += 1) {
+        const speechChunk = normalizeSpeechChunk(speechChunks[index]);
+        if (!speechChunk) {
+          continue;
         }
+
+        const record = submitSentence(speechSessionRef.current, generation, {
+          text: speechChunk,
+          key: `${sessionKey}:${index}:${speechChunk}`,
+          segmentIndex: index,
+        });
+        if (record) streamAutoplayUsedRef.current = true;
       }
 
-      streamSentenceCursorRef.current = Math.max(streamSentenceCursorRef.current, sentences.length);
+      streamSentenceCursorRef.current = Math.max(streamSentenceCursorRef.current, speechChunks.length);
 
       if (speechSessionRef.current.pendingIds.length > 0) {
         void processStreamingSentenceQueue();
@@ -3421,10 +3413,13 @@ export default function ChatWindow({
     // that never reached the end of playback.
     if (decision.action === "reconcile") {
       const generation = speechSessionRef.current.generation;
+      const finalSpeechChunks = String(voiceProfile.engine || "").toLowerCase() === "fish"
+        ? collectTwoPartSpeech(latestAssistantSpeechText)
+        : collectTwoSentenceSpeech(latestAssistantSpeechText);
       const plan = reconcileFinalSpeech(
         speechSessionRef.current,
         generation,
-        collectSpeechChunks(latestAssistantSpeechText),
+        finalSpeechChunks,
       );
       if (plan.enqueued.length > 0 || speechSessionRef.current.pendingIds.length > 0) {
         void processStreamingSentenceQueue();
@@ -4608,7 +4603,9 @@ export default function ChatWindow({
     let playedStream = false;
     const replayClips = [];
     try {
-      const replayChunks = collectTwoPartSpeech(text);
+      const replayChunks = String(voiceProfile.engine || "").toLowerCase() === "fish"
+        ? collectTwoPartSpeech(text)
+        : collectTwoSentenceSpeech(text);
       if (replayChunks.length > 1) {
         for (let index = 0; index < replayChunks.length; index += 1) {
           if (speechSessionRef.current.generation !== generationAtStart) {
