@@ -3,7 +3,13 @@ import {
   createCanonicalTurnContext,
   createCanonicalTurnSnapshot,
 } from "../types/canonicalTurnContract.js";
-import { createCanonicalResponse } from "../types/canonicalResponseContract.js";
+import {
+  adaptTextCanonicalResponseToSseDone,
+  adaptTextCanonicalResponseToSseError,
+  adaptTextCanonicalResponseToSseFinal,
+  createTextCanonicalResponse,
+  createTextErrorCanonicalResponse,
+} from "../types/canonicalTextResponseAdapter.js";
 import {
   ensureVoxisGuideStore,
   getAllPersonalities,
@@ -727,9 +733,7 @@ function createChatStream(res, enabled) {
       }
 
       open();
-      res.write(formatEvent("error", {
-        error: error.message || "Chat request failed.",
-      }));
+      res.write(formatEvent("error", adaptTextCanonicalResponseToSseError(error)));
       res.end();
       closed = true;
       return true;
@@ -2232,25 +2236,25 @@ export async function chatHandler(req, res, next) {
       refinementSuggestions,
       debug: debugData,
       visionCorrectionSaved,
-      response: createCanonicalResponse({
+      response: createTextCanonicalResponse({
         turnId: canonicalTurnId,
-        channel: "text",
         content: utterancePlan.rawText,
-        textSegments: [{ index: 0, text: utterancePlan.rawText }],
-        audioSegments: [],
-        sfxTimeline: [],
+        displayReply: utterancePlan.displayText,
+        isPerformanceOutput: utterancePlan.isPerformanceOutput,
         generationStatus: "completed",
-        deliveryStatus: "completed",
-        channelMetadata: {
-          sseEvent: "final",
-          displayReply: utterancePlan.displayText,
-          isPerformanceOutput: utterancePlan.isPerformanceOutput,
-        },
       }),
     };
 
     if (stream.enabled) {
-      stream.write("final", responsePayload);
+      const textCanonicalResponse = createTextCanonicalResponse({
+        turnId: canonicalTurnId,
+        content: utterancePlan.rawText,
+        displayReply: utterancePlan.displayText,
+        isPerformanceOutput: utterancePlan.isPerformanceOutput,
+        generationStatus: "completed",
+      });
+      const textFinalPayload = adaptTextCanonicalResponseToSseFinal(textCanonicalResponse, responsePayload);
+      stream.write("final", textFinalPayload);
 
       backfillMissingMemoryEmbeddings(personalityId).catch(() => {
         // Backfill is best-effort and should never impact chat flow.
@@ -2361,7 +2365,7 @@ export async function chatHandler(req, res, next) {
         // Preference extraction is additive and non-fatal.
       }
 
-      stream.close("done", { ok: true });
+      stream.close("done", adaptTextCanonicalResponseToSseDone());
       return;
     }
 
@@ -2427,6 +2431,14 @@ export async function chatHandler(req, res, next) {
 
     return res.json(responsePayload);
   } catch (error) {
+    const textErrorResponse = createTextErrorCanonicalResponse({
+      turnId: typeof req.body?.turnId === "string" && req.body.turnId.trim()
+        ? req.body.turnId.trim()
+        : randomUUID(),
+      status: "failed",
+      reason: error?.message || "Chat request failed.",
+    });
+    void textErrorResponse;
     if (stream.fail(error)) {
       return;
     }

@@ -179,3 +179,61 @@ Status: implemented as an additive contract; awaiting owner review. Not committe
 
 - No transport adapter migration, acknowledgement migration, or changes to `chat_messages` or memory extraction.
 - Existing voice cancellation, acknowledgement, and persistence behavior remains owned by `voiceTurnStream.js` and `voiceDeliveryModel`.
+
+## Phase 5: Canonical Response Contract, Text Adapter (Slice 2)
+
+Status: implemented as a text-only adapter; awaiting owner review. Not committed.
+
+### Mapping Findings
+
+- Text generation currently resolves `utterancePlan.rawText`, `utterancePlan.displayText`, performance and reply metadata, then constructs one `responsePayload` for SSE `final` or JSON fallback.
+- Existing text transport uses SSE events `final` and `done`, plus `error` from `stream.fail()`. Non-streaming text uses JSON fallback.
+- Text persistence and memory extraction occur on the existing timeline around terminal response emission. This slice does not move or change those operations.
+
+### Changes
+
+- Added `backend/types/canonicalTextResponseAdapter.js` to construct completed and failed/cancelled canonical text responses, then translate them into existing SSE payload shapes.
+- Updated `chatController.js` so text normal responses are built through the canonical text adapter and translated to the existing `final`, `done`, JSON fallback, and `error` payload semantics.
+- Added normal text, error/cancellation, and shared-field assertions to `backend/tests/canonicalResponseContract.test.js`.
+- Voice code and delivery tests were not modified.
+
+### Verification
+
+- Focused command: `cd /workspaces/Voxis/backend && npx vitest run tests/canonicalResponseContract.test.js tests/canonicalTurnContract.test.js tests/canonicalTurnPreparationParity.test.js tests/voiceTurnStream.test.js tests/voiceTurn.test.js tests/voiceDeliveryModel.test.js` — 6 files passed, 66 tests passed.
+- Syntax checks: text adapter and text controller pass `node --check`.
+- Editor diagnostics: no errors in changed source/test files.
+- `git diff --check` is clean.
+
+### Deferred
+
+- No frontend changes, voice changes, transport unification, or `chat_messages` semantic changes.
+- Streaming text and JSON fallback retain their existing payload shapes; the canonical object is additive to the existing text response payload.
+
+## Phase 6: Canonical Response Contract, Voice Adapter (Slice 3)
+
+Status: implemented as a voice-only adapter; awaiting owner review. Not committed.
+
+### Mapping Findings
+
+- Voice generation resolves text into speech segments, syntheses audio, captures optional SFX timelines, emits NDJSON text/audio/segment-complete events, and ends through `turn_complete`, `cancelled`, or `error`.
+- `voiceDeliveryModel` separately owns segment registration, acknowledgement indexes, generated text, partial/complete assistant history, and terminal status. It was not modified.
+- Interruption and client-disconnect cancellation are handled in `voiceTurnStream.js` and reconciled by the existing voice turn controller before or during delivery.
+
+### Changes
+
+- Added `backend/types/canonicalVoiceResponseAdapter.js` for canonical voice terminal assembly and normalized text, audio, and SFX segment collection.
+- Updated `voiceTurnStream.js` to collect voice segments through the adapter and translate terminal responses into the existing NDJSON terminal payload with an additive `response` field.
+- Existing NDJSON envelope fields, sequence numbers, queue behavior, event names, persistence calls, and delivery ledger calls remain unchanged.
+- Added normal and interrupted/partial canonical voice assertions to `canonicalResponseContract.test.js`, plus direct normal and cancelled terminal assertions in `voiceTurnStream.test.js`.
+
+### Verification
+
+- Focused command: `cd /workspaces/Voxis/backend && npx vitest run tests/canonicalResponseContract.test.js tests/canonicalTurnContract.test.js tests/canonicalTurnPreparationParity.test.js tests/voiceTurnStream.test.js tests/voiceTurn.test.js tests/voiceDeliveryModel.test.js tests/voiceSessionCompare.test.js` — 7 files passed, 77 tests passed.
+- Syntax checks: voice adapter and voice stream pass `node --check`.
+- Editor diagnostics: no errors in changed source/test files.
+- `git diff --check` is clean.
+
+### Deferred
+
+- No text changes, frontend changes, transport unification, acknowledgement migration, ledger migration, or playback changes.
+- Existing voice delivery acknowledgement and interruption behavior remains owned by `voiceTurnStream.js`, `voiceTurnController.js`, and `voiceDeliveryModel`.
