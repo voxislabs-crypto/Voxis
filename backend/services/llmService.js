@@ -385,7 +385,24 @@ async function createLlmRequestError(response, model) {
     providerPayload,
     message: providerMessage,
   });
+  error.isToolChoiceRequired = isToolChoiceRequiredError({
+    providerStatus: response.status,
+    providerPayload,
+    message: providerMessage,
+  });
   return error;
+}
+
+function isToolChoiceRequiredError({ providerStatus = 0, providerPayload = null, message = "" } = {}) {
+  if (providerStatus !== 400) return false;
+  const text = String(
+    providerPayload?.error?.metadata?.raw ||
+    providerPayload?.error?.message ||
+    message || "",
+  ).toLowerCase();
+  return /tool.?call model/.test(text)
+    && /requires?.{0,80}tools?.{0,30}array/.test(text)
+    && /tool choice/.test(text);
 }
 
 function isBillingBlockedMessage(message) {
@@ -415,7 +432,7 @@ function shouldRetryWithFallback(error) {
   if (error?.isBillingBlocked || error?.isVisionUnsupported) {
     return false;
   }
-  return Boolean(error?.isRateLimit || error?.isModelUnavailable);
+  return Boolean(error?.isRateLimit || error?.isModelUnavailable || error?.isToolChoiceRequired);
 }
 
 function providerAttemptKey(config) {
@@ -651,8 +668,12 @@ function getFallbackModels(config) {
   return [...sameTier, ...otherTier];
 }
 
-async function getDynamicFallbackModels(config, failedModel) {
-  if (!config?.apiKey || !isOpenRouterConfig(config)) {
+async function getDynamicFallbackModels(config, failedModel, { discoverProviderModels = false } = {}) {
+  const providerId = String(config?.provider || "").trim().toLowerCase() || "custom";
+  if (
+    (!config?.apiKey && providerId !== "ollama")
+    || (!discoverProviderModels && !isOpenRouterConfig(config))
+  ) {
     return {
       candidateModels: [],
       models: Array.isArray(config?.models) ? config.models : [],
@@ -661,7 +682,7 @@ async function getDynamicFallbackModels(config, failedModel) {
 
   try {
     const detected = await fetchProviderModels({
-      providerId: "openrouter",
+      providerId,
       apiKey: config.apiKey,
       baseUrl: config.baseUrl,
     });
@@ -893,10 +914,15 @@ async function requestChatCompletion({
       if (!shouldRetryWithFallback(error)) {
         throw error;
       }
+      if (error?.isToolChoiceRequired && Array.isArray(tools) && tools.length > 0) {
+        throw error;
+      }
 
       if (!refreshedDynamicFallbacks) {
         refreshedDynamicFallbacks = true;
-        const dynamicFallback = await getDynamicFallbackModels(config, model);
+        const dynamicFallback = await getDynamicFallbackModels(config, model, {
+          discoverProviderModels: Boolean(error?.isToolChoiceRequired),
+        });
         if (dynamicFallback.models.length) {
           activeModels = dynamicFallback.models;
         }

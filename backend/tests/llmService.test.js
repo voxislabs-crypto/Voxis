@@ -236,6 +236,85 @@ describe("llmService model fallback", () => {
     expect(mockSetLlmRuntimeConfig).not.toHaveBeenCalled();
   });
 
+  it("retries a tool-call-only model with another discovered chat model", async () => {
+    mockGetLlmRuntimeConfig.mockReturnValue({
+      provider: "openrouter",
+      baseUrl: "https://openrouter.ai/api/v1",
+      apiKey: "sk-or-v1-test",
+      model: "provider/toolcall-model",
+      models: [{ id: "provider/toolcall-model", isFree: true }],
+    });
+    mockFetchProviderModels.mockResolvedValue({
+      provider: "openrouter",
+      baseUrl: "https://openrouter.ai/api/v1",
+      model: "provider/chat-model",
+      models: [
+        { id: "provider/toolcall-model", isFree: true },
+        { id: "provider/chat-model", isFree: true },
+      ],
+    });
+    global.fetch
+      .mockResolvedValueOnce({
+        ok: false,
+        status: 400,
+        text: vi.fn().mockResolvedValue(JSON.stringify({
+          error: {
+            message: "The toolcall model requires a non-empty 'tools' array; it can only respond with a tool choice",
+          },
+        })),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: vi.fn().mockResolvedValue({
+          choices: [{ message: { content: "Recovered chat reply" } }],
+        }),
+      });
+
+    const { generateChatCompletion } = await import("../services/llmService.js");
+    const reply = await generateChatCompletion([{ role: "user", content: "Hello" }]);
+
+    expect(reply).toBe("Recovered chat reply");
+    expect(global.fetch).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(global.fetch.mock.calls[0][1].body).model).toBe("provider/toolcall-model");
+    expect(JSON.parse(global.fetch.mock.calls[1][1].body).model).toBe("provider/chat-model");
+    expect(mockFetchProviderModels).toHaveBeenCalledWith({
+      providerId: "openrouter",
+      apiKey: "sk-or-v1-test",
+      baseUrl: "https://openrouter.ai/api/v1",
+    });
+    expect(mockSetLlmRuntimeConfig).toHaveBeenCalledWith(expect.objectContaining({
+      model: "provider/chat-model",
+    }));
+  });
+
+  it("does not apply the chat-model fallback when tools were supplied", async () => {
+    mockGetLlmRuntimeConfig.mockReturnValue({
+      provider: "openrouter",
+      baseUrl: "https://openrouter.ai/api/v1",
+      apiKey: "sk-or-v1-test",
+      model: "provider/toolcall-model",
+      models: [{ id: "provider/toolcall-model", isFree: true }],
+    });
+    global.fetch.mockResolvedValueOnce({
+      ok: false,
+      status: 400,
+      text: vi.fn().mockResolvedValue(JSON.stringify({
+        error: {
+          message: "The toolcall model requires a non-empty 'tools' array; it can only respond with a tool choice",
+        },
+      })),
+    });
+
+    const { generateChatCompletionWithTools } = await import("../services/llmService.js");
+    await expect(generateChatCompletionWithTools(
+      [{ role: "user", content: "List the folder." }],
+      { tools: [{ type: "function", function: { name: "list_folder" } }] },
+    )).rejects.toMatchObject({ providerStatus: 400 });
+
+    expect(global.fetch).toHaveBeenCalledTimes(1);
+    expect(mockFetchProviderModels).not.toHaveBeenCalled();
+  });
+
   it("keeps image requests on the selected model and does not retry another model", async () => {
     mockGetLlmRuntimeConfig.mockReturnValue({
       provider: "openrouter",
