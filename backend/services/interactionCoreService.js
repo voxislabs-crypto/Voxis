@@ -6,15 +6,23 @@ export function getInteractionRealityOverlayEnabled() {
 
 function inferMode(message, requestedMode) {
   const requested = String(requestedMode || "").trim().toLowerCase();
-  if (VALID_MODES.has(requested)) return requested;
+  if (VALID_MODES.has(requested)) return { mode: requested, explicitlyCorrected: true };
+  if (/\b(?:less (?:role[- ]?play|in character)|mix real life and roleplay|balance (?:the )?character with reality)\b/i.test(message)) {
+    return { mode: "mixed", explicitlyCorrected: true };
+  }
+  if (/\b(?:out of character|real talk|stop (?:role[- ]?playing|the roleplay|the bit)|no role[- ]?play|talk normally|drop (?:the character|the bit)|answer normally)\b/i.test(message)) {
+    return { mode: "genuine", explicitlyCorrected: true };
+  }
+  if (/\b(?:stay in character|more in character|keep (?:role[- ]?playing|the roleplay)|back in character|(?:don't|do not) break character|continue role[- ]?playing)\b/i.test(message)) {
+    return { mode: "scene", explicitlyCorrected: true };
+  }
   if (/\b(in this scene|let'?s role[- ]?play|roleplay as|stay in character|pretend we'?re)\b/i.test(message)) {
-    return "scene";
+    return { mode: "scene", explicitlyCorrected: false };
   }
   if (/\b(in real life,? but|mix real life and roleplay)\b/i.test(message)) {
-    return "mixed";
+    return { mode: "mixed", explicitlyCorrected: false };
   }
-  if (/\b(out of character|real talk)\b/i.test(message)) return "genuine";
-  return "mixed";
+  return { mode: "mixed", explicitlyCorrected: false };
 }
 
 export function buildInteractionCoreContext({
@@ -26,7 +34,7 @@ export function buildInteractionCoreContext({
   interruptionContext = null,
   realityOverlayEnabled = getInteractionRealityOverlayEnabled(),
 } = {}) {
-  const mode = inferMode(String(message || ""), requestedMode);
+  const { mode, explicitlyCorrected } = inferMode(String(message || ""), requestedMode);
   const summaries = (Array.isArray(visionObservations) ? visionObservations : [])
     .map((item) => String(item?.record?.sceneSummary || "").replace(/\s+/g, " ").trim())
     .filter(Boolean)
@@ -50,6 +58,9 @@ export function buildInteractionCoreContext({
       preferDirectness: mode !== "scene",
     },
     constraints: [
+      ...(explicitlyCorrected
+        ? ["The user explicitly corrected the interaction mode for this reply. Follow the corrected mode now; acknowledge briefly if useful, do not defend the previous tone, and do not treat this as a stored preference for future turns."]
+        : []),
       ...(mode === "scene"
       ? [
           "Keep fictional scene content distinct from claims about the real world.",

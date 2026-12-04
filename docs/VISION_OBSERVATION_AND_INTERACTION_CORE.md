@@ -29,7 +29,7 @@ The standard chat response may still receive the attached image as direct user i
 
 ## Interaction core and persona overlay
 
-The interaction core is shared and persona-agnostic: it supplies soft `genuine | mixed | scene` mode, concise grounding, interaction policy, and constraints. The current mode resolver honors an explicit `interactionMode` (`genuine`, `mixed`, or `scene`) and otherwise uses conservative cues, defaulting to mixed.
+The interaction core is shared and persona-agnostic: it supplies soft `genuine | mixed | scene` mode, concise grounding, interaction policy, and constraints. The current mode resolver honors an explicit per-turn `interactionMode` (`genuine`, `mixed`, or `scene`), responds to explicit mode corrections in the current message, and otherwise uses conservative cues, defaulting to mixed. Corrections apply to the current reply only; they are not persisted as preferences. The prompt directs the persona to adapt without defending its prior tone.
 
 The persona's frame is a lens on reality, not a relocation of the user into its original story. In genuine and mixed modes the core prevents treating the user as an NPC, sidekick, or stand-in; scene roles are allowed only as explicitly invited, with the user remaining a real participant.
 
@@ -41,6 +41,6 @@ The persona's frame is a lens on reality, not a relocation of the user into its 
 - Migrate or retire approved flat-note rows and their CRUD path after compatibility usage is measured.
 - Add normal retrieval/ranking for persisted visual candidates against richer open-loop and memory signals; keep relevance application-owned.
 - Replace the local media adapter with an object-storage implementation behind `VisionMediaStore` when deployment needs it.
-- Expand interaction-mode calibration only with explicit user feedback and repair behavior; keep mode revisable and persona-independent.
+- Add richer interaction-mode calibration only if explicit feedback signals and repair needs emerge; keep mode revisable, persona-independent, and separate from persistent Kids/Scientist policy mode.
 
 Ekko spatial data, live continuous tracking, council promotion, and dual-regulator changes are intentionally excluded.

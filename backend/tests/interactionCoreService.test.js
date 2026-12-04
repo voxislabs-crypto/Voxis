@@ -33,6 +33,30 @@ describe("interaction core", () => {
     expect(buildInteractionCoreContext({ message: "real talk" }).mode).toBe("genuine");
   });
 
+  it("applies explicit interaction-mode corrections for this reply without treating them as persistent", () => {
+    const genuine = buildInteractionCoreContext({ message: "Out of character, answer normally." });
+    expect(genuine.mode).toBe("genuine");
+    expect(genuine.constraints[0]).toContain("explicitly corrected the interaction mode");
+    expect(genuine.constraints[0]).toContain("do not treat this as a stored preference");
+
+    const scene = buildInteractionCoreContext({ message: "Please stay in character." });
+    expect(scene.mode).toBe("scene");
+    expect(scene.constraints[0]).toContain("Follow the corrected mode now");
+
+    const mixed = buildInteractionCoreContext({ message: "Less roleplay, but keep some character." });
+    expect(mixed.mode).toBe("mixed");
+    expect(mixed.constraints[0]).toContain("explicitly corrected the interaction mode");
+  });
+
+  it("lets a valid per-turn mode request override conflicting message cues", () => {
+    const context = buildInteractionCoreContext({
+      message: "Stay in character.",
+      requestedMode: "genuine",
+    });
+    expect(context.mode).toBe("genuine");
+    expect(context.constraints[0]).toContain("explicitly corrected the interaction mode");
+  });
+
   it("includes interruption grounding only when reconciliation is enabled", () => {
     const interruptionContext = "[Interrupted turn]\nOnly delivered: \"Hello.\"";
     const disabled = buildInteractionCoreContext({ interruptionContext });
