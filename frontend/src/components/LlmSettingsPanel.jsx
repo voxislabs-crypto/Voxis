@@ -290,16 +290,31 @@ const settingsStyles = `
 
 function fallbackProviders() {
   return [
-    { id: "ollama", name: "Ollama (Offline)", baseUrl: "http://127.0.0.1:11434/v1" },
+    { id: "ollama", name: "Ollama (Offline)", baseUrl: "http://127.0.0.1:11434/v1", freeLabel: "free" },
     { id: "openai", name: "OpenAI", baseUrl: "https://api.openai.com/v1" },
     { id: "grok", name: "Grok (xAI)", baseUrl: "https://api.x.ai/v1" },
-    { id: "groq", name: "Groq", baseUrl: "https://api.groq.com/openai/v1" },
-    { id: "openrouter", name: "OpenRouter", baseUrl: "https://openrouter.ai/api/v1" },
-    { id: "together", name: "Together", baseUrl: "https://api.together.xyz/v1" },
+    { id: "groq", name: "Groq", baseUrl: "https://api.groq.com/openai/v1", freeLabel: "free models" },
+    { id: "openrouter", name: "OpenRouter", baseUrl: "https://openrouter.ai/api/v1", freeLabel: "free models" },
+    { id: "together", name: "Together", baseUrl: "https://api.together.xyz/v1", freeLabel: "free models" },
+    { id: "modelscope", name: "ModelScope", baseUrl: "https://api-inference.modelscope.cn/v1", freeLabel: "free" },
+    { id: "nvidia", name: "NVIDIA", baseUrl: "https://integrate.api.nvidia.com/v1", freeLabel: "free models" },
     { id: "mistral", name: "Mistral", baseUrl: "https://api.mistral.ai/v1" },
     { id: "anthropic", name: "Anthropic", baseUrl: "https://api.anthropic.com/v1" },
     { id: "custom", name: "Custom OpenAI-Compatible", baseUrl: "" },
   ];
+}
+
+function providerMenuLabel(candidate) {
+  const name = String(candidate?.name || candidate?.id || "").trim();
+  const freeLabel = String(candidate?.freeLabel || "").trim();
+  return freeLabel ? `${name} · ${freeLabel}` : name;
+}
+
+function modelMenuLabel(candidate, favorites = []) {
+  const name = String(candidate?.name || candidate?.id || "").trim();
+  const favorite = favorites.includes(candidate?.id) ? "[fav] " : "";
+  const free = candidate?.isFree ? " · free" : "";
+  return `${favorite}${name}${free}`;
 }
 
 function getCatalogMeta(options) {
@@ -1469,7 +1484,7 @@ export default function LlmSettingsPanel({ onStatus }) {
             >
               {(providers.length ? providers : fallbackProviders()).map((candidate) => (
                 <option key={candidate.id} value={candidate.id}>
-                  {candidate.name}
+                  {providerMenuLabel(candidate)}
                 </option>
               ))}
             </select>
@@ -1547,7 +1562,7 @@ export default function LlmSettingsPanel({ onStatus }) {
                   </option>
                   {ollamaModelChoices.map((candidate) => (
                     <option key={candidate.id} value={candidate.id}>
-                      {(activeModelFavorites.includes(candidate.id) ? "[fav] " : "") + (candidate.name || candidate.id)}
+                      {modelMenuLabel(candidate, activeModelFavorites)}
                     </option>
                   ))}
                 </select>
@@ -1570,7 +1585,7 @@ export default function LlmSettingsPanel({ onStatus }) {
                 <option value="">Choose model</option>
                 {sortedAvailableModels.map((candidate) => (
                   <option key={candidate.id} value={candidate.id}>
-                    {(activeModelFavorites.includes(candidate.id) ? "[fav] " : "") + (candidate.name || candidate.id) + (candidate.isFree ? " (free)" : "")}
+                    {modelMenuLabel(candidate, activeModelFavorites)}
                   </option>
                 ))}
               </select>
@@ -1610,7 +1625,7 @@ export default function LlmSettingsPanel({ onStatus }) {
                     onClick={() => void applyModel(entry.id)}
                     disabled={isLoading || isConnecting}
                   >
-                    {entry.name || entry.id}
+                    {modelMenuLabel(entry)}
                   </button>
                 ))}
               </div>

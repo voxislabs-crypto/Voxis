@@ -457,9 +457,13 @@ function getEnvProviderConfig() {
       ? "openai"
       : url.includes("api.x.ai")
         ? "grok"
-        : url.includes(":11434")
-          ? "ollama"
-          : "custom";
+        : url.includes("api-inference.modelscope.cn")
+          ? "modelscope"
+          : url.includes("integrate.api.nvidia.com")
+            ? "nvidia"
+            : url.includes(":11434")
+              ? "ollama"
+              : "custom";
 
   return {
     provider,

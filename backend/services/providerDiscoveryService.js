@@ -12,6 +12,7 @@ const PROVIDERS = [
     baseUrl: "http://127.0.0.1:11434/v1",
     auth: "none",
     modelsPath: "/models",
+    freeLabel: "free",
   },
   {
     id: "openai",
@@ -33,6 +34,7 @@ const PROVIDERS = [
     baseUrl: "https://api.groq.com/openai/v1",
     auth: "bearer",
     modelsPath: "/models",
+    freeLabel: "free models",
   },
   {
     id: "openrouter",
@@ -44,6 +46,7 @@ const PROVIDERS = [
       "HTTP-Referer": "https://localhost",
       "X-Title": "Voxis",
     },
+    freeLabel: "free models",
   },
   {
     id: "together",
@@ -51,6 +54,23 @@ const PROVIDERS = [
     baseUrl: "https://api.together.xyz/v1",
     auth: "bearer",
     modelsPath: "/models",
+    freeLabel: "free models",
+  },
+  {
+    id: "modelscope",
+    name: "ModelScope",
+    baseUrl: "https://api-inference.modelscope.cn/v1",
+    auth: "bearer",
+    modelsPath: "/models",
+    freeLabel: "free",
+  },
+  {
+    id: "nvidia",
+    name: "NVIDIA",
+    baseUrl: "https://integrate.api.nvidia.com/v1",
+    auth: "bearer",
+    modelsPath: "/models",
+    freeLabel: "free models",
   },
   {
     id: "mistral",
@@ -91,6 +111,7 @@ export function getSuggestedProviderIdFromApiKey(apiKey) {
   if (trimmedKey.startsWith("sk-or-v1-")) return "openrouter";
   if (trimmedKey.startsWith("xai-") || trimmedKey.startsWith("xai_")) return "grok";
   if (trimmedKey.startsWith("gsk_")) return "groq";
+  if (trimmedKey.startsWith("nvapi-")) return "nvidia";
   return "";
 }
 
@@ -163,6 +184,40 @@ function normalizeCapabilityMetadata(item, providerId) {
   };
 }
 
+const CATALOG_IS_FREE = new Set(["ollama", "modelscope"]);
+
+function pricingNumbers(pricing) {
+  if (!pricing || typeof pricing !== "object") {
+    return [];
+  }
+
+  return [
+    pricing.prompt,
+    pricing.completion,
+    pricing.request,
+    pricing.input,
+    pricing.output,
+    pricing.image,
+  ]
+    .map((value) => Number(value))
+    .filter((value) => Number.isFinite(value));
+}
+
+function hasExplicitFreeFlag(item) {
+  if (item?.isFree === true || item?.is_free === true || item?.free === true) {
+    return true;
+  }
+  if (item?.free_endpoint === true || item?.freeEndpoint === true || item?.has_free_endpoint === true) {
+    return true;
+  }
+
+  const tags = [item?.tags, item?.labels, item?.badges]
+    .flat()
+    .filter((tag) => typeof tag === "string")
+    .map((tag) => tag.trim().toLowerCase());
+  return tags.some((tag) => tag === "free" || tag === "free endpoint" || tag === "free-endpoint");
+}
+
 function normalizeModelList(payload, providerId = "") {
   const list = Array.isArray(payload?.data)
     ? payload.data
@@ -172,31 +227,15 @@ function normalizeModelList(payload, providerId = "") {
         ? payload
         : [];
 
-  function hasZeroPricing(pricing) {
-    if (!pricing || typeof pricing !== "object") {
+  function isLikelyFreeModel(item, id, name) {
+    const prices = pricingNumbers(item?.pricing);
+    if (prices.some((value) => value > 0)) {
       return false;
     }
-
-    const values = [
-      pricing.prompt,
-      pricing.completion,
-      pricing.request,
-      pricing.input,
-      pricing.output,
-      pricing.image,
-    ]
-      .map((value) => Number(value))
-      .filter((value) => Number.isFinite(value));
-
-    return values.length > 0 && values.every((value) => value <= 0);
-  }
-
-  function isLikelyFreeModel(item, id, name) {
-    if (item?.isFree === true || item?.is_free === true || item?.free === true) {
+    if (hasExplicitFreeFlag(item) || (prices.length > 0 && prices.every((value) => value <= 0))) {
       return true;
     }
-
-    if (hasZeroPricing(item?.pricing)) {
+    if (CATALOG_IS_FREE.has(String(providerId || "").trim().toLowerCase())) {
       return true;
     }
 
@@ -344,6 +383,7 @@ export function listSupportedProviders() {
     id: provider.id,
     name: provider.name,
     baseUrl: provider.baseUrl,
+    ...(provider.freeLabel ? { freeLabel: provider.freeLabel } : {}),
   }));
 }
 
@@ -427,6 +467,8 @@ export async function detectProviderByApiKey(apiKey) {
     priorityProviders.sort((a, b) => (a.id === "grok" ? -1 : b.id === "grok" ? 1 : 0));
   } else if (trimmedKey.startsWith("gsk_")) {
     priorityProviders.sort((a, b) => (a.id === "groq" ? -1 : b.id === "groq" ? 1 : 0));
+  } else if (trimmedKey.startsWith("nvapi-")) {
+    priorityProviders.sort((a, b) => (a.id === "nvidia" ? -1 : b.id === "nvidia" ? 1 : 0));
   }
 
   for (const provider of priorityProviders) {
@@ -441,7 +483,7 @@ export async function detectProviderByApiKey(apiKey) {
   }
 
   const error = new Error(
-    "Unable to identify a supported provider for this API key. Try a key from OpenAI, Grok (xAI), Groq, OpenRouter, Together, Mistral, or Anthropic.",
+    "Unable to identify a supported provider for this API key. Try a key from OpenAI, Grok (xAI), Groq, OpenRouter, Together, ModelScope, NVIDIA, Mistral, or Anthropic.",
   );
   error.statusCode = 400;
   throw error;
