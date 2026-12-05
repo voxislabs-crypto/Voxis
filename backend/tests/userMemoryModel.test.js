@@ -29,7 +29,7 @@ describe("user memory retrieval", () => {
       { id: 4, userId: 7, memoryType: "preference", content: "Likes quiet rooms", importance: 7 },
     ];
 
-    const memories = await getRelevantUserMemory(7, "What is my name?", 4);
+    const memories = await getRelevantUserMemory(7, "What is my name?", 4, { personalityId: 42 });
 
     expect(memories[0]).toMatchObject({
       memoryType: "identity",

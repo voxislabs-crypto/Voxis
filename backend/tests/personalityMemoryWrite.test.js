@@ -38,6 +38,7 @@ describe("writeExtractedPersonalityMemories", () => {
     const facts = await writeExtractedPersonalityMemories({
       personality: { id: 7, name: "Ara" },
       personalityId: 7,
+      userId: 7,
       userMessage: "I like rain",
       assistantReply: "Noted.",
       existingFacts: [],
@@ -58,6 +59,9 @@ describe("writeExtractedPersonalityMemories", () => {
       memoryType: "user_pref",
       importance: 6,
       sourceModality: "text",
+      scopeType: "persona_user",
+      scopePersonalityId: 7,
+      scopeUserId: 7,
     }));
     expect(pruneMemory).toHaveBeenCalledWith(7, 50);
     expect(facts).toHaveLength(1);

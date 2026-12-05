@@ -36,7 +36,16 @@ const mocks = vi.hoisted(() => ({
       relevance,
     };
   }),
-  createVisionMemoryCandidate: vi.fn(() => 123),
+  createVisionMemoryCandidate: vi.fn(({ persist }) => (
+    persist === false
+      ? {
+          content: "Visual observation (untrusted, may be stale): A blue mug sits beside a keyboard.",
+          metadata: { confidence: 0.8 },
+          sourceOccurredAt: "2026-10-25T18:42:00.000Z",
+        }
+      : 123
+  )),
+  stageMemoryCandidate: vi.fn(() => ({ ok: true, promotedMemoryId: 123 })),
   saveVisionMedia: vi.fn(async () => ({
     id: "media-1",
     relativePath: "media/media-1.jpg",
@@ -75,6 +84,10 @@ vi.mock("../models/memoryModel.js", () => ({
   createVisionMemoryCandidate: mocks.createVisionMemoryCandidate,
 }));
 
+vi.mock("../services/memoryCandidateService.js", () => ({
+  stageMemoryCandidate: mocks.stageMemoryCandidate,
+}));
+
 vi.mock("../services/llmService.js", () => ({
   generateChatCompletionWithMeta: vi.fn(),
   generateEmbedding: mocks.generateEmbedding,
@@ -102,6 +115,7 @@ const {
 describe("visualMemoryService", () => {
   it("creates an idempotent working candidate after relevance clears the threshold", () => {
     mocks.createVisionMemoryCandidate.mockClear();
+    mocks.stageMemoryCandidate.mockClear();
     mocks.listWorkingVisionObservations.mockReturnValue([
       { id: "high", record: { sceneSummary: "A blue mug sits beside a keyboard.", entities: [] } },
     ]);
@@ -120,6 +134,13 @@ describe("visualMemoryService", () => {
         mediaId: "media-high",
         relevance: expect.objectContaining({ score: expect.any(Number) }),
       }),
+    }));
+    expect(mocks.stageMemoryCandidate).toHaveBeenCalledWith(expect.objectContaining({
+      targetType: "personality",
+      targetId: 42,
+      sourceModality: "vision",
+      scopeType: "persona_user",
+      scopeUserId: 7,
     }));
   });
 

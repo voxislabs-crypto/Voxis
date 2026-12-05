@@ -14,6 +14,7 @@ const BULK_ID = 8800001;
 const WRITE_ID = 8800002;
 const PRUNE_ID = 8800003;
 const VISION_ID = 8800004;
+const USER_ID = 8800005;
 
 function ensurePersonality(personalityId) {
   db.prepare(
@@ -46,31 +47,32 @@ describe("memory keyword index", () => {
     wipe(BULK_ID);
     ensurePersonality(BULK_ID);
     const insert = db.prepare(
-      `INSERT INTO personality_memory (personalityId, memoryType, content, importance, enabled)
-       VALUES (?, 'note', ?, ?, 1)`,
+      `INSERT INTO personality_memory (
+         personalityId, memoryType, content, importance, enabled, scopeType, scopeUserId
+       ) VALUES (?, 'note', ?, ?, 1, 'persona_user', ?)`,
     );
     const seed = db.transaction(() => {
       for (let index = 0; index < 3000; index += 1) {
-        insert.run(BULK_ID, `noise ledger alpha bravo charlie item ${index}`, 3);
+        insert.run(BULK_ID, `noise ledger alpha bravo charlie item ${index}`, 3, USER_ID);
       }
       for (let index = 0; index < 25; index += 1) {
-        insert.run(BULK_ID, `zephyrquartz signal ledger ${index}`, 6);
+        insert.run(BULK_ID, `zephyrquartz signal ledger ${index}`, 6, USER_ID);
       }
-      insert.run(BULK_ID, "quiet anchor beacon for the persona", 9);
+      insert.run(BULK_ID, "quiet anchor beacon for the persona", 9, USER_ID);
     });
     seed();
 
     expect(indexCount(BULK_ID)).toBe(0);
 
     const firstStarted = performance.now();
-    const first = loadContextCandidateMemories(BULK_ID, "zephyrquartz signal");
+    const first = loadContextCandidateMemories(BULK_ID, "zephyrquartz signal", { userId: USER_ID });
     const firstMs = performance.now() - firstStarted;
 
     expect(first.retrieval).toBe("scan");
     expect(indexCount(BULK_ID)).toBeGreaterThan(0);
 
     const secondStarted = performance.now();
-    const second = loadContextCandidateMemories(BULK_ID, "zephyrquartz signal");
+    const second = loadContextCandidateMemories(BULK_ID, "zephyrquartz signal", { userId: USER_ID });
     const secondMs = performance.now() - secondStarted;
 
     expect(second.retrieval).toBe("index");
@@ -79,7 +81,7 @@ describe("memory keyword index", () => {
     expect(second.memories.some((memory) => String(memory.content).includes("zephyrquartz"))).toBe(true);
     expect(second.memories.some((memory) => Number(memory.importance) >= 8)).toBe(true);
 
-    const missed = loadContextCandidateMemories(BULK_ID, "xylophonequartz");
+    const missed = loadContextCandidateMemories(BULK_ID, "xylophonequartz", { userId: USER_ID });
     expect(missed.retrieval).toBe("scan");
     expect(missed.memories.length).toBeLessThanOrEqual(40);
   }, 30000);
@@ -87,8 +89,14 @@ describe("memory keyword index", () => {
   it("indexes writes and drops keywords when a memory is deleted or edited", () => {
     wipe(WRITE_ID);
     ensurePersonality(WRITE_ID);
-    const memoryId = Number(upsertMemoryFact(WRITE_ID, "zephyrquartz arrived by upsert", "note", 5));
-    const loaded = loadContextCandidateMemories(WRITE_ID, "zephyrquartz arrived");
+    const memoryId = Number(upsertMemoryFact(
+      WRITE_ID,
+      "zephyrquartz arrived by upsert",
+      "note",
+      5,
+      { userId: USER_ID },
+    ));
+    const loaded = loadContextCandidateMemories(WRITE_ID, "zephyrquartz arrived", { userId: USER_ID });
 
     expect(loaded.retrieval).toBe("index");
     expect(loaded.memories.some((memory) => Number(memory.id) === memoryId)).toBe(true);
@@ -100,11 +108,11 @@ describe("memory keyword index", () => {
       enabled: 1,
     });
 
-    const edited = loadContextCandidateMemories(WRITE_ID, "bramblewick replaced");
+    const edited = loadContextCandidateMemories(WRITE_ID, "bramblewick replaced", { userId: USER_ID });
     expect(edited.retrieval).toBe("index");
     expect(edited.memories.some((memory) => String(memory.content).includes("bramblewick"))).toBe(true);
 
-    const stale = loadContextCandidateMemories(WRITE_ID, "zephyrquartz arrived");
+    const stale = loadContextCandidateMemories(WRITE_ID, "zephyrquartz arrived", { userId: USER_ID });
     expect(stale.retrieval).toBe("scan");
 
     deleteMemoryFact(memoryId);
@@ -118,15 +126,15 @@ describe("memory keyword index", () => {
     ensurePersonality(PRUNE_ID);
     for (let index = 0; index < 55; index += 1) {
       const token = index < 5 ? "prunegone" : "prunekeep";
-      upsertMemoryFact(PRUNE_ID, `${token} ledger row ${index} alpha`, "note", 4);
+      upsertMemoryFact(PRUNE_ID, `${token} ledger row ${index} alpha`, "note", 4, { userId: USER_ID });
     }
 
     pruneMemory(PRUNE_ID, 50);
-    const kept = loadContextCandidateMemories(PRUNE_ID, "prunekeep ledger");
+    const kept = loadContextCandidateMemories(PRUNE_ID, "prunekeep ledger", { userId: USER_ID });
     expect(kept.retrieval).toBe("index");
     expect(kept.memories.some((memory) => String(memory.content).includes("prunegone"))).toBe(false);
 
-    const gone = loadContextCandidateMemories(PRUNE_ID, "prunegone");
+    const gone = loadContextCandidateMemories(PRUNE_ID, "prunegone", { userId: USER_ID });
     expect(gone.retrieval).toBe("scan");
     expect(gone.memories.some((memory) => String(memory.content).includes("prunegone"))).toBe(false);
 
@@ -156,6 +164,7 @@ describe("memory keyword index", () => {
 
     const memoryId = createVisionMemoryCandidate({
       personalityId: VISION_ID,
+      userId: USER_ID,
       observation,
       relevance: { score: 0.82, reason: "Matched current topic terms: mug" },
     });
@@ -192,10 +201,16 @@ describe("memory keyword index", () => {
       }],
     });
 
-    const retrieved = loadContextCandidateMemories(VISION_ID, "blue mug keyboard");
+    const retrieved = loadContextCandidateMemories(VISION_ID, "blue mug keyboard", { userId: USER_ID });
     expect(retrieved.memories.some((row) => row.id === memoryId)).toBe(true);
 
-    const ordinaryId = upsertMemoryFact(VISION_ID, "ordinary garden memory", "note", 5);
+    const ordinaryId = upsertMemoryFact(
+      VISION_ID,
+      "ordinary garden memory",
+      "note",
+      5,
+      { userId: USER_ID },
+    );
     const ordinary = db.prepare(
       `SELECT sourceType, sourceRef FROM personality_memory WHERE id = ?`,
     ).get(ordinaryId);

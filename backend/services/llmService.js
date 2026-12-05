@@ -1316,15 +1316,15 @@ function buildMemorySection(facts, { maxChars, includeType = true, emptyText = "
 
   for (const fact of facts) {
     const visualLine = formatVisualMemoryForPrompt(fact);
-    const recorded = typeof fact.updatedAt === "string" && fact.updatedAt
-      ? fact.updatedAt
-      : fact.createdAt;
-    const date = typeof recorded === "string" && /^\d{4}-\d{2}-\d{2}/.test(recorded)
-      ? ` (recorded ${recorded.slice(0, 10)})`
+    const sourceOccurredAt = String(fact.sourceOccurredAt || "");
+    const date = /^\d{4}-\d{2}-\d{2}/.test(sourceOccurredAt)
+      ? ` (learned ${sourceOccurredAt.slice(0, 10)})`
       : "";
-    const line = visualLine || (includeType
-      ? `- [${fact.memoryType}]${date} ${fact.content}`
-      : `-${date} ${fact.content}`);
+    const line = visualLine
+      ? `${visualLine}${date}`
+      : (includeType
+        ? `- [${fact.memoryType}]${date} ${fact.content}`
+        : `-${date} ${fact.content}`);
     if ([...lines, line].join("\n").length <= maxChars || lines.length === 0) {
       lines.push(line);
       usedFacts.push(fact);
@@ -2322,7 +2322,12 @@ export function buildPersonaPromptPackage(personality, memoryFacts = [], queryTe
   const profaneFilterEnabled = profaneFilterConfig.enabled === true;
 
   // Fetch private thoughts from cognition loop
-  const privateThoughts = getPersonalityMemoryByType(personality.id, "private_thought", 3, { enabledOnly: false });
+  const privateThoughts = getPersonalityMemoryByType(
+    personality.id,
+    "private_thought",
+    3,
+    { enabledOnly: false, userId: options.userId },
+  );
 
   // High-importance memories are prioritized, but may still describe outdated events.
   const anchorFacts = memoryFacts.filter((f) => f.importance >= 9);

@@ -14,6 +14,7 @@ import {
 } from "../services/memoryCandidateService.js";
 import { insertMemoryCandidate } from "../models/memoryCandidateModel.js";
 import { createMemoryCandidate } from "../types/memoryCandidateContract.js";
+import { getRelevantUserMemory } from "../models/userMemoryModel.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -60,7 +61,11 @@ function recreateMemoryCandidateTable() {
       lastError TEXT NOT NULL DEFAULT '',
       createdAt TEXT NOT NULL,
       resolvedAt TEXT,
-      duplicateHash TEXT NOT NULL
+      duplicateHash TEXT NOT NULL,
+      scopeType TEXT NOT NULL DEFAULT 'legacy_unscoped',
+      scopePersonalityId INTEGER,
+      scopeUserId INTEGER,
+      sourceOccurredAt TEXT
     )
   `);
 }
@@ -213,6 +218,29 @@ describe("memory candidate service", () => {
     });
 
     expect(result.sourceTurnId).toBeNull();
+  });
+
+  it("supports explicitly user-global candidate memories across personas", async () => {
+    vi.stubEnv("VOXIS_EXPERIMENT_MEMORY_REVIEW", "on");
+    const staged = stageMemoryCandidate(candidate({
+      content: "User prefers concise answers.",
+      scopeType: "user_global",
+      scopeUserId: 7,
+      sourceOccurredAt: "2026-10-25T18:42:00.000Z",
+    }));
+
+    expect(staged.lifecycleStatus).toBe("pending");
+    const approved = approveMemoryCandidate({ req: req(), candidateId: staged.candidateId });
+    expect(approved).toMatchObject({ ok: true, lifecycleStatus: "approved" });
+
+    const memories = await getRelevantUserMemory(7, "concise answers", 4, { personalityId: 42 });
+    expect(memories).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        content: "User prefers concise answers.",
+        scopeType: "user_global",
+        sourceOccurredAt: "2026-10-25T18:42:00.000Z",
+      }),
+    ]));
   });
 
   it("preserves default-off compatibility writes", () => {

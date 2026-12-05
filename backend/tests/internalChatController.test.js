@@ -297,12 +297,14 @@ describe("internalChatHandler", () => {
 
     expect(res.statusCode).toBe(200);
     await new Promise((resolve) => setImmediate(resolve));
-    expect(mockStageExtractedUserMemoryCandidates).toHaveBeenCalledWith({
+    expect(mockStageExtractedUserMemoryCandidates).toHaveBeenCalledWith(expect.objectContaining({
       userId: 7,
+      personalityId: 7,
       message: "Do you remember how I like replies?",
       sourceModality: "voice",
       sourceTurnId: expect.any(String),
-    });
+      sourceOccurredAt: expect.any(String),
+    }));
     expect(mockSearchRawChatHistory).toHaveBeenCalledWith(7, 7, "Do you remember how I like replies?", 3);
     const [llmMessages] = mockGenerateChatCompletionWithMeta.mock.calls[0];
     expect(llmMessages.some((message) => String(message.content).includes("RECALLED PAST CONVERSATION MOMENTS"))).toBe(true);
@@ -332,7 +334,12 @@ describe("internalChatHandler", () => {
       usage: { total_tokens: 42 },
     });
 
-    expect(mockGetRelevantPersonalityMemory).toHaveBeenCalledWith(7, "Critique the harbor plan.", 5);
+    expect(mockGetRelevantPersonalityMemory).toHaveBeenCalledWith(
+      7,
+      "Critique the harbor plan.",
+      5,
+      { userId: null },
+    );
     expect(mockAdvanceTurnMood).toHaveBeenCalledWith({
       personality: expect.objectContaining({ id: 7 }),
       userId: null,
@@ -497,7 +504,12 @@ describe("internalChatHandler", () => {
     }, res, vi.fn());
 
     expect(res.statusCode).toBe(200);
-    expect(mockGetRelevantUserMemory).toHaveBeenCalledWith(7, "Where am I?", 4);
+    expect(mockGetRelevantUserMemory).toHaveBeenCalledWith(
+      7,
+      "Where am I?",
+      4,
+      { personalityId: 7 },
+    );
     expect(mockRetrieveVisualObservations).toHaveBeenCalledWith(7, 7, "Where am I?", 3);
     expect(mockBuildPersonaPromptPackage).toHaveBeenCalledWith(
       expect.anything(),
@@ -580,12 +592,14 @@ describe("internalChatHandler", () => {
     persistAdvancedChatTurn(prepared, "Got it, Kai.");
     await new Promise((resolve) => setImmediate(resolve));
 
-    expect(mockStageExtractedUserMemoryCandidates).toHaveBeenCalledWith({
+    expect(mockStageExtractedUserMemoryCandidates).toHaveBeenCalledWith(expect.objectContaining({
       userId: 7,
+      personalityId: 7,
       message: "My name is Kai.",
       sourceModality: "voice",
       sourceTurnId: "visual-name-turn",
-    });
+      sourceOccurredAt: undefined,
+    }));
     expect(mockWriteExtractedPersonalityMemories).not.toHaveBeenCalled();
   });
 

@@ -389,3 +389,51 @@ Status: implemented; awaiting final review. Not committed.
 - `compatibility_failed` recovery is reportable but not self-healing.
 - Existing council architecture is unchanged.
 - Raw conversation excerpts are not stored; source turn ID and concise evidence summary are the defaults.
+
+## Slice 8: Memory Architecture Coverage Audit
+
+Status: audit complete; awaiting owner review before Phase 11. No implementation changes.
+
+### Findings
+
+- Persona memory, user memory, candidate staging, chat history, visual observations, preferences, user-context state, mood and dual-regulator metadata are distinct stores with different scope and lifecycle semantics.
+- Text and voice retrieve comparable shared data and create canonical context snapshots, but the snapshots remain descriptive; prompt assembly and retrieval failure behavior are still controller-specific.
+- Text explicitly injects persona-preference and user-emotional-profile sections that the voice prompt does not. Both channels still use persona preferences during mood stepping.
+- Qualified working-vision observations can create direct `personality_memory` rows through `createVisionMemoryCandidate()` rather than the Slice 7 candidate lifecycle. These rows have no expiry set, unlike the one-hour working observation/media records.
+- Candidate review is controlled by `VOXIS_EXPERIMENT_MEMORY_REVIEW`, which defaults off. Pending candidates are not ordinary retrieval results.
+- See [Memory Architecture Coverage Audit](architecture/MEMORY_ARCHITECTURE_COVERAGE_AUDIT.md) for the coverage matrix, channel comparison, tests and recommendations.
+
+### Deferred
+
+- No Phase 11 orchestration, memory lifecycle, prompt parity, retrieval policy, schema, or migration changes were started.
+- Owner review is required before deciding whether the vision-memory candidate exception and profile-versus-memory identity precedence should change.
+
+## Phase 11A: Memory Scope and Provenance Contracts
+
+Status: implemented with shared memory-context preparation; the canonical turn orchestrator and full prompt parity remain deferred. Not committed.
+
+### Decisions and Changes
+
+- New conversational persona memories use `(personalityId, userId)` scope. New user memories use the same pair; explicitly classified user-global preferences use `user_global`.
+- Existing broad-scope rows are retained and assigned the additive `legacy_unscoped` default. They are excluded from conversational retrieval and are not automatically copied or reassigned.
+- Added `sourceOccurredAt` to candidate and durable memory rows. Candidate promotion and retrieval preserve this separately from database creation/update and candidate resolution times; prompt memory sections render it as “learned” only when the source timestamp exists.
+- Candidate duplicate identity includes scope. Added a new scoped duplicate index instead of relying on the legacy index name, which would not be recreated by `CREATE INDEX IF NOT EXISTS` on existing databases. Added a persona/user-scope retrieval index.
+- Candidate scope validation now permits explicit user-global candidates only when the target is that user. Preference learning writes those records to `user_memory`; ordinary extracted user memories remain persona-user scoped.
+- Autonomous cognition reads and writes its private thoughts, open loops, feedback and delivery records within the active persona/user pair. Identity resolution uses user-global plus the active persona’s user memory.
+- Production visual-memory promotion now stages through `memory_candidates` with vision modality, persona-user scope and the observation source timestamp.
+- Added `turnMemoryContextService` for concurrent persona/user memory retrieval, common failure degradation with explicit warnings, and shared user/visual/working-vision prompt-section construction. Text and voice use this service; unrelated transport, mood, policy and channel-specific instructions remain controller-owned.
+
+### Verification
+
+- Focused scoped-memory, prompt, and text/voice preparation tests: 13 files passed, 125 tests passed.
+- JavaScript syntax checks passed for the shared service, both turn controllers, cognition and visual-memory services.
+- `git diff --check` passed.
+- Full backend suite: 117 files passed, 7 failed; 934 tests passed, 13 failed. Failures match the previously recorded unrelated drive-reader/chat fixtures (8), voice-clone timeout (1), Piper environment (1), missing persona fixture (1), auth environment (1), and Guide voice asset (1).
+
+### Deferred
+
+- The canonical snapshot is still descriptive; a single operational turn orchestrator has not been extracted.
+- Text-only persona preference and user emotional-profile sections have not yet been made identical to voice sections. The shared memory sections are now assembled by one helper, but the complete final model-message arrays are not yet identical.
+- No migration tool or UI for assigning `legacy_unscoped` rows has been added. Rows remain available to management APIs.
+- Profile display name versus approved identity-memory precedence is unresolved.
+- Retrieval-intent gating and per-turn appraisal caching are not implemented.

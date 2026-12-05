@@ -16,7 +16,12 @@ export async function writeExtractedPersonalityMemories({
   memoryLimit = PERSONALITY_MEMORY_LIMIT,
   sourceModality = "text",
   sourceTurnId,
+  userId,
+  sourceOccurredAt = null,
 }) {
+  const scopedUserId = Number(userId);
+  if (!Number.isInteger(scopedUserId) || scopedUserId <= 0) return [];
+
   const newFacts = await extractMemoryFacts({
     personality,
     recentMessages: [
@@ -40,6 +45,10 @@ export async function writeExtractedPersonalityMemories({
       importance: fact.importance,
       sourceModality,
       sourceTurnId: turnId,
+      scopeType: "persona_user",
+      scopePersonalityId: Number(personalityId),
+      scopeUserId: scopedUserId,
+      sourceOccurredAt,
       extractorName: "llmService.extractMemoryFacts",
       extractorVersion: "1",
       confidence: null,

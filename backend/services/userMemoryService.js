@@ -106,12 +106,18 @@ export function extractUserMemoriesFromMessage(message) {
 
 export function stageExtractedUserMemoryCandidates({
   userId,
+  personalityId,
   message,
   sourceModality = "text",
   sourceTurnId,
+  sourceOccurredAt = null,
 } = {}) {
   const numericUserId = Number(userId);
-  if (!Number.isInteger(numericUserId) || numericUserId <= 0) return [];
+  const numericPersonalityId = Number(personalityId);
+  if (
+    !Number.isInteger(numericUserId) || numericUserId <= 0
+    || !Number.isInteger(numericPersonalityId) || numericPersonalityId <= 0
+  ) return [];
   const turnId = typeof sourceTurnId === "string" && sourceTurnId.trim()
     ? sourceTurnId.trim()
     : null;
@@ -125,6 +131,10 @@ export function stageExtractedUserMemoryCandidates({
       importance: item.importance,
       sourceModality,
       sourceTurnId: turnId,
+      scopeType: "persona_user",
+      scopePersonalityId: numericPersonalityId,
+      scopeUserId: numericUserId,
+      sourceOccurredAt,
       extractorName: "userMemoryService",
       extractorVersion: "1",
       confidence: null,
@@ -145,11 +155,19 @@ export function buildUserMemoryPromptSection(userMemories = []) {
   const identities = userMemories
     .filter((memory) => String(memory?.memoryType || "").trim().toLowerCase() === "identity")
     .slice(0, 2)
-    .map((memory) => `- ${memory.content}`);
+    .map((memory) => {
+      const sourceDate = String(memory.sourceOccurredAt || "").slice(0, 10);
+      const learned = /^\d{4}-\d{2}-\d{2}$/.test(sourceDate) ? ` (learned ${sourceDate})` : "";
+      return `- ${memory.content}${learned}`;
+    });
   const lines = userMemories
     .filter((memory) => String(memory?.memoryType || "").trim().toLowerCase() !== "identity")
     .slice(0, 5)
-    .map((memory) => `- [${memory.memoryType}] ${memory.content}`)
+    .map((memory) => {
+      const sourceDate = String(memory.sourceOccurredAt || "").slice(0, 10);
+      const learned = /^\d{4}-\d{2}-\d{2}$/.test(sourceDate) ? ` (learned ${sourceDate})` : "";
+      return `- [${memory.memoryType}]${learned} ${memory.content}`;
+    })
     .join("\n");
 
   const sections = [];

@@ -1,5 +1,5 @@
 import { generateChatCompletion } from "./llmService.js";
-import { upsertMemoryFact } from "../models/memoryModel.js";
+import { upsertUserMemory } from "../models/userMemoryModel.js";
 
 const PREFERENCE_EXTRACTION_PROMPT = `You are a user preference learning system.
 
@@ -110,13 +110,12 @@ export async function storeUserPreferences(userId, preferences) {
     for (const pref of preferences) {
       const memoryContent = `User preference: ${pref.key} = ${pref.value}. ${pref.reasoning || ""} (confidence: ${pref.confidence})`;
       
-      // Store as a memory item with high importance for preferences
-      // Note: Using personalityId 0 for system-wide preferences (not tied to specific persona)
-      upsertMemoryFact(
-        0, 
+      upsertUserMemory(
+        userId,
         memoryContent, 
         "preference", 
-        7
+        7,
+        { scopeType: "user_global", sourceOccurredAt: new Date().toISOString() },
       );
 
       storedCount++;

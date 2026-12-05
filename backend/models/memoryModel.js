@@ -313,18 +313,29 @@ function stampMemoryAccess(ids) {
   })(ids);
 }
 
-function listPersonalityMemoryRows(personalityId) {
-  return db
-    .prepare(
+function listPersonalityMemoryRows(personalityId, { userId = null, includeAll = false } = {}) {
+  const scopedUserId = Number(userId);
+  if (!Number.isInteger(scopedUserId) || scopedUserId <= 0) {
+    if (!includeAll) return [];
+    return db.prepare(
       `SELECT id, personalityId, memoryType, content, importance, createdAt, updatedAt,
               lastAccessedAt, accessCount, embedding, embeddingModel, enabled,
-              sourceType, sourceRef, metadataJson, tagsJson
+              sourceType, sourceRef, metadataJson, tagsJson, scopeType, scopeUserId,
+              sourceOccurredAt
        FROM personality_memory
        WHERE personalityId = ?
        ORDER BY importance DESC, id DESC`,
-    )
-    .all(personalityId)
-    .map(normalizeMemoryRow);
+    ).all(personalityId).map(normalizeMemoryRow);
+  }
+  return db.prepare(
+    `SELECT id, personalityId, memoryType, content, importance, createdAt, updatedAt,
+            lastAccessedAt, accessCount, embedding, embeddingModel, enabled,
+            sourceType, sourceRef, metadataJson, tagsJson, scopeType, scopeUserId,
+            sourceOccurredAt
+     FROM personality_memory
+     WHERE personalityId = ? AND scopeType = 'persona_user' AND scopeUserId = ?
+     ORDER BY importance DESC, id DESC`,
+  ).all(personalityId, scopedUserId).map(normalizeMemoryRow);
 }
 
 function persistEmbeddingForMemory(id, embedding, embeddingModel = getEmbeddingModelName()) {
@@ -360,17 +371,18 @@ function getPersonalityIdsWithMemory() {
     .map((row) => row.personalityId);
 }
 
-export function getPersonalityMemory(personalityId, limit = 20) {
-  return db
-    .prepare(
-      `SELECT id, personalityId, memoryType, content, importance, createdAt, enabled,
-              sourceType, sourceRef, metadataJson, tagsJson
-       FROM personality_memory
-       WHERE personalityId = ? AND enabled = 1
-       ORDER BY importance DESC, id DESC
-       LIMIT ?`,
-    )
-    .all(personalityId, limit);
+export function getPersonalityMemory(personalityId, limit = 20, { userId } = {}) {
+  const scopedUserId = Number(userId);
+  if (!Number.isInteger(scopedUserId) || scopedUserId <= 0) return [];
+  return db.prepare(
+    `SELECT id, personalityId, memoryType, content, importance, createdAt, enabled,
+            sourceType, sourceRef, metadataJson, tagsJson, scopeType, scopeUserId,
+            sourceOccurredAt
+     FROM personality_memory
+     WHERE personalityId = ? AND scopeType = 'persona_user' AND scopeUserId = ? AND enabled = 1
+     ORDER BY importance DESC, id DESC
+     LIMIT ?`,
+  ).all(personalityId, scopedUserId, limit);
 }
 
 function unionMemories(left, right) {
@@ -380,11 +392,15 @@ function unionMemories(left, right) {
   return [...byId.values()];
 }
 
-export function loadContextCandidateMemories(personalityId, topic) {
+export function loadContextCandidateMemories(personalityId, topic, { userId } = {}) {
+  const scopedUserId = Number(userId);
+  if (!Number.isInteger(scopedUserId) || scopedUserId <= 0) {
+    return { memories: [], retrieval: "scope_required" };
+  }
   if (hasUnindexedMemories(personalityId)) {
     backfillPersonalityKeywordIndex(personalityId);
     return {
-      memories: getPersonalityMemory(personalityId, 40),
+      memories: getPersonalityMemory(personalityId, 40, { userId: scopedUserId }),
       retrieval: "scan",
     };
   }
@@ -395,7 +411,7 @@ export function loadContextCandidateMemories(personalityId, topic) {
 
   if (!keywords.length) {
     return {
-      memories: getPersonalityMemory(personalityId, 40),
+      memories: getPersonalityMemory(personalityId, 40, { userId: scopedUserId }),
       retrieval: "scan",
     };
   }
@@ -409,14 +425,16 @@ export function loadContextCandidateMemories(personalityId, topic) {
        WHERE i.personalityId = ?
          AND i.keyword IN (${placeholders})
          AND m.enabled = 1
+         AND m.scopeType = 'persona_user'
+         AND m.scopeUserId = ?
        ORDER BY m.importance DESC, m.id DESC
        LIMIT ?`,
     )
-    .all(personalityId, ...keywords, MAX_INDEX_HITS);
+    .all(personalityId, ...keywords, scopedUserId, MAX_INDEX_HITS);
 
   if (!hits.length) {
     return {
-      memories: getPersonalityMemory(personalityId, 40),
+      memories: getPersonalityMemory(personalityId, 40, { userId: scopedUserId }),
       retrieval: "scan",
     };
   }
@@ -426,10 +444,11 @@ export function loadContextCandidateMemories(personalityId, topic) {
       `SELECT id, personalityId, memoryType, content, importance, createdAt, enabled
        FROM personality_memory
        WHERE personalityId = ? AND enabled = 1 AND importance >= 8
+         AND scopeType = 'persona_user' AND scopeUserId = ?
        ORDER BY importance DESC, id DESC
        LIMIT 40`,
     )
-    .all(personalityId);
+    .all(personalityId, scopedUserId);
 
   return {
     memories: unionMemories(anchors, hits),
@@ -441,10 +460,11 @@ export function getPersonalityMemoryByType(
   personalityId,
   memoryType,
   limit = 20,
-  { enabledOnly = true } = {},
+  { enabledOnly = true, userId } = {},
 ) {
   const type = String(memoryType || "").trim();
-  if (!type) {
+  const scopedUserId = Number(userId);
+  if (!type || !Number.isInteger(scopedUserId) || scopedUserId <= 0) {
     return [];
   }
 
@@ -452,25 +472,32 @@ export function getPersonalityMemoryByType(
     ? `SELECT id, personalityId, memoryType, content, importance, createdAt, updatedAt, enabled
        FROM personality_memory
        WHERE personalityId = ? AND memoryType = ? AND enabled = 1
+         AND scopeType = 'persona_user' AND scopeUserId = ?
        ORDER BY id DESC
        LIMIT ?`
     : `SELECT id, personalityId, memoryType, content, importance, createdAt, updatedAt, enabled
        FROM personality_memory
        WHERE personalityId = ? AND memoryType = ?
+         AND scopeType = 'persona_user' AND scopeUserId = ?
        ORDER BY id DESC
        LIMIT ?`;
 
-  return db.prepare(query).all(personalityId, type, limit);
+  return db.prepare(query).all(personalityId, type, scopedUserId, limit);
 }
 
-export async function getRelevantPersonalityMemory(personalityId, query, limit = 5) {
+export async function getRelevantPersonalityMemory(personalityId, query, limit = 5, options = {}) {
+  const userId = Number(options.userId);
+  if (!Number.isInteger(userId) || userId <= 0) return [];
   const normalizedQuery = String(query || "").trim();
   if (!normalizedQuery) {
-    return getPersonalityMemory(personalityId, limit);
+    return listPersonalityMemoryRows(personalityId, { userId })
+      .filter(isMemoryEnabled)
+      .slice(0, limit)
+      .map(stripEmbedding);
   }
 
   const memories = governRetrievedMemories(
-    listPersonalityMemoryRows(personalityId).filter(isMemoryEnabled),
+    listPersonalityMemoryRows(personalityId, { userId }).filter(isMemoryEnabled),
   );
   if (memories.length === 0) {
     return [];
@@ -513,10 +540,12 @@ export async function getRelevantPersonalityMemory(personalityId, query, limit =
 }
 
 export async function retrieveMemories(personalityId, query, limit = 5, options = {}) {
+  const userId = Number(options.userId);
+  if (!Number.isInteger(userId) || userId <= 0) return [];
   const nowMs = Number.isFinite(options.nowMs) ? options.nowMs : Date.now();
   const normalizedQuery = String(query || "").trim();
   const memories = governRetrievedMemories(
-    listPersonalityMemoryRows(personalityId).filter(isMemoryEnabled),
+    listPersonalityMemoryRows(personalityId, { userId }).filter(isMemoryEnabled),
     nowMs,
   );
   if (!memories.length || limit <= 0) return [];
@@ -606,13 +635,22 @@ export function pruneMemories(personalityId, maxEntries = PRUNE_KEEP, options = 
   return removeIds.length;
 }
 
-export function upsertMemoryFact(personalityId, content, memoryType = "note", importance = 5) {
+export function upsertMemoryFact(
+  personalityId,
+  content,
+  memoryType = "note",
+  importance = 5,
+  { userId = null, sourceOccurredAt = null } = {},
+) {
+  const scopeUserId = Number(userId);
+  const scoped = Number.isInteger(scopeUserId) && scopeUserId > 0;
+  const scopeType = scoped ? "persona_user" : "legacy_unscoped";
   const existing = db
     .prepare(
       `SELECT id, importance, memoryType, embedding, embeddingModel FROM personality_memory
-       WHERE personalityId = ? AND content = ?`,
+       WHERE personalityId = ? AND content = ? AND scopeType = ? AND scopeUserId IS ?`,
     )
-    .get(personalityId, content);
+    .get(personalityId, content, scopeType, scoped ? scopeUserId : null);
 
   if (existing) {
     if (importance > existing.importance) {
@@ -634,9 +672,18 @@ export function upsertMemoryFact(personalityId, content, memoryType = "note", im
   }
 
   const result = db.prepare(
-    `INSERT INTO personality_memory (personalityId, memoryType, content, importance)
-     VALUES (?, ?, ?, ?)`,
-  ).run(personalityId, memoryType, content, importance);
+    `INSERT INTO personality_memory (
+       personalityId, memoryType, content, importance, scopeType, scopeUserId, sourceOccurredAt
+     ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+  ).run(
+    personalityId,
+    memoryType,
+    content,
+    importance,
+    scopeType,
+    scoped ? scopeUserId : null,
+    sourceOccurredAt,
+  );
 
   indexMemoryKeywords(result.lastInsertRowid, personalityId, content, memoryType);
   return result.lastInsertRowid;
@@ -644,10 +691,14 @@ export function upsertMemoryFact(personalityId, content, memoryType = "note", im
 
 export function createVisionMemoryCandidate({
   personalityId,
+  userId = null,
   observation,
   relevance,
+  persist = true,
 }) {
   const ownerId = Number(personalityId);
+  const scopedUserId = Number(userId);
+  const hasScope = Number.isInteger(scopedUserId) && scopedUserId > 0;
   const observationId = String(observation?.observationId || "").trim();
   const mediaId = observation?.mediaId == null ? null : String(observation.mediaId);
   const sceneSummary = String(observation?.sceneSummary || "").replace(/\s+/g, " ").trim();
@@ -655,13 +706,16 @@ export function createVisionMemoryCandidate({
     throw new Error("A valid vision observation and personality id are required.");
   }
 
-  const existing = db.prepare(
-    `SELECT id
-     FROM personality_memory
-     WHERE personalityId = ? AND sourceType = 'vision' AND sourceRef = ?
-     LIMIT 1`,
-  ).get(ownerId, observationId);
-  if (existing) return existing.id;
+  if (persist) {
+    const existing = db.prepare(
+      `SELECT id
+       FROM personality_memory
+       WHERE personalityId = ? AND sourceType = 'vision' AND sourceRef = ?
+         AND scopeType = ? AND scopeUserId IS ?
+       LIMIT 1`,
+    ).get(ownerId, observationId, hasScope ? "persona_user" : "legacy_unscoped", hasScope ? scopedUserId : null);
+    if (existing) return existing.id;
+  }
 
   const entities = (Array.isArray(observation.entities) ? observation.entities : [])
     .slice(0, 8)
@@ -734,17 +788,29 @@ export function createVisionMemoryCandidate({
     embedding: null,
   };
   const tags = ["vision", ...entities.map((entity) => entity.split(" (")[0])].slice(0, 9);
+  if (!persist) {
+    return {
+      content,
+      observationId,
+      metadata,
+      tags,
+      sourceOccurredAt: observation?.timestamp || null,
+    };
+  }
   const result = db.prepare(
     `INSERT INTO personality_memory (
        personalityId, memoryType, content, importance, layer, sourceType,
-       sourceRef, metadataJson, tagsJson
-     ) VALUES (?, 'vision_observation', ?, 5, 'working', 'vision', ?, ?, ?)`,
+       sourceRef, metadataJson, tagsJson, scopeType, scopeUserId, sourceOccurredAt
+     ) VALUES (?, 'vision_observation', ?, 5, 'working', 'vision', ?, ?, ?, ?, ?, ?)`,
   ).run(
     ownerId,
     content,
     observationId,
     JSON.stringify(metadata),
     JSON.stringify(tags),
+    hasScope ? "persona_user" : "legacy_unscoped",
+    hasScope ? scopedUserId : null,
+    observation?.timestamp || null,
   );
   const memoryId = Number(result.lastInsertRowid);
   indexMemoryKeywords(memoryId, ownerId, content, "vision_observation");
@@ -756,8 +822,9 @@ export async function upsertMemoryFactWithEmbedding(
   content,
   memoryType = "note",
   importance = 5,
+  options = {},
 ) {
-  const memoryId = upsertMemoryFact(personalityId, content, memoryType, importance);
+  const memoryId = upsertMemoryFact(personalityId, content, memoryType, importance, options);
   if (!memoryId || !isEmbeddingConfigured()) {
     return memoryId;
   }
@@ -910,7 +977,7 @@ export function deleteMemoryFact(id) {
 
 // Fetch all facts for a personality (no limit — for journal view)
 export function getAllPersonalityMemory(personalityId) {
-  return listPersonalityMemoryRows(personalityId).map(stripEmbedding);
+  return listPersonalityMemoryRows(personalityId, { includeAll: true }).map(stripEmbedding);
 }
 
 export function clearPersonalityMemory(personalityId) {

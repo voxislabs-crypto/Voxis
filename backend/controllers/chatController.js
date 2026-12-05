@@ -32,7 +32,6 @@ import {
 } from "../models/chatModel.js";
 import {
   backfillMissingMemoryEmbeddings,
-  getRelevantPersonalityMemory,
 } from "../models/memoryModel.js";
 import {
   generateChatCompletion,
@@ -69,10 +68,7 @@ import {
   validateScientistCitationRanges,
   validateScientistReply,
 } from "../services/modeResponseService.js";
-import {
-  getRelevantUserMemory,
-  upsertUserMemoryWithEmbedding,
-} from "../models/userMemoryModel.js";
+import { upsertUserMemoryWithEmbedding } from "../models/userMemoryModel.js";
 import {
   buildUserMemoryPromptSection,
   stageExtractedUserMemoryCandidates,
@@ -83,13 +79,16 @@ import {
   buildVisionUserContent,
 } from "../services/visionInputService.js";
 import {
-  buildWorkingVisionPromptSection,
-  buildVisualMemoryPromptSection,
   captureStructuredVisionObservations,
   retrieveRelevantWorkingVisionObservations,
   retrieveVisualObservations,
   selectTargetedVisionQuestion,
 } from "../services/visualMemoryService.js";
+import {
+  buildSharedMemoryPromptSections,
+  retrieveTurnMemoryContext,
+  retrieveTurnMemorySafely,
+} from "../services/turnMemoryContextService.js";
 import { buildInteractionCapabilityPrompt } from "../services/interactionCapabilityService.js";
 import {
   buildInteractionCoreContext,
@@ -380,10 +379,14 @@ export async function personaOpenerHandler(req, res, next) {
       message: seed,
       requestedMode: req.body.interactionMode,
     });
-    const memoryFacts = await getRelevantPersonalityMemory(personalityId, seed, 4);
-    const userMemoryFacts = policy.userId
-      ? await getRelevantUserMemory(policy.userId, "user profile introduction", 4)
-      : [];
+    const { personaMemoryFacts: memoryFacts, userMemoryFacts } = await retrieveTurnMemoryContext({
+      personalityId,
+      userId: policy.userId,
+      query: seed,
+      userQuery: "user profile introduction",
+      personaLimit: 4,
+      userLimit: 4,
+    });
     const personaPreferences = getPersonaPreferences(personalityId);
     const guideMode = Boolean(
       req.body?.guideMode ||
@@ -487,6 +490,7 @@ export async function personaOpenerHandler(req, res, next) {
       promptPackage = buildPersonaPromptPackage(personality, memoryFacts, seed, {
         currentMoodLabel: moodLabel,
         conversationKey: `${personalityId}:${userScopedId ?? "anon"}`,
+        userId: policy.userId,
         userName: req.voxisUser?.displayName || "",
         companionAliases: resolveCompanionAliasesForPrompt(),
         userContext,
@@ -1008,6 +1012,7 @@ export async function chatHandler(req, res, next) {
       && req.body.turnId.trim().length <= 200
       ? req.body.turnId.trim()
       : randomUUID();
+    const sourceOccurredAt = new Date().toISOString();
     turnPerformance = createTurnPerformanceTracker({
       turnId: canonicalTurnId,
       channel: "text",
@@ -1353,17 +1358,19 @@ export async function chatHandler(req, res, next) {
     const shouldLoadVisualMemory = Boolean(
       policy.userId && shouldRetrieveVisualMemory(message, { hasVisionFrames: visionFrames.length > 0 }),
     );
-    const [memoryFacts, userMemoryFacts, visualObservations, rawHistoryTurns] = await Promise.all([
-      turnPerformance.measure("personaMemoryRetrieval", () => getRelevantPersonalityMemory(
+    const [turnMemoryContext, visualObservations, rawHistoryTurns] = await Promise.all([
+      retrieveTurnMemoryContext({
         personalityId,
-        message,
-        MEMORY_RETRIEVAL_LIMIT,
-      )),
-      policy.userId
-        ? turnPerformance.measure("userMemoryRetrieval", () => getRelevantUserMemory(policy.userId, message, 4))
-        : Promise.resolve([]),
+        userId: policy.userId,
+        query: message,
+        personaLimit: MEMORY_RETRIEVAL_LIMIT,
+        userLimit: 4,
+        measure: (stage, retrieve) => turnPerformance.measure(stage, retrieve),
+      }),
       shouldLoadVisualMemory
-        ? turnPerformance.measure("visualMemoryRetrieval", () => retrieveVisualObservations(
+        ? retrieveTurnMemorySafely("visualMemoryRetrieval", (stage, retrieve) => (
+          turnPerformance.measure(stage, retrieve)
+        ), () => retrieveVisualObservations(
           policy.userId,
           visionPersonalityId,
           message,
@@ -1371,11 +1378,12 @@ export async function chatHandler(req, res, next) {
         ))
         : Promise.resolve([]),
       isPersonalQuery(message)
-        ? turnPerformance.measure("rawHistoryRetrieval", () => (
-          searchRawChatHistory(personalityId, policy.userId, message, 3).catch(() => [])
-        ))
+        ? retrieveTurnMemorySafely("rawHistoryRetrieval", (stage, retrieve) => (
+          turnPerformance.measure(stage, retrieve)
+        ), () => searchRawChatHistory(personalityId, policy.userId, message, 3))
         : Promise.resolve([]),
     ]);
+    const { personaMemoryFacts: memoryFacts, userMemoryFacts } = turnMemoryContext;
     if (!policy.userId) {
       turnPerformance.record("userMemoryRetrieval", 0, { invocationCount: 0 });
     }
@@ -1386,15 +1394,22 @@ export async function chatHandler(req, res, next) {
       turnPerformance.record("visualMemoryRetrieval", 0, { invocationCount: 0 });
     }
     const workingVisionObservations = policy.userId
-      ? retrieveRelevantWorkingVisionObservations(policy.userId, visionPersonalityId, {
+      ? await retrieveTurnMemorySafely("workingVisionRetrieval", (stage, retrieve) => (
+        turnPerformance.measure(stage, retrieve)
+      ), () => retrieveRelevantWorkingVisionObservations(policy.userId, visionPersonalityId, {
         currentTopics: message,
         openLoopHints: memoryFacts
           .filter((memory) => memory.memoryType === "open_loop")
           .map((memory) => memory.content),
         goals: personality?.goals,
         memoryFacts,
-      })
+      }))
       : [];
+    const sharedMemorySections = buildSharedMemoryPromptSections({
+      userMemoryFacts,
+      visualObservations,
+      workingVisionObservations,
+    });
     const targetedVisionQuestion = typeof selectTargetedVisionQuestion === "function"
       ? selectTargetedVisionQuestion(workingVisionObservations)
       : null;
@@ -1449,6 +1464,7 @@ export async function chatHandler(req, res, next) {
         turnId: canonicalTurnId,
         personalityId,
         userId: userScopedId,
+        acceptedAt: sourceOccurredAt,
         preparedAt: new Date().toISOString(),
         policy,
         conversation: { history, currentMessage: message, rawRecallTurns: rawHistoryTurns },
@@ -1512,6 +1528,7 @@ export async function chatHandler(req, res, next) {
       promptPackage = buildPersonaPromptPackage(personality, memoryFacts, message, {
         currentMoodLabel: moodLabel,
         conversationKey: `${personalityId}:${userScopedId ?? "anon"}`,
+        userId: policy.userId,
         userName: req.voxisUser?.displayName || "",
         companionAliases: resolveCompanionAliasesForPrompt(),
         userContext,
@@ -1656,15 +1673,15 @@ export async function chatHandler(req, res, next) {
     if (scientistContract) {
       messages.push({ role: "system", content: scientistContract });
     }
-    const userMemorySection = buildUserMemoryPromptSection(userMemoryFacts);
+    const userMemorySection = sharedMemorySections.userMemorySection;
     if (userMemorySection) {
       messages.push({ role: "system", content: userMemorySection });
     }
-    const visualMemorySection = buildVisualMemoryPromptSection(visualObservations);
+    const visualMemorySection = sharedMemorySections.visualMemorySection;
     if (visualMemorySection) {
       messages.push({ role: "system", content: visualMemorySection });
     }
-    const workingVisionSection = buildWorkingVisionPromptSection(workingVisionObservations);
+    const workingVisionSection = sharedMemorySections.workingVisionSection;
     if (workingVisionSection) {
       messages.push({ role: "system", content: workingVisionSection });
     }
@@ -2059,6 +2076,7 @@ export async function chatHandler(req, res, next) {
           `User-confirmed visual correction: ${message}`,
           "visual_correction",
           6,
+          { personalityId, sourceOccurredAt },
         );
         visionCorrectionSaved = Boolean(savedMemoryId);
       } catch (err) {
@@ -2312,6 +2330,8 @@ export async function chatHandler(req, res, next) {
             memoryLimit: MEMORY_MAX,
             sourceModality: "text",
             sourceTurnId: canonicalTurnId,
+            userId: policy.userId,
+            sourceOccurredAt,
           });
 
           stream.write("debug", {
@@ -2356,9 +2376,11 @@ export async function chatHandler(req, res, next) {
         try {
           const inferredUserMemories = stageExtractedUserMemoryCandidates({
             userId: policy.userId,
+            personalityId,
             message,
             sourceModality: "text",
             sourceTurnId: canonicalTurnId,
+            sourceOccurredAt,
           });
 
           stream.write("debug", {
@@ -2429,6 +2451,8 @@ export async function chatHandler(req, res, next) {
           memoryLimit: MEMORY_MAX,
           sourceModality: "text",
           sourceTurnId: canonicalTurnId,
+          userId: policy.userId,
+          sourceOccurredAt,
         }).catch((err) => {
           console.warn("[Chat] memory extraction failed (non-fatal)", {
             personalityId,
@@ -2443,9 +2467,11 @@ export async function chatHandler(req, res, next) {
         try {
           stageExtractedUserMemoryCandidates({
             userId: policy.userId,
+            personalityId,
             message,
             sourceModality: "text",
             sourceTurnId: canonicalTurnId,
+            sourceOccurredAt,
           });
         } catch (err) {
           console.warn("[Chat] user memory extraction failed (non-fatal)", {
@@ -2493,6 +2519,7 @@ export function createCanonicalTextTurnSnapshot({
   turnId = randomUUID(),
   personalityId,
   userId,
+  acceptedAt,
   preparedAt,
   policy,
   conversation,
@@ -2508,6 +2535,7 @@ export function createCanonicalTextTurnSnapshot({
     personalityId,
     userId,
     channel: "text",
+    acceptedAt,
     preparedAt: preparedAt || new Date().toISOString(),
     context: createCanonicalTurnContext({
       policy,

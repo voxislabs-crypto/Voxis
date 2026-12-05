@@ -8,24 +8,22 @@ import {
 } from "../models/chatModel.js";
 import { getPersonalityById } from "../models/personalityModel.js";
 import { getUserById } from "../models/userModel.js";
-import { getRelevantPersonalityMemory } from "../models/memoryModel.js";
-import { getRelevantUserMemory } from "../models/userMemoryModel.js";
 import {
   buildPersonaPromptPackage,
   generateChatCompletionWithMeta,
 } from "../services/llmService.js";
-import {
-  buildUserMemoryPromptSection,
-  stageExtractedUserMemoryCandidates,
-} from "../services/userMemoryService.js";
+import { stageExtractedUserMemoryCandidates } from "../services/userMemoryService.js";
 import {
   captureStructuredVisionObservations,
-  buildVisualMemoryPromptSection,
-  buildWorkingVisionPromptSection,
   retrieveRelevantWorkingVisionObservations,
   retrieveVisualObservations,
   selectTargetedVisionQuestion,
 } from "../services/visualMemoryService.js";
+import {
+  buildSharedMemoryPromptSections,
+  retrieveTurnMemoryContext,
+  retrieveTurnMemorySafely,
+} from "../services/turnMemoryContextService.js";
 import { buildInteractionCoreContext, buildInteractionCorePromptSection } from "../services/interactionCoreService.js";
 import {
   buildKidsSafetyRedirect,
@@ -79,6 +77,7 @@ export function createCanonicalInternalTurnSnapshot({
   personalityId,
   userId,
   channel = "voice",
+  acceptedAt,
   preparedAt,
   policy,
   conversation,
@@ -95,6 +94,7 @@ export function createCanonicalInternalTurnSnapshot({
     personalityId,
     userId,
     channel,
+    acceptedAt,
     preparedAt: preparedAt || new Date().toISOString(),
     context: createCanonicalTurnContext({
       policy,
@@ -309,6 +309,7 @@ export async function prepareInternalChatTurn(req) {
   const turnId = typeof req.body?.turnId === "string" && req.body.turnId.trim()
     ? req.body.turnId.trim()
     : randomUUID();
+  const sourceOccurredAt = String(req.sourceOccurredAt || new Date().toISOString());
   const turnPerformance = createTurnPerformanceTracker({
     turnId,
     channel: req.isVoiceTurn === true ? "voice" : "text",
@@ -365,42 +366,27 @@ export async function prepareInternalChatTurn(req) {
   const shouldLoadVisualMemory = Boolean(
     moodUserId && shouldRetrieveVisualMemory(queryText, { hasVisionFrames: visionFrames.length > 0 }),
   );
-  const [rawHistoryTurns, memoryFacts, userMemoryFacts, visualObservations] = await Promise.all([
+  const [rawHistoryTurns, turnMemoryContext, visualObservations] = await Promise.all([
     isPersonalQuery(queryText)
-      ? turnPerformance.measure("rawHistoryRetrieval", () => (
-        searchRawChatHistory(personalityId, moodUserId, queryText, 3).catch(() => [])
-      ))
+      ? retrieveTurnMemorySafely("rawHistoryRetrieval", (stage, retrieve) => (
+        turnPerformance.measure(stage, retrieve)
+      ), () => searchRawChatHistory(personalityId, moodUserId, queryText, 3))
       : Promise.resolve([]),
-    turnPerformance.measure("personaMemoryRetrieval", () => getRelevantPersonalityMemory(
+    retrieveTurnMemoryContext({
       personalityId,
-      queryText,
-      MEMORY_RETRIEVAL_LIMIT,
-    )).catch((error) => {
-      console.warn("[internal-chat] memory retrieval skipped", {
-        message: String(error?.message || error),
-      });
-      return [];
+      userId: moodUserId,
+      query: queryText,
+      personaLimit: MEMORY_RETRIEVAL_LIMIT,
+      userLimit: 4,
+      measure: (stage, retrieve) => turnPerformance.measure(stage, retrieve),
     }),
-    moodUserId
-      ? turnPerformance.measure("userMemoryRetrieval", () => getRelevantUserMemory(moodUserId, queryText, 4))
-        .catch((error) => {
-          console.warn("[internal-chat] user memory retrieval skipped", {
-            message: String(error?.message || error),
-          });
-          return [];
-        })
-      : Promise.resolve([]),
     shouldLoadVisualMemory
-      ? turnPerformance.measure("visualMemoryRetrieval", () => (
-        retrieveVisualObservations(moodUserId, personalityId, queryText, 3)
-      )).catch((error) => {
-        console.warn("[internal-chat] visual memory retrieval skipped", {
-          message: String(error?.message || error),
-        });
-        return [];
-      })
+      ? retrieveTurnMemorySafely("visualMemoryRetrieval", (stage, retrieve) => (
+        turnPerformance.measure(stage, retrieve)
+      ), () => retrieveVisualObservations(moodUserId, personalityId, queryText, 3))
       : Promise.resolve([]),
   ]);
+  const { personaMemoryFacts: memoryFacts, userMemoryFacts } = turnMemoryContext;
   if (!moodUserId) {
     turnPerformance.record("userMemoryRetrieval", 0, { invocationCount: 0 });
   }
@@ -410,10 +396,10 @@ export async function prepareInternalChatTurn(req) {
   if (!shouldLoadVisualMemory) {
     turnPerformance.record("visualMemoryRetrieval", 0, { invocationCount: 0 });
   }
-  let workingVisionObservations = [];
-  if (moodUserId) {
-    try {
-      workingVisionObservations = retrieveRelevantWorkingVisionObservations(
+  const workingVisionObservations = moodUserId
+    ? await retrieveTurnMemorySafely("workingVisionRetrieval", (stage, retrieve) => (
+      turnPerformance.measure(stage, retrieve)
+    ), () => retrieveRelevantWorkingVisionObservations(
         moodUserId,
         personalityId,
         {
@@ -424,13 +410,13 @@ export async function prepareInternalChatTurn(req) {
           goals: personality?.goals,
           memoryFacts,
         },
-      );
-    } catch (error) {
-      console.warn("[internal-chat] working vision retrieval skipped", {
-        message: String(error?.message || error),
-      });
-    }
-  }
+      ))
+    : [];
+  const sharedMemorySections = buildSharedMemoryPromptSections({
+    userMemoryFacts,
+    visualObservations,
+    workingVisionObservations,
+  });
   const targetedVisionQuestion = typeof selectTargetedVisionQuestion === "function"
     ? selectTargetedVisionQuestion(workingVisionObservations)
     : null;
@@ -498,6 +484,7 @@ export async function prepareInternalChatTurn(req) {
   const promptOptions = {
     currentMoodLabel: moodLabel,
     conversationKey: `${personalityId}:${moodUserId ?? "anon"}`,
+    userId: moodUserId,
     userName: /^guest$/i.test(profileDisplayName) ? "" : profileDisplayName,
     userContext,
     responseStrategy,
@@ -515,10 +502,10 @@ export async function prepareInternalChatTurn(req) {
     prompt: promptPackage.prompt,
     extraContext,
     moodFragment: moodToPromptFragment(moodState, moodBaseline),
-    userMemorySection: buildUserMemoryPromptSection(userMemoryFacts),
+    userMemorySection: sharedMemorySections.userMemorySection,
     visualMemorySection: [
-      buildVisualMemoryPromptSection(visualObservations),
-      buildWorkingVisionPromptSection(workingVisionObservations),
+      sharedMemorySections.visualMemorySection,
+      sharedMemorySections.workingVisionSection,
     ].filter(Boolean).join("\n\n"),
     rawHistorySection,
     messages,
@@ -555,6 +542,7 @@ export async function prepareInternalChatTurn(req) {
       personalityId,
       userId: moodUserId,
       channel: req.isVoiceTurn === true ? "voice" : "text",
+      acceptedAt: sourceOccurredAt,
       preparedAt: new Date().toISOString(),
       policy,
       conversation: { history, currentMessage: queryText, rawRecallTurns: rawHistoryTurns },
@@ -588,6 +576,7 @@ export async function prepareInternalChatTurn(req) {
     personality,
     personalityId,
     queryText,
+    sourceOccurredAt,
     memoryFacts,
     moodState,
     moodBaseline,
@@ -701,9 +690,11 @@ export function finishAdvancedChatTurn(prepared, reply, userMessageId, assistant
       try {
         stageExtractedUserMemoryCandidates({
           userId: prepared.moodUserId,
+          personalityId: prepared.personalityId,
           message: prepared.queryText,
           sourceModality: "voice",
           sourceTurnId: prepared.canonicalTurn?.turn?.turnId || null,
+          sourceOccurredAt: prepared.sourceOccurredAt,
         });
       } catch (error) {
         console.warn("[InternalChat] user memory extraction failed (non-fatal)", {
@@ -723,6 +714,8 @@ export function finishAdvancedChatTurn(prepared, reply, userMessageId, assistant
         existingFacts: prepared.memoryFacts,
         sourceModality: "voice",
         sourceTurnId: prepared.canonicalTurn?.turn?.turnId || null,
+        userId: prepared.moodUserId,
+        sourceOccurredAt: prepared.sourceOccurredAt,
       }).catch((error) => {
         console.warn("[internal-chat] memory extraction failed (non-fatal)", {
           personalityId: prepared.personalityId,

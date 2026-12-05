@@ -2,10 +2,21 @@ import { createHash } from "node:crypto";
 import db from "../db/db.js";
 import { createMemoryCandidate, normalizeCandidateContent } from "../types/memoryCandidateContract.js";
 
-export function buildMemoryCandidateDuplicateHash({ targetType, targetId, memoryType, content }) {
+export function buildMemoryCandidateDuplicateHash({
+  targetType,
+  targetId,
+  scopeType,
+  scopePersonalityId,
+  scopeUserId,
+  memoryType,
+  content,
+}) {
   const canonical = JSON.stringify([
     String(targetType || ""),
     Number(targetId) || 0,
+    String(scopeType || "legacy_unscoped"),
+    Number(scopePersonalityId) || null,
+    Number(scopeUserId) || null,
     String(memoryType || "note").trim().toLowerCase(),
     normalizeCandidateContent(content),
   ]);
@@ -24,6 +35,9 @@ export function findMemoryCandidateDuplicate(candidate, database = db) {
   return database.prepare(`
     SELECT * FROM memory_candidates
     WHERE targetType = ? AND targetId = ? AND duplicateHash = ?
+      AND scopeType = ?
+      AND scopePersonalityId IS ?
+      AND scopeUserId IS ?
       AND LOWER(TRIM(memoryType)) = LOWER(TRIM(?))
       AND lifecycleStatus IN ('pending', 'promotion_failed', 'approved', 'compatibility_bypassed')
     ORDER BY createdAt ASC, candidateId ASC
@@ -32,6 +46,9 @@ export function findMemoryCandidateDuplicate(candidate, database = db) {
     candidate.targetType,
     candidate.targetId,
     candidate.duplicateHash,
+    candidate.scopeType,
+    candidate.scopePersonalityId,
+    candidate.scopeUserId,
     String(candidate.memoryType || "note").trim().toLowerCase(),
   ) || null;
 }
@@ -47,8 +64,9 @@ export function insertMemoryCandidate(input, database = db) {
       candidateId, targetType, targetId, content, normalizedContent, memoryType,
       importance, sourceModality, sourceTurnId, extractorName, extractorVersion,
       confidence, provenanceClass, evidenceSummary, lifecycleStatus,
-      promotedMemoryId, retryCount, lastError, createdAt, resolvedAt, duplicateHash
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      promotedMemoryId, retryCount, lastError, createdAt, resolvedAt, duplicateHash,
+      scopeType, scopePersonalityId, scopeUserId, sourceOccurredAt
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `).run(
     candidate.candidateId,
     candidate.targetType,
@@ -71,6 +89,10 @@ export function insertMemoryCandidate(input, database = db) {
     candidate.createdAt,
     null,
     duplicateHash,
+    candidate.scopeType,
+    candidate.scopePersonalityId,
+    candidate.scopeUserId,
+    candidate.sourceOccurredAt,
   );
 
   return { candidate: getMemoryCandidate(candidate.candidateId, database), duplicate: false };

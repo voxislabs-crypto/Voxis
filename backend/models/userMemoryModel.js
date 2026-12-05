@@ -91,16 +91,26 @@ function cosineSimilarity(left, right) {
   return dot / (Math.sqrt(leftMagnitude) * Math.sqrt(rightMagnitude));
 }
 
-function listUserMemoryRows(userId) {
-  return db
-    .prepare(
-      `SELECT id, userId, memoryType, content, importance, embedding, embeddingModel, createdAt, updatedAt
+function listUserMemoryRows(userId, personalityId = null) {
+  const scopedPersonalityId = Number(personalityId);
+  if (!Number.isInteger(scopedPersonalityId) || scopedPersonalityId <= 0) {
+    return db.prepare(
+      `SELECT id, userId, memoryType, content, importance, embedding, embeddingModel,
+              createdAt, updatedAt, scopeType, scopePersonalityId, sourceOccurredAt
        FROM user_memory
        WHERE userId = ?
        ORDER BY importance DESC, id DESC`,
-    )
-    .all(userId)
-    .map(normalizeMemoryRow);
+    ).all(userId).map(normalizeMemoryRow);
+  }
+  return db.prepare(
+    `SELECT id, userId, memoryType, content, importance, embedding, embeddingModel,
+            createdAt, updatedAt, scopeType, scopePersonalityId, sourceOccurredAt
+     FROM user_memory
+     WHERE userId = ?
+       AND (scopeType = 'user_global'
+         OR (scopeType = 'persona_user' AND scopePersonalityId = ?))
+     ORDER BY importance DESC, id DESC`,
+  ).all(userId, scopedPersonalityId).map(normalizeMemoryRow);
 }
 
 function getScoredMemory(memory, query, queryEmbedding) {
@@ -127,17 +137,19 @@ function persistEmbeddingForMemory(id, embedding, embeddingModel = getEmbeddingM
   ).run(JSON.stringify(embedding), embeddingModel || "", id);
 }
 
-export function getAllUserMemory(userId) {
-  return listUserMemoryRows(userId).map(stripEmbedding);
+export function getAllUserMemory(userId, personalityId = null) {
+  return listUserMemoryRows(userId, personalityId).map(stripEmbedding);
 }
 
-export async function getRelevantUserMemory(userId, query, limit = 4) {
+export async function getRelevantUserMemory(userId, query, limit = 4, options = {}) {
+  const personalityId = Number(options.personalityId);
+  if (!Number.isInteger(personalityId) || personalityId <= 0) return [];
   const normalizedQuery = String(query || "").trim();
   if (!normalizedQuery) {
-    return getAllUserMemory(userId).slice(0, limit);
+    return getAllUserMemory(userId, personalityId).slice(0, limit);
   }
 
-  const memories = listUserMemoryRows(userId);
+  const memories = listUserMemoryRows(userId, personalityId);
   if (!memories.length) {
     return [];
   }
@@ -177,19 +189,33 @@ export async function getRelevantUserMemory(userId, query, limit = 4) {
   return [...anchors, ...ranked];
 }
 
-export function upsertUserMemory(userId, content, memoryType = "preference", importance = 5) {
+export function upsertUserMemory(
+  userId,
+  content,
+  memoryType = "preference",
+  importance = 5,
+  { personalityId = null, scopeType: requestedScopeType = null, sourceOccurredAt = null } = {},
+) {
   const normalizedContent = String(content || "").trim();
   if (!normalizedContent) {
     return null;
+  }
+  const scopePersonalityId = Number(personalityId);
+  const scoped = Number.isInteger(scopePersonalityId) && scopePersonalityId > 0;
+  const scopeType = requestedScopeType === "user_global"
+    ? "user_global"
+    : (scoped ? "persona_user" : "legacy_unscoped");
+  if (scopeType === "user_global" && scoped) {
+    throw new TypeError("User-global memory cannot have a personality scope.");
   }
 
   const existing = db
     .prepare(
       `SELECT id, importance
        FROM user_memory
-       WHERE userId = ? AND content = ?`,
+       WHERE userId = ? AND content = ? AND scopeType = ? AND scopePersonalityId IS ?`,
     )
-    .get(userId, normalizedContent);
+    .get(userId, normalizedContent, scopeType, scoped ? scopePersonalityId : null);
 
   if (existing) {
     if (importance > existing.importance) {
@@ -204,15 +230,30 @@ export function upsertUserMemory(userId, content, memoryType = "preference", imp
   }
 
   const result = db.prepare(
-    `INSERT INTO user_memory (userId, memoryType, content, importance)
-     VALUES (?, ?, ?, ?)`,
-  ).run(userId, memoryType, normalizedContent, importance);
+    `INSERT INTO user_memory (
+       userId, memoryType, content, importance, scopeType, scopePersonalityId, sourceOccurredAt
+     ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+  ).run(
+    userId,
+    memoryType,
+    normalizedContent,
+    importance,
+    scopeType,
+    scopeType === "persona_user" ? scopePersonalityId : null,
+    sourceOccurredAt,
+  );
 
   return Number(result.lastInsertRowid);
 }
 
-export async function upsertUserMemoryWithEmbedding(userId, content, memoryType = "preference", importance = 5) {
-  const memoryId = upsertUserMemory(userId, content, memoryType, importance);
+export async function upsertUserMemoryWithEmbedding(
+  userId,
+  content,
+  memoryType = "preference",
+  importance = 5,
+  options = {},
+) {
+  const memoryId = upsertUserMemory(userId, content, memoryType, importance, options);
   if (!memoryId || !isEmbeddingConfigured()) {
     return memoryId;
   }
