@@ -8,6 +8,7 @@ import {
 } from "../models/chatModel.js";
 import { getPersonalityById } from "../models/personalityModel.js";
 import { getUserById } from "../models/userModel.js";
+import { getPersonaPreferences } from "../models/preferencesModel.js";
 import {
   buildPersonaPromptPackage,
   generateChatCompletionWithMeta,
@@ -20,6 +21,7 @@ import {
   selectTargetedVisionQuestion,
 } from "../services/visualMemoryService.js";
 import {
+  buildSharedMemoryPromptMessages,
   buildSharedMemoryPromptSections,
   retrieveTurnMemoryContext,
   retrieveTurnMemorySafely,
@@ -218,6 +220,7 @@ export function buildInternalChatMessages({
   moodFragment,
   userMemorySection,
   visualMemorySection,
+  sharedMemoryMessages,
   rawHistorySection,
   messages,
   visionFrames = [],
@@ -234,14 +237,16 @@ export function buildInternalChatMessages({
     });
   }
 
-  if (userMemorySection) {
+  if (Array.isArray(sharedMemoryMessages) && sharedMemoryMessages.length) {
+    llmMessages.push(...sharedMemoryMessages);
+  } else if (userMemorySection) {
     llmMessages.push({ role: "system", content: userMemorySection });
   }
   if (rawHistorySection) {
     llmMessages.push({ role: "system", content: rawHistorySection });
   }
 
-  if (visualMemorySection) {
+  if ((!Array.isArray(sharedMemoryMessages) || sharedMemoryMessages.length === 0) && visualMemorySection) {
     llmMessages.push({ role: "system", content: visualMemorySection });
   }
 
@@ -416,7 +421,9 @@ export async function prepareInternalChatTurn(req) {
     userMemoryFacts,
     visualObservations,
     workingVisionObservations,
+    personaPreferences: getPersonaPreferences(personalityId),
   });
+  const sharedMemoryPromptMessages = buildSharedMemoryPromptMessages(sharedMemorySections);
   const targetedVisionQuestion = typeof selectTargetedVisionQuestion === "function"
     ? selectTargetedVisionQuestion(workingVisionObservations)
     : null;
@@ -502,11 +509,7 @@ export async function prepareInternalChatTurn(req) {
     prompt: promptPackage.prompt,
     extraContext,
     moodFragment: moodToPromptFragment(moodState, moodBaseline),
-    userMemorySection: sharedMemorySections.userMemorySection,
-    visualMemorySection: [
-      sharedMemorySections.visualMemorySection,
-      sharedMemorySections.workingVisionSection,
-    ].filter(Boolean).join("\n\n"),
+    sharedMemoryMessages: sharedMemoryPromptMessages,
     rawHistorySection,
     messages,
     visionFrames,

@@ -85,6 +85,7 @@ import {
   selectTargetedVisionQuestion,
 } from "../services/visualMemoryService.js";
 import {
+  buildSharedMemoryPromptMessages,
   buildSharedMemoryPromptSections,
   retrieveTurnMemoryContext,
   retrieveTurnMemorySafely,
@@ -1409,7 +1410,9 @@ export async function chatHandler(req, res, next) {
       userMemoryFacts,
       visualObservations,
       workingVisionObservations,
+      personaPreferences,
     });
+    const sharedMemoryPromptMessages = buildSharedMemoryPromptMessages(sharedMemorySections);
     const targetedVisionQuestion = typeof selectTargetedVisionQuestion === "function"
       ? selectTargetedVisionQuestion(workingVisionObservations)
       : null;
@@ -1673,31 +1676,7 @@ export async function chatHandler(req, res, next) {
     if (scientistContract) {
       messages.push({ role: "system", content: scientistContract });
     }
-    const userMemorySection = sharedMemorySections.userMemorySection;
-    if (userMemorySection) {
-      messages.push({ role: "system", content: userMemorySection });
-    }
-    const visualMemorySection = sharedMemorySections.visualMemorySection;
-    if (visualMemorySection) {
-      messages.push({ role: "system", content: visualMemorySection });
-    }
-    const workingVisionSection = sharedMemorySections.workingVisionSection;
-    if (workingVisionSection) {
-      messages.push({ role: "system", content: workingVisionSection });
-    }
-
-    // Persona emotional preferences — what this persona loves, hates, is triggered by.
-    // Injected as a system section so the LLM stays in character when topics arise.
-    const personaPrefsSection = buildPersonaPreferencesPromptSection(personaPreferences);
-    if (personaPrefsSection) {
-      messages.push({ role: "system", content: personaPrefsSection });
-    }
-
-    // What the persona has learned about this user's emotional preferences.
-    const userEmotionalSection = buildUserEmotionalProfileSection(userMemoryFacts);
-    if (userEmotionalSection) {
-      messages.push({ role: "system", content: userEmotionalSection });
-    }
+    messages.push(...sharedMemoryPromptMessages);
 
     const webSearchSection = buildWebSearchPromptSection(webSearchResult);
     if (webSearchSection) {

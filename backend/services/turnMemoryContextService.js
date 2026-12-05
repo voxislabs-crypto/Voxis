@@ -2,6 +2,10 @@ import { getRelevantPersonalityMemory } from "../models/memoryModel.js";
 import { getRelevantUserMemory } from "../models/userMemoryModel.js";
 import { buildUserMemoryPromptSection } from "./userMemoryService.js";
 import {
+  buildPersonaPreferencesPromptSection,
+  buildUserEmotionalProfileSection,
+} from "./preferencesService.js";
+import {
   buildVisualMemoryPromptSection,
   buildWorkingVisionPromptSection,
 } from "./visualMemoryService.js";
@@ -50,10 +54,25 @@ export function buildSharedMemoryPromptSections({
   userMemoryFacts = [],
   visualObservations = [],
   workingVisionObservations = [],
+  personaPreferences = [],
 } = {}) {
   return {
     userMemorySection: buildUserMemoryPromptSection(userMemoryFacts),
     visualMemorySection: buildVisualMemoryPromptSection(visualObservations),
     workingVisionSection: buildWorkingVisionPromptSection(workingVisionObservations),
+    personaPreferencesSection: buildPersonaPreferencesPromptSection(personaPreferences),
+    userEmotionalProfileSection: buildUserEmotionalProfileSection(userMemoryFacts),
   };
+}
+
+export function buildSharedMemoryPromptMessages(sections = {}) {
+  return [
+    sections.userMemorySection,
+    sections.visualMemorySection,
+    sections.workingVisionSection,
+    sections.personaPreferencesSection,
+    sections.userEmotionalProfileSection,
+  ]
+    .filter((content) => typeof content === "string" && content.trim())
+    .map((content) => ({ role: "system", content }));
 }

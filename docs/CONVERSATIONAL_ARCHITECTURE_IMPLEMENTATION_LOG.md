@@ -410,7 +410,7 @@ Status: audit complete; awaiting owner review before Phase 11. No implementation
 
 ## Phase 11A: Memory Scope and Provenance Contracts
 
-Status: implemented with shared memory-context preparation; the canonical turn orchestrator and full prompt parity remain deferred. Not committed.
+Status: scoped memory contracts and shared memory-context preparation implemented; common memory/preference prompt sections are now shared. The canonical turn orchestrator and complete prompt parity remain deferred.
 
 ### Decisions and Changes
 
@@ -433,7 +433,30 @@ Status: implemented with shared memory-context preparation; the canonical turn o
 ### Deferred
 
 - The canonical snapshot is still descriptive; a single operational turn orchestrator has not been extracted.
-- Text-only persona preference and user emotional-profile sections have not yet been made identical to voice sections. The shared memory sections are now assembled by one helper, but the complete final model-message arrays are not yet identical.
+- The final model-message arrays still intentionally differ in channel-specific policy, raw-history placement, vision-frame, and mood/delivery context. Shared memory sections are now identical in content and ordering.
 - No migration tool or UI for assigning `legacy_unscoped` rows has been added. Rows remain available to management APIs.
 - Profile display name versus approved identity-memory precedence is unresolved.
 - Retrieval-intent gating and per-turn appraisal caching are not implemented.
+
+## Phase 11B: Shared Memory and Preference Prompt Sections
+
+Status: implemented; complete turn orchestration and full final-message parity remain deferred. Not committed.
+
+### Changes
+
+- Extended `turnMemoryContextService` to build one ordered set of user-memory, saved-visual, working-vision, persona-preference, and user-emotional-profile system messages.
+- Text and voice now consume the same generated section messages. Voice previously omitted the persona preference and user emotional-profile sections; those are now included.
+- Kept raw-history, attached-frame, mood, policy, interaction-core and delivery instructions channel-specific.
+- Added coverage for normalized shared message ordering and voice model-message injection of both preference sections.
+
+### Verification
+
+- Focused prompt/context parity suites: 5 files passed, 59 tests passed.
+- JavaScript syntax checks passed for the shared service and both turn controllers.
+- `git diff --check` passed.
+
+### Deferred
+
+- Full text/voice final model-message arrays remain different where channel behavior requires it; no claim of byte-for-byte parity is made.
+- The shared turn orchestrator is not extracted.
+- Identity precedence, legacy-memory reassignment, retrieval-intent gating, and per-turn appraisal caching remain unresolved or unimplemented.

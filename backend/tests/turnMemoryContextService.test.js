@@ -6,6 +6,8 @@ const mocks = vi.hoisted(() => ({
   buildUserMemoryPromptSection: vi.fn((facts) => `user:${facts.length}`),
   buildVisualMemoryPromptSection: vi.fn((observations) => `visual:${observations.length}`),
   buildWorkingVisionPromptSection: vi.fn((observations) => `working:${observations.length}`),
+  buildPersonaPreferencesPromptSection: vi.fn((preferences) => `persona-preferences:${preferences.length}`),
+  buildUserEmotionalProfileSection: vi.fn((facts) => `user-emotional:${facts.length}`),
 }));
 
 vi.mock("../models/memoryModel.js", () => ({
@@ -21,8 +23,16 @@ vi.mock("../services/visualMemoryService.js", () => ({
   buildVisualMemoryPromptSection: mocks.buildVisualMemoryPromptSection,
   buildWorkingVisionPromptSection: mocks.buildWorkingVisionPromptSection,
 }));
+vi.mock("../services/preferencesService.js", () => ({
+  buildPersonaPreferencesPromptSection: mocks.buildPersonaPreferencesPromptSection,
+  buildUserEmotionalProfileSection: mocks.buildUserEmotionalProfileSection,
+}));
 
-const { buildSharedMemoryPromptSections, retrieveTurnMemoryContext } = await import(
+const {
+  buildSharedMemoryPromptMessages,
+  buildSharedMemoryPromptSections,
+  retrieveTurnMemoryContext,
+} = await import(
   "../services/turnMemoryContextService.js"
 );
 
@@ -74,15 +84,26 @@ describe("turn memory context service", () => {
     warning.mockRestore();
   });
 
-  it("builds the same normalized memory section set for both channels", () => {
-    expect(buildSharedMemoryPromptSections({
+  it("builds the same normalized memory messages for both channels", () => {
+    const sections = buildSharedMemoryPromptSections({
       userMemoryFacts: [{}],
       visualObservations: [{ id: "visual" }],
       workingVisionObservations: [{ id: "working" }],
-    })).toEqual({
+      personaPreferences: [{}],
+    });
+    expect(buildSharedMemoryPromptMessages(sections)).toEqual([
+      { role: "system", content: "user:1" },
+      { role: "system", content: "visual:1" },
+      { role: "system", content: "working:1" },
+      { role: "system", content: "persona-preferences:1" },
+      { role: "system", content: "user-emotional:1" },
+    ]);
+    expect(sections).toEqual({
       userMemorySection: "user:1",
       visualMemorySection: "visual:1",
       workingVisionSection: "working:1",
+      personaPreferencesSection: "persona-preferences:1",
+      userEmotionalProfileSection: "user-emotional:1",
     });
   });
 });
