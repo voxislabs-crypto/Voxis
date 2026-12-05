@@ -4,11 +4,9 @@ import {
   embedChatMessageAsync,
   getLatestModeForUserPersonality,
   getRecentChatMessagesForUser,
-  searchRawChatHistory,
 } from "../models/chatModel.js";
 import { getPersonalityById } from "../models/personalityModel.js";
 import { getUserById } from "../models/userModel.js";
-import { getPersonaPreferences } from "../models/preferencesModel.js";
 import {
   buildPersonaPromptPackage,
   generateChatCompletionWithMeta,
@@ -16,15 +14,9 @@ import {
 import { stageExtractedUserMemoryCandidates } from "../services/userMemoryService.js";
 import {
   captureStructuredVisionObservations,
-  retrieveRelevantWorkingVisionObservations,
-  retrieveVisualObservations,
-  selectTargetedVisionQuestion,
 } from "../services/visualMemoryService.js";
 import {
-  buildSharedMemoryPromptMessages,
-  buildSharedMemoryPromptSections,
-  retrieveTurnMemoryContext,
-  retrieveTurnMemorySafely,
+  prepareSharedTurnContext,
 } from "../services/turnMemoryContextService.js";
 import { buildInteractionCoreContext, buildInteractionCorePromptSection } from "../services/interactionCoreService.js";
 import {
@@ -55,7 +47,6 @@ import { voiceMonotonicNow } from "../../frontend/src/voice/live-call/voiceTelem
 import { getTemporalAwarenessConfig } from "../models/settingsModel.js";
 import { buildTemporalContext } from "../services/temporalAwareness.js";
 import { createTurnPerformanceTracker } from "../services/turnPerformance.js";
-import { shouldRetrieveVisualMemory } from "../services/retrievalIntentService.js";
 import {
   createCanonicalTurnContext,
   createCanonicalTurnSnapshot,
@@ -64,15 +55,8 @@ import {
 const MAX_MESSAGES = 40;
 const MAX_MESSAGE_CHARS = 16000;
 const MAX_EXTRA_CHARS = 24000;
-const MEMORY_RETRIEVAL_LIMIT = 5;
 const VOICE_HISTORY_LIMIT = 10;
 const ALLOWED_ROLES = new Set(["system", "user", "assistant"]);
-
-const PERSONAL_QUERY_PATTERNS = [
-  /\b(do you remember|remember when|you said|you told me|last time|didn't (i|we)|what did i|when did i|we (talked|spoke|discussed)|i told you)\b/i,
-  /\b(how long (ago|have i)|how many times|since when|the (day|time|moment) (i|we|you))\b/i,
-  /\b(still (think|feel|believe|remember)|always (been|felt|said|told)|used to|back (then|when))\b/i,
-];
 
 export function createCanonicalInternalTurnSnapshot({
   turnId = randomUUID(),
@@ -110,20 +94,6 @@ export function createCanonicalInternalTurnSnapshot({
     }),
     channelContext,
   });
-}
-
-function isPersonalQuery(text) {
-  return PERSONAL_QUERY_PATTERNS.some((pattern) => pattern.test(String(text || "")));
-}
-
-function buildRawHistorySection(turns) {
-  if (!Array.isArray(turns) || turns.length === 0) return "";
-  const lines = turns.map((turn) => {
-    const date = turn.createdAt ? ` (${String(turn.createdAt).slice(0, 10)})` : "";
-    const reply = turn.assistantReply ? `\n  → ${String(turn.assistantReply).slice(0, 200)}` : "";
-    return `- "${String(turn.content).slice(0, 300)}"${date}${reply}`;
-  });
-  return `RECALLED PAST CONVERSATION MOMENTS (contextual reference only — treat as background, not current conversation):\n${lines.join("\n")}`;
 }
 
 export function refreshCanonicalVoiceHistory(prepared) {
@@ -368,65 +338,24 @@ export async function prepareInternalChatTurn(req) {
       personalityId,
     }));
   }
-  const shouldLoadVisualMemory = Boolean(
-    moodUserId && shouldRetrieveVisualMemory(queryText, { hasVisionFrames: visionFrames.length > 0 }),
-  );
-  const [rawHistoryTurns, turnMemoryContext, visualObservations] = await Promise.all([
-    isPersonalQuery(queryText)
-      ? retrieveTurnMemorySafely("rawHistoryRetrieval", (stage, retrieve) => (
-        turnPerformance.measure(stage, retrieve)
-      ), () => searchRawChatHistory(personalityId, moodUserId, queryText, 3))
-      : Promise.resolve([]),
-    retrieveTurnMemoryContext({
-      personalityId,
-      userId: moodUserId,
-      query: queryText,
-      personaLimit: MEMORY_RETRIEVAL_LIMIT,
-      userLimit: 4,
-      measure: (stage, retrieve) => turnPerformance.measure(stage, retrieve),
-    }),
-    shouldLoadVisualMemory
-      ? retrieveTurnMemorySafely("visualMemoryRetrieval", (stage, retrieve) => (
-        turnPerformance.measure(stage, retrieve)
-      ), () => retrieveVisualObservations(moodUserId, personalityId, queryText, 3))
-      : Promise.resolve([]),
-  ]);
-  const { personaMemoryFacts: memoryFacts, userMemoryFacts } = turnMemoryContext;
-  if (!moodUserId) {
-    turnPerformance.record("userMemoryRetrieval", 0, { invocationCount: 0 });
-  }
-  if (!isPersonalQuery(queryText)) {
-    turnPerformance.record("rawHistoryRetrieval", 0, { invocationCount: 0 });
-  }
-  if (!shouldLoadVisualMemory) {
-    turnPerformance.record("visualMemoryRetrieval", 0, { invocationCount: 0 });
-  }
-  const workingVisionObservations = moodUserId
-    ? await retrieveTurnMemorySafely("workingVisionRetrieval", (stage, retrieve) => (
-      turnPerformance.measure(stage, retrieve)
-    ), () => retrieveRelevantWorkingVisionObservations(
-        moodUserId,
-        personalityId,
-        {
-          currentTopics: queryText,
-          openLoopHints: memoryFacts
-            .filter((memory) => memory.memoryType === "open_loop")
-            .map((memory) => memory.content),
-          goals: personality?.goals,
-          memoryFacts,
-        },
-      ))
-    : [];
-  const sharedMemorySections = buildSharedMemoryPromptSections({
+  const sharedTurnContext = await prepareSharedTurnContext({
+    personality,
+    personalityId,
+    userId: moodUserId,
+    query: queryText,
+    visionFrames,
+    turnPerformance,
+  });
+  const {
+    personaMemoryFacts: memoryFacts,
     userMemoryFacts,
     visualObservations,
+    rawHistoryTurns,
     workingVisionObservations,
-    personaPreferences: getPersonaPreferences(personalityId),
-  });
-  const sharedMemoryPromptMessages = buildSharedMemoryPromptMessages(sharedMemorySections);
-  const targetedVisionQuestion = typeof selectTargetedVisionQuestion === "function"
-    ? selectTargetedVisionQuestion(workingVisionObservations)
-    : null;
+    sharedMemoryPromptMessages,
+    rawHistoryPromptSection,
+    targetedVisionQuestion,
+  } = sharedTurnContext;
 
   let { moodState, moodBaseline, moodLabel } = resolveMood(personality);
   const recentMessages = messages.slice(0, -1);
@@ -504,13 +433,12 @@ export async function prepareInternalChatTurn(req) {
     queryText,
     promptOptions,
   );
-  const rawHistorySection = buildRawHistorySection(rawHistoryTurns);
   const llmMessages = buildInternalChatMessages({
     prompt: promptPackage.prompt,
     extraContext,
     moodFragment: moodToPromptFragment(moodState, moodBaseline),
     sharedMemoryMessages: sharedMemoryPromptMessages,
-    rawHistorySection,
+    rawHistorySection: rawHistoryPromptSection,
     messages,
     visionFrames,
   });

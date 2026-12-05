@@ -28,7 +28,6 @@ import {
   getChatMessageCount,
   getLatestModeForUserPersonality,
   embedChatMessageAsync,
-  searchRawChatHistory,
 } from "../models/chatModel.js";
 import {
   backfillMissingMemoryEmbeddings,
@@ -80,15 +79,10 @@ import {
 } from "../services/visionInputService.js";
 import {
   captureStructuredVisionObservations,
-  retrieveRelevantWorkingVisionObservations,
-  retrieveVisualObservations,
-  selectTargetedVisionQuestion,
 } from "../services/visualMemoryService.js";
 import {
-  buildSharedMemoryPromptMessages,
-  buildSharedMemoryPromptSections,
+  prepareSharedTurnContext,
   retrieveTurnMemoryContext,
-  retrieveTurnMemorySafely,
 } from "../services/turnMemoryContextService.js";
 import { buildInteractionCapabilityPrompt } from "../services/interactionCapabilityService.js";
 import {
@@ -139,7 +133,6 @@ import { extractRefinementSuggestions } from "../services/refinementSuggestionSe
 import { buildVoxisPrompt, resolveGuideEditTarget } from "../prompts/voxisSystemPrompt.js";
 import { runUserContextTurn } from "../services/userContextTurn.js";
 import { createTurnPerformanceTracker } from "../services/turnPerformance.js";
-import { shouldRetrieveVisualMemory } from "../services/retrievalIntentService.js";
 import { buildUserContextPromptSection } from "../services/userContextPrompt.js";
 import {
   buildResponseStrategyPromptSection,
@@ -640,31 +633,6 @@ function buildUsageSnapshot({
     maxTokens,
     percentUsed,
   };
-}
-
-// ---------------------------------------------------------------------------
-// Raw-history ("Layer 2") retrieval — only triggered for personal/recall queries.
-// Deliberately narrow: we don't want this on every turn; only when the user is
-// explicitly recalling past conversations or referencing shared history.
-// ---------------------------------------------------------------------------
-const PERSONAL_QUERY_PATTERNS = [
-  /\b(do you remember|remember when|you said|you told me|last time|didn't (i|we)|what did i|when did i|we (talked|spoke|discussed)|i told you)\b/i,
-  /\b(how long (ago|have i)|how many times|since when|the (day|time|moment) (i|we|you))\b/i,
-  /\b(still (think|feel|believe|remember)|always (been|felt|said|told)|used to|back (then|when))\b/i,
-];
-
-function isPersonalQuery(text) {
-  return PERSONAL_QUERY_PATTERNS.some((pattern) => pattern.test(text));
-}
-
-function buildRawHistorySection(turns) {
-  if (!turns || turns.length === 0) return "";
-  const lines = turns.map((turn) => {
-    const date = turn.createdAt ? ` (${String(turn.createdAt).slice(0, 10)})` : "";
-    const reply = turn.assistantReply ? `\n  → ${String(turn.assistantReply).slice(0, 200)}` : "";
-    return `- "${String(turn.content).slice(0, 300)}"${date}${reply}`;
-  });
-  return `RECALLED PAST CONVERSATION MOMENTS (contextual reference only — treat as background, not current conversation):\n${lines.join("\n")}`;
 }
 
 function resolveCompanionAliasesForPrompt() {
@@ -1356,66 +1324,27 @@ export async function chatHandler(req, res, next) {
         personalityId: visionPersonalityId,
       }));
     }
-    const shouldLoadVisualMemory = Boolean(
-      policy.userId && shouldRetrieveVisualMemory(message, { hasVisionFrames: visionFrames.length > 0 }),
-    );
-    const [turnMemoryContext, visualObservations, rawHistoryTurns] = await Promise.all([
-      retrieveTurnMemoryContext({
-        personalityId,
-        userId: policy.userId,
-        query: message,
-        personaLimit: MEMORY_RETRIEVAL_LIMIT,
-        userLimit: 4,
-        measure: (stage, retrieve) => turnPerformance.measure(stage, retrieve),
-      }),
-      shouldLoadVisualMemory
-        ? retrieveTurnMemorySafely("visualMemoryRetrieval", (stage, retrieve) => (
-          turnPerformance.measure(stage, retrieve)
-        ), () => retrieveVisualObservations(
-          policy.userId,
-          visionPersonalityId,
-          message,
-          3,
-        ))
-        : Promise.resolve([]),
-      isPersonalQuery(message)
-        ? retrieveTurnMemorySafely("rawHistoryRetrieval", (stage, retrieve) => (
-          turnPerformance.measure(stage, retrieve)
-        ), () => searchRawChatHistory(personalityId, policy.userId, message, 3))
-        : Promise.resolve([]),
-    ]);
-    const { personaMemoryFacts: memoryFacts, userMemoryFacts } = turnMemoryContext;
-    if (!policy.userId) {
-      turnPerformance.record("userMemoryRetrieval", 0, { invocationCount: 0 });
-    }
-    if (!isPersonalQuery(message)) {
-      turnPerformance.record("rawHistoryRetrieval", 0, { invocationCount: 0 });
-    }
-    if (!shouldLoadVisualMemory) {
-      turnPerformance.record("visualMemoryRetrieval", 0, { invocationCount: 0 });
-    }
-    const workingVisionObservations = policy.userId
-      ? await retrieveTurnMemorySafely("workingVisionRetrieval", (stage, retrieve) => (
-        turnPerformance.measure(stage, retrieve)
-      ), () => retrieveRelevantWorkingVisionObservations(policy.userId, visionPersonalityId, {
-        currentTopics: message,
-        openLoopHints: memoryFacts
-          .filter((memory) => memory.memoryType === "open_loop")
-          .map((memory) => memory.content),
-        goals: personality?.goals,
-        memoryFacts,
-      }))
-      : [];
-    const sharedMemorySections = buildSharedMemoryPromptSections({
+    const sharedTurnContext = await prepareSharedTurnContext({
+      personality,
+      personalityId: visionPersonalityId || personalityId,
+      userId: policy.userId,
+      query: message,
+      visionFrames,
+      turnPerformance,
+      personaPreferences,
+      personaLimit: MEMORY_RETRIEVAL_LIMIT,
+      userLimit: 4,
+    });
+    const {
+      personaMemoryFacts: memoryFacts,
       userMemoryFacts,
       visualObservations,
+      rawHistoryTurns,
       workingVisionObservations,
-      personaPreferences,
-    });
-    const sharedMemoryPromptMessages = buildSharedMemoryPromptMessages(sharedMemorySections);
-    const targetedVisionQuestion = typeof selectTargetedVisionQuestion === "function"
-      ? selectTargetedVisionQuestion(workingVisionObservations)
-      : null;
+      sharedMemoryPromptMessages,
+      rawHistoryPromptSection,
+    } = sharedTurnContext;
+    const targetedVisionQuestion = sharedTurnContext.targetedVisionQuestion;
     const interactionCore = buildInteractionCoreContext({
       message,
       requestedMode: req.body.interactionMode,
@@ -1755,9 +1684,8 @@ export async function chatHandler(req, res, next) {
     }
 
     // Layer 2 raw history: inject recalled past conversation moments when triggered.
-    const rawHistorySection = buildRawHistorySection(rawHistoryTurns);
-    if (rawHistorySection) {
-      messages.push({ role: "system", content: rawHistorySection });
+    if (rawHistoryPromptSection) {
+      messages.push({ role: "system", content: rawHistoryPromptSection });
     }
 
     streamedDebugData.flags = {

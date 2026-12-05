@@ -3,6 +3,12 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
   getRelevantPersonalityMemory: vi.fn(),
   getRelevantUserMemory: vi.fn(),
+  getPersonaPreferences: vi.fn(() => [{ prefType: "loves", content: "astronomy" }]),
+  searchRawChatHistory: vi.fn(),
+  shouldRetrieveVisualMemory: vi.fn(() => true),
+  retrieveVisualObservations: vi.fn(),
+  retrieveRelevantWorkingVisionObservations: vi.fn(),
+  selectTargetedVisionQuestion: vi.fn(() => "What is that object?"),
   buildUserMemoryPromptSection: vi.fn((facts) => `user:${facts.length}`),
   buildVisualMemoryPromptSection: vi.fn((observations) => `visual:${observations.length}`),
   buildWorkingVisionPromptSection: vi.fn((observations) => `working:${observations.length}`),
@@ -16,12 +22,24 @@ vi.mock("../models/memoryModel.js", () => ({
 vi.mock("../models/userMemoryModel.js", () => ({
   getRelevantUserMemory: mocks.getRelevantUserMemory,
 }));
+vi.mock("../models/preferencesModel.js", () => ({
+  getPersonaPreferences: mocks.getPersonaPreferences,
+}));
+vi.mock("../models/chatModel.js", () => ({
+  searchRawChatHistory: mocks.searchRawChatHistory,
+}));
+vi.mock("../services/retrievalIntentService.js", () => ({
+  shouldRetrieveVisualMemory: mocks.shouldRetrieveVisualMemory,
+}));
 vi.mock("../services/userMemoryService.js", () => ({
   buildUserMemoryPromptSection: mocks.buildUserMemoryPromptSection,
 }));
 vi.mock("../services/visualMemoryService.js", () => ({
   buildVisualMemoryPromptSection: mocks.buildVisualMemoryPromptSection,
   buildWorkingVisionPromptSection: mocks.buildWorkingVisionPromptSection,
+  retrieveVisualObservations: mocks.retrieveVisualObservations,
+  retrieveRelevantWorkingVisionObservations: mocks.retrieveRelevantWorkingVisionObservations,
+  selectTargetedVisionQuestion: mocks.selectTargetedVisionQuestion,
 }));
 vi.mock("../services/preferencesService.js", () => ({
   buildPersonaPreferencesPromptSection: mocks.buildPersonaPreferencesPromptSection,
@@ -31,6 +49,7 @@ vi.mock("../services/preferencesService.js", () => ({
 const {
   buildSharedMemoryPromptMessages,
   buildSharedMemoryPromptSections,
+  prepareSharedTurnContext,
   retrieveTurnMemoryContext,
 } = await import(
   "../services/turnMemoryContextService.js"
@@ -41,6 +60,10 @@ describe("turn memory context service", () => {
     vi.clearAllMocks();
     mocks.getRelevantPersonalityMemory.mockResolvedValue([{ content: "persona fact" }]);
     mocks.getRelevantUserMemory.mockResolvedValue([{ content: "user fact" }]);
+    mocks.searchRawChatHistory.mockResolvedValue([{ content: "recalled fact" }]);
+    mocks.retrieveVisualObservations.mockResolvedValue([{ id: "visual" }]);
+    mocks.retrieveRelevantWorkingVisionObservations.mockReturnValue([{ id: "working" }]);
+    mocks.shouldRetrieveVisualMemory.mockReturnValue(true);
   });
 
   it("retrieves scoped persona and user memories concurrently", async () => {
@@ -105,5 +128,76 @@ describe("turn memory context service", () => {
       personaPreferencesSection: "persona-preferences:1",
       userEmotionalProfileSection: "user-emotional:1",
     });
+  });
+
+  it("orchestrates scoped retrieval, relevance gates, shared sections, and raw recall", async () => {
+      const turnPerformance = { measure: (_stage, operation) => operation(), record: vi.fn() };
+      const context = await prepareSharedTurnContext({
+        personality: { goals: ["learn astronomy"] },
+        personalityId: 42,
+        userId: 7,
+        query: "Do you remember the photo from last time?",
+        visionFrames: ["frame"],
+        turnPerformance,
+      });
+
+      expect(mocks.searchRawChatHistory).toHaveBeenCalledWith(
+        42,
+        7,
+        "Do you remember the photo from last time?",
+        3,
+      );
+      expect(mocks.retrieveVisualObservations).toHaveBeenCalledWith(
+        7,
+        42,
+        "Do you remember the photo from last time?",
+        3,
+      );
+      expect(mocks.retrieveRelevantWorkingVisionObservations).toHaveBeenCalledWith(
+        7,
+        42,
+        expect.objectContaining({
+          currentTopics: "Do you remember the photo from last time?",
+          goals: ["learn astronomy"],
+          memoryFacts: [{ content: "persona fact" }],
+        }),
+      );
+      expect(context).toMatchObject({
+        personaMemoryFacts: [{ content: "persona fact" }],
+        userMemoryFacts: [{ content: "user fact" }],
+        visualObservations: [{ id: "visual" }],
+        rawHistoryTurns: [{ content: "recalled fact" }],
+        workingVisionObservations: [{ id: "working" }],
+        targetedVisionQuestion: "What is that object?",
+      });
+      expect(context.sharedMemoryPromptMessages).toHaveLength(5);
+      expect(context.rawHistoryPromptSection).toContain("recalled fact");
+  });
+
+  it("skips raw and visual retrieval for a general query and records skipped stages", async () => {
+      mocks.shouldRetrieveVisualMemory.mockReturnValue(false);
+      const turnPerformance = { measure: (_stage, operation) => operation(), record: vi.fn() };
+      const context = await prepareSharedTurnContext({
+        personality: { goals: [] },
+        personalityId: 42,
+        userId: 7,
+        query: "What is the boiling point of water?",
+        turnPerformance,
+      });
+
+      expect(mocks.searchRawChatHistory).not.toHaveBeenCalled();
+      expect(mocks.retrieveVisualObservations).not.toHaveBeenCalled();
+      expect(context.shouldLoadRawHistory).toBe(false);
+      expect(context.shouldLoadVisualMemory).toBe(false);
+      expect(turnPerformance.record).toHaveBeenCalledWith(
+        "rawHistoryRetrieval",
+        0,
+        { invocationCount: 0 },
+      );
+      expect(turnPerformance.record).toHaveBeenCalledWith(
+        "visualMemoryRetrieval",
+        0,
+        { invocationCount: 0 },
+      );
   });
 });

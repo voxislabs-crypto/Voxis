@@ -460,3 +460,27 @@ Status: implemented; complete turn orchestration and full final-message parity r
 - Full text/voice final model-message arrays remain different where channel behavior requires it; no claim of byte-for-byte parity is made.
 - The shared turn orchestrator is not extracted.
 - Identity precedence, legacy-memory reassignment, retrieval-intent gating, and per-turn appraisal caching remain unresolved or unimplemented.
+
+## Phase 11C: Shared Turn-Context Preparation Orchestrator
+
+Status: shared retrieval and memory-context preparation extracted and used by text and voice; full turn execution orchestration remains deferred. Not committed.
+
+### Changes
+
+- Added `prepareSharedTurnContext()` to own the shared turn-context preparation path: scoped persona/user retrieval, relevance-gated raw-history and visual retrieval, dependent working-vision retrieval, shared prompt-section construction, and raw-history prompt formatting.
+- Moved the identical personal-query matching rules into the shared service, so text and voice apply the same raw-history gate.
+- Moved visual-memory gating and retrieval into that same shared path. Retrieval failures use the common logged degradation behavior; skipped retrieval stages preserve zero-invocation performance metrics.
+- Text and voice controllers now consume the same prepared context result. Channel-specific mood, mode/policy, interaction core, attached-frame formatting, transport and delivery remain in their existing owners.
+- Added tests for scope propagation, raw/visual gate behavior, dependent working-vision inputs, shared sections, and skipped-stage instrumentation. The existing real-path parity test continues to exercise both channel preparation paths.
+
+### Verification
+
+- Focused orchestration, context-parity, controller and memory regressions: 13 files passed, 127 tests passed.
+- JavaScript syntax checks passed for the shared service and both controllers.
+- `git diff --check` passed.
+
+### Deferred
+
+- This orchestrates shared context preparation, not a single lifecycle owner for complete turn acceptance, mood, generation, persistence and delivery.
+- Final text/voice model-message arrays still differ where channel-specific context requires it.
+- Identity precedence, legacy-memory reassignment, retrieval-intent tuning, and per-turn appraisal caching remain unresolved or unimplemented.

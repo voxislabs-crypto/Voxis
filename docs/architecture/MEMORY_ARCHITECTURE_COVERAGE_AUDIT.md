@@ -12,6 +12,7 @@ The following changes supersede the corresponding baseline findings below:
 - Production visual-memory promotion passes through `memory_candidates` with vision modality, scope and source time.
 - Text and voice share scoped persona/user retrieval, its warning-and-degrade failure policy, and construction of user-memory, visual-memory and working-vision prompt sections.
 - Text and voice now also receive the same ordered persona-preference and user-emotional-profile sections through the shared section builder.
+- Both channels now call one shared preparation service for scoped persona/user retrieval, raw-history and visual relevance gates, working-vision retrieval, prompt-section construction, and raw-history formatting.
 - Focused verification after these changes: 13 backend test files passed, 125 tests passed. The full backend run passed 934 tests and retained the 13 unrelated baseline/environment failures documented in the implementation log.
 
 The remaining audit sections describe the original pre-implementation baseline except where superseded above. Remaining gaps include the still-descriptive canonical snapshot, channel-specific policy/history/mood/delivery context, unresolved identity precedence, and no UI/tooling for explicitly reassigning legacy rows.
