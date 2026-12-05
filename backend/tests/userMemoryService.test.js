@@ -22,6 +22,15 @@ describe("user identity memory", () => {
     });
   });
 
+  it("stages a call-me correction as identity memory", () => {
+    expect(extractUserMemoriesFromMessage("Actually, call me Kai.")).toContainEqual({
+      memoryType: "identity",
+      content: "User's name is Kai",
+      importance: 10,
+      provenanceClass: "explicit",
+    });
+  });
+
   it("puts explicit identity memories in a distinct prompt section", () => {
     const prompt = buildUserMemoryPromptSection([
       { memoryType: "identity", content: "User's name is Kai" },

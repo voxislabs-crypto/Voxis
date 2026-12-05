@@ -200,4 +200,24 @@ describe("turn memory context service", () => {
         { invocationCount: 0 },
       );
   });
+
+  it("resolves current-turn identity and filters conflicting identity memories", async () => {
+    mocks.getRelevantUserMemory.mockResolvedValue([
+      { memoryType: "identity", content: "User's name is Morgan" },
+      { memoryType: "preference", content: "User likes concise replies" },
+    ]);
+
+    const context = await prepareSharedTurnContext({
+      personalityId: 42,
+      userId: 7,
+      query: "Actually, call me Jordan.",
+      profileDisplayName: "Alex",
+    });
+
+    expect(context.userName).toBe("Jordan");
+    expect(context.userIdentitySource).toBe("current_turn");
+    expect(context.userMemoryFacts).toEqual([
+      { memoryType: "preference", content: "User likes concise replies" },
+    ]);
+  });
 });

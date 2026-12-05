@@ -13,9 +13,12 @@ The following changes supersede the corresponding baseline findings below:
 - Text and voice share scoped persona/user retrieval, its warning-and-degrade failure policy, and construction of user-memory, visual-memory and working-vision prompt sections.
 - Text and voice now also receive the same ordered persona-preference and user-emotional-profile sections through the shared section builder.
 - Both channels now call one shared preparation service for scoped persona/user retrieval, raw-history and visual relevance gates, working-vision retrieval, prompt-section construction, and raw-history formatting.
+- Identity resolution now follows current-turn explicit correction, then profile display name, then scoped learned identity memory. A correction does not mutate the user profile.
+- New interaction-learned persona preferences are scoped to `(personalityId, userId)`; explicit preferences remain persona-global. Existing learned rows without user provenance remain quarantined as `legacy_unscoped`, while existing explicit rows are classified as persona-global. Management listing can still inspect quarantined records.
+- Preference retrieval and lifecycle mutations use the active user's scope. Anonymous turns do not retrieve or update learned preferences.
 - Focused verification after these changes: 13 backend test files passed, 125 tests passed. The full backend run passed 934 tests and retained the 13 unrelated baseline/environment failures documented in the implementation log.
 
-The remaining audit sections describe the original pre-implementation baseline except where superseded above. Remaining gaps include the still-descriptive canonical snapshot, channel-specific policy/history/mood/delivery context, unresolved identity precedence, and no UI/tooling for explicitly reassigning legacy rows.
+The remaining audit sections describe the original pre-implementation baseline except where superseded above. Remaining gaps include the still-descriptive canonical snapshot, channel-specific policy/history/mood/delivery context, and no UI/tooling for explicitly reassigning legacy rows.
 
 ## Executive Summary
 

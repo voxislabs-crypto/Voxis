@@ -1,6 +1,7 @@
 import { extractUserEmotionalPreferences } from "./preferencesService.js";
 import { stageMemoryCandidate } from "./memoryCandidateService.js";
 import { hasPotentialPii } from "./memoryPrivacy.js";
+import { extractExplicitUserName } from "./userIdentityService.js";
 
 function normalizeWhitespace(text) {
   return String(text || "").replace(/\s+/g, " ").trim();
@@ -15,12 +16,7 @@ export function extractUserMemoriesFromMessage(message) {
   const lower = text.toLowerCase();
   const candidates = [];
 
-  const nameMatch = text.match(
-    /\bmy name is\s+([\p{L}][\p{L}'’-]*)(?:\s+([\p{L}][\p{L}'’-]*))?/iu,
-  );
-  const name = nameMatch?.[1] && nameMatch[2] && /^\p{Lu}/u.test(nameMatch[2])
-    ? `${nameMatch[1]} ${nameMatch[2]}`
-    : nameMatch?.[1];
+  const name = extractExplicitUserName(text);
   if (name && !/^(?:not|unknown|n\/a)$/i.test(name)) {
     candidates.push({
       memoryType: "identity",

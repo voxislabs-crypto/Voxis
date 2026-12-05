@@ -483,4 +483,29 @@ Status: shared retrieval and memory-context preparation extracted and used by te
 
 - This orchestrates shared context preparation, not a single lifecycle owner for complete turn acceptance, mood, generation, persistence and delivery.
 - Final text/voice model-message arrays still differ where channel-specific context requires it.
+- The identity and preference boundaries selected by the owner are addressed in Phase 11D below.
+
+## Phase 11D: Identity and Legacy-Preference Boundaries
+
+Status: implemented and verified; awaiting owner review before commit.
+
+### Decisions and Changes
+
+- Turn identity precedence is current-turn explicit correction, then the saved profile display name, then the active scoped learned identity memory. Text and voice use this resolver through shared turn-context preparation.
+- An explicit name correction changes only the active turn's resolved identity. The existing user-memory candidate flow may stage it for review; the correction does not update the account profile.
+- New interaction-learned persona preferences are scoped to `(personalityId, userId)`. Explicit/manual preferences remain persona-global.
+- Scoped preference lookup, duplicate/merge matching, mood reinforcement, decay and pruning now operate within the active user's learned-preference scope. Anonymous turns do not retrieve, reinforce, or create user-learned preferences.
+- Existing learned preferences without user provenance retain `legacy_unscoped` and are excluded from conversational retrieval. Existing explicit preferences are classified as persona-global based on their existing source. Management listing can still inspect quarantined rows; no learned preference is reassigned to an invented owner.
+- Vision extraction, candidate staging, promotion, approval and expiry remain unchanged in this slice.
+
+### Verification
+
+- Focused identity, preference, context, voice-controller and parity suites: 7 files passed, 46 tests passed.
+- `git diff --check` passed.
+
+### Deferred
+
+- No UI or migration workflow for assigning quarantined legacy learned preferences has been added.
+- Learning extraction lifecycle parity between text and voice remains a separate slice.
+- No complete turn orchestrator or delivery behavior was changed.
 - Identity precedence, legacy-memory reassignment, retrieval-intent tuning, and per-turn appraisal caching remain unresolved or unimplemented.

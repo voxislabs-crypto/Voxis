@@ -493,6 +493,8 @@ db.exec(`
     content TEXT NOT NULL,
     importance INTEGER NOT NULL DEFAULT 7,
     source TEXT NOT NULL DEFAULT 'learned',
+    scopeType TEXT NOT NULL DEFAULT 'legacy_unscoped',
+    scopeUserId INTEGER,
     triggerCount INTEGER NOT NULL DEFAULT 0,
     lastTriggeredAt TEXT NOT NULL DEFAULT '',
     updatedAt TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -504,10 +506,22 @@ db.exec(`
 ensureColumn("persona_preferences", "triggerCount", "INTEGER NOT NULL DEFAULT 0");
 ensureColumn("persona_preferences", "lastTriggeredAt", "TEXT NOT NULL DEFAULT ''");
 ensureColumn("persona_preferences", "updatedAt", "TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP");
+ensureColumn("persona_preferences", "scopeType", "TEXT NOT NULL DEFAULT 'legacy_unscoped'");
+ensureColumn("persona_preferences", "scopeUserId", "INTEGER");
+
+db.prepare(`
+  UPDATE persona_preferences
+  SET scopeType = 'persona_global', scopeUserId = NULL
+  WHERE scopeType = 'legacy_unscoped' AND LOWER(source) = 'explicit'
+`).run();
 
 db.exec(`
   CREATE INDEX IF NOT EXISTS idx_persona_preferences_personality_id
   ON persona_preferences (personalityId, importance DESC, id DESC)
+`);
+db.exec(`
+  CREATE INDEX IF NOT EXISTS idx_persona_preferences_scope
+  ON persona_preferences (personalityId, scopeType, scopeUserId, importance DESC, id DESC)
 `);
 
 db.exec(`

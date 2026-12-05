@@ -72,6 +72,7 @@ import {
   buildUserMemoryPromptSection,
   stageExtractedUserMemoryCandidates,
 } from "../services/userMemoryService.js";
+import { resolveTurnUserIdentity } from "../services/userIdentityService.js";
 import {
   LIVE_VISION_CONTEXT_PROMPT,
   validateVisionFrames,
@@ -381,7 +382,12 @@ export async function personaOpenerHandler(req, res, next) {
       personaLimit: 4,
       userLimit: 4,
     });
-    const personaPreferences = getPersonaPreferences(personalityId);
+    const personaPreferences = getPersonaPreferences(personalityId, { userId: userScopedId });
+    const openerIdentity = resolveTurnUserIdentity({
+      currentMessage: seed,
+      profileDisplayName: req.voxisUser?.displayName,
+      userMemoryFacts,
+    });
     const guideMode = Boolean(
       req.body?.guideMode ||
       req.body?.useVoxisGuide ||
@@ -485,7 +491,7 @@ export async function personaOpenerHandler(req, res, next) {
         currentMoodLabel: moodLabel,
         conversationKey: `${personalityId}:${userScopedId ?? "anon"}`,
         userId: policy.userId,
-        userName: req.voxisUser?.displayName || "",
+        userName: openerIdentity.userName,
         companionAliases: resolveCompanionAliasesForPrompt(),
         userContext,
         responseStrategy,
@@ -499,7 +505,7 @@ export async function personaOpenerHandler(req, res, next) {
       { role: "system", content: buildModePolicyPrompt(policy) },
     ];
 
-    const userMemorySection = buildUserMemoryPromptSection(userMemoryFacts);
+    const userMemorySection = buildUserMemoryPromptSection(openerIdentity.userMemoryFacts);
     if (userMemorySection) {
       messages.push({ role: "system", content: userMemorySection });
     }
@@ -509,7 +515,7 @@ export async function personaOpenerHandler(req, res, next) {
       messages.push({ role: "system", content: personaPrefsSection });
     }
 
-    const userEmotionalSection = buildUserEmotionalProfileSection(userMemoryFacts);
+    const userEmotionalSection = buildUserEmotionalProfileSection(openerIdentity.userMemoryFacts);
     if (userEmotionalSection) {
       messages.push({ role: "system", content: userEmotionalSection });
     }
@@ -1190,7 +1196,7 @@ export async function chatHandler(req, res, next) {
     }));
 
     // Load persona preferences once per turn — used for mood matching and prompt.
-    const personaPreferences = getPersonaPreferences(personalityId);
+    const personaPreferences = getPersonaPreferences(personalityId, { userId: userScopedId });
 
     // Check whether the user message touches any of the persona's emotional preferences.
     const preferenceMatches = matchPreferencesInMessage(personaPreferences, message);
@@ -1201,7 +1207,7 @@ export async function chatHandler(req, res, next) {
       .map((pref) => Number(pref.id))
       .filter((id) => Number.isInteger(id) && id > 0);
     if (matchedPreferenceIds.length > 0) {
-      reinforcePersonaPreferences(matchedPreferenceIds, 1);
+      reinforcePersonaPreferences(matchedPreferenceIds, 1, { userId: userScopedId });
     }
 
     // Persist before the LLM call. Signed-in users write personality_user_mood.
@@ -1332,6 +1338,7 @@ export async function chatHandler(req, res, next) {
       visionFrames,
       turnPerformance,
       personaPreferences,
+      profileDisplayName: req.voxisUser?.displayName,
       personaLimit: MEMORY_RETRIEVAL_LIMIT,
       userLimit: 4,
     });
@@ -1461,7 +1468,7 @@ export async function chatHandler(req, res, next) {
         currentMoodLabel: moodLabel,
         conversationKey: `${personalityId}:${userScopedId ?? "anon"}`,
         userId: policy.userId,
-        userName: req.voxisUser?.displayName || "",
+        userName: sharedTurnContext.userName,
         companionAliases: resolveCompanionAliasesForPrompt(),
         userContext,
         responseStrategy,
@@ -1623,6 +1630,7 @@ export async function chatHandler(req, res, next) {
           idleDays: 14,
           minImportance: 4,
           decayStep: 1,
+          userId: userScopedId,
         });
       });
     }
@@ -2137,6 +2145,9 @@ export async function chatHandler(req, res, next) {
     const shouldRunPreferenceExtraction = extractionDecision.shouldExtract;
 
     const extractPersonaPreferences = async () => {
+      if (!Number.isInteger(Number(userScopedId)) || Number(userScopedId) <= 0) {
+        return [];
+      }
       if (!shouldRunPreferenceExtraction) {
         return [];
       }
@@ -2154,11 +2165,13 @@ export async function chatHandler(req, res, next) {
       });
 
       for (const pref of newPersonaPrefs) {
-        upsertPersonaPreference(personalityId, pref.prefType, pref.content, pref.importance);
+        upsertPersonaPreference(personalityId, pref.prefType, pref.content, pref.importance, "learned", {
+          userId: userScopedId,
+        });
       }
 
       if (newPersonaPrefs.length > 0) {
-        prunePersonaPreferences(personalityId, 80);
+        prunePersonaPreferences(personalityId, 80, { userId: userScopedId });
       }
 
       return newPersonaPrefs;

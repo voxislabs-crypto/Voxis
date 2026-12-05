@@ -338,6 +338,9 @@ export async function prepareInternalChatTurn(req) {
       personalityId,
     }));
   }
+  const profileDisplayName = moodUserId
+    ? String(getUserById(moodUserId)?.displayName || "").trim()
+    : "";
   const sharedTurnContext = await prepareSharedTurnContext({
     personality,
     personalityId,
@@ -345,6 +348,7 @@ export async function prepareInternalChatTurn(req) {
     query: queryText,
     visionFrames,
     turnPerformance,
+    profileDisplayName,
   });
   const {
     personaMemoryFacts: memoryFacts,
@@ -405,9 +409,6 @@ export async function prepareInternalChatTurn(req) {
     memoryFacts,
     enabled: isResponseStrategyEnabled(),
   });
-  const profileDisplayName = moodUserId
-    ? String(getUserById(moodUserId)?.displayName || "").trim()
-    : "";
   const interactionCore = buildInteractionCoreContext({
     message: queryText,
     requestedMode: req.body.interactionMode,
@@ -421,7 +422,7 @@ export async function prepareInternalChatTurn(req) {
     currentMoodLabel: moodLabel,
     conversationKey: `${personalityId}:${moodUserId ?? "anon"}`,
     userId: moodUserId,
-    userName: /^guest$/i.test(profileDisplayName) ? "" : profileDisplayName,
+    userName: sharedTurnContext.userName,
     userContext,
     responseStrategy,
     interactionCore,

@@ -152,7 +152,9 @@ export async function stepAndPersistTurnMood({
 export async function advanceTurnMood({ personality, userId = null, message, recentMessages = [], nowMs = Date.now() }) {
   const personalityId = positiveId(personality?.id);
   const loaded = loadTurnMood(personality, userId);
-  const personaPreferences = personalityId ? getPersonaPreferences(personalityId) : [];
+  const personaPreferences = personalityId
+    ? getPersonaPreferences(personalityId, { userId: loaded.userScopedId })
+    : [];
   const preferenceMatches = matchPreferencesInMessage(personaPreferences, message);
   const preferenceDelta = preferenceMatches.allMatches.length > 0
     ? computePreferenceMoodDelta(preferenceMatches, personality)
@@ -161,7 +163,7 @@ export async function advanceTurnMood({ personality, userId = null, message, rec
     .map((pref) => Number(pref.id))
     .filter((id) => Number.isInteger(id) && id > 0);
   if (matchedPreferenceIds.length > 0) {
-    reinforcePersonaPreferences(matchedPreferenceIds, 1);
+    reinforcePersonaPreferences(matchedPreferenceIds, 1, { userId: loaded.userScopedId });
   }
 
   const stepped = await stepAndPersistTurnMood({
