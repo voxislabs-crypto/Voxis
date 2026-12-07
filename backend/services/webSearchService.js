@@ -1,10 +1,14 @@
 import { getSearchRuntimeConfig } from "../models/settingsModel.js";
 
-function isWebSearchIntent(text) {
+export function isWebSearchIntent(text) {
   const query = String(text || "").trim().toLowerCase();
   if (!query) return false;
 
-  return /(latest|today|current|news|recent|happened|price|stock|weather|search|look up|lookup|find online|web|internet|who is|what is)/i.test(query);
+  return /(latest|today|current|news|recent|happened|price|stock|weather|search|look up|lookup|find online|web|internet|who is|what is|https?:\/\/|\bwww\.|\b[\w-]+(?:\.[\w-]+)*\.(?:gov|edu)\b)/i.test(query);
+}
+
+export function isWebSearchEnabled() {
+  return Boolean(getSearchRuntimeConfig().enabled);
 }
 
 function flattenDuckDuckGoTopics(topics = [], acc = []) {
@@ -113,9 +117,14 @@ export function shouldUseWebSearch({ query = "", forced = false } = {}) {
 }
 
 export function buildWebSearchPromptSection(searchResult) {
+  if (!searchResult || searchResult.disabled) return "";
   const entries = Array.isArray(searchResult?.results) ? searchResult.results : [];
+  if (!String(searchResult.query || "").trim()) return "";
   if (!entries.length) {
-    return "";
+    return [
+      "== WEB SEARCH ==",
+      "You have web search. The lookup for this turn returned no usable sources. Say so if the user needed a public web page. Do not look for that website on the local drive.",
+    ].join("\n");
   }
 
   const lines = entries.map((entry, index) => {
@@ -126,7 +135,8 @@ export function buildWebSearchPromptSection(searchResult) {
   });
 
   return [
-    "WEB SEARCH CONTEXT (prefer these sources for factual/current claims):",
+    "== WEB SEARCH ==",
+    "You have web search. These are live public-web results for this turn. Use them for websites and current facts. Do not look for these addresses on the local drive.",
     ...lines,
     "If you cite these, reference them in-line like [1], [2], etc.",
   ].join("\n");

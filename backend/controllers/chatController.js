@@ -122,6 +122,7 @@ import { applyBoundedExpressionSampling, sampleMicroVariation } from "../service
 import {
   searchWeb,
   shouldUseWebSearch,
+  isWebSearchEnabled,
   buildWebSearchPromptSection,
 } from "../services/webSearchService.js";
 import { collectPersonaDriveContext } from "../services/driveChatService.js";
@@ -761,6 +762,8 @@ async function generateReplyWithRecovery({
   contextWindow,
   maxTokens = null,
   driveSection = "",
+  webSearchSection = "",
+  capabilityPrompt = "",
   turnPerformance = null,
 }) {
   try {
@@ -856,9 +859,7 @@ async function generateReplyWithRecovery({
       compactSystemPrompt: buildCompactPersonaSystemPrompt(personality, memoryFacts),
       policyPrompt,
       moodFragment,
-      capabilityPrompt: visionFrames.length > 0
-        ? buildInteractionCapabilityPrompt({ visionFrameCount: visionFrames.length })
-        : "",
+      capabilityPrompt,
       visionContextPrompt: visionFrames.length > 0 ? LIVE_VISION_CONTEXT_PROMPT : "",
       history,
       sanitizedUserMessage,
@@ -868,6 +869,12 @@ async function generateReplyWithRecovery({
       if (retryUserMessage) {
         retryUserMessage.content = buildVisionUserContent(retryUserMessage.content, visionFrames);
       }
+    }
+    if (webSearchSection) {
+      retryMessages.splice(Math.max(retryMessages.length - 1, 0), 0, {
+        role: "system",
+        content: webSearchSection,
+      });
     }
     if (driveSection) {
       retryMessages.splice(Math.max(retryMessages.length - 1, 0), 0, {
@@ -1601,9 +1608,16 @@ export async function chatHandler(req, res, next) {
       ...history,
     ];
 
+    const webSearchAvailable = isWebSearchEnabled();
+    const localDriveAvailable = String(policy?.activeMode || "").toLowerCase() !== "kids";
+    const capabilityPrompt = buildInteractionCapabilityPrompt({
+      visionFrameCount: visionFrames.length,
+      webSearch: webSearchAvailable,
+      localDrive: localDriveAvailable,
+    });
     messages.push({
       role: "system",
-      content: buildInteractionCapabilityPrompt({ visionFrameCount: visionFrames.length }),
+      content: capabilityPrompt,
     });
 
     if (visionFrames.length > 0) {
@@ -1870,6 +1884,8 @@ export async function chatHandler(req, res, next) {
       contextWindow,
       maxTokens: responseStrategy?.maxTokensHint ?? null,
       driveSection,
+      webSearchSection,
+      capabilityPrompt,
       turnPerformance,
     });
     streamedDebugData.flags = {

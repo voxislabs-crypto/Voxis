@@ -26,6 +26,9 @@ describe("drive chat context", () => {
     expect(messageMayNeedDrive("hey how are you")).toBe(false);
     expect(messageMayNeedDrive("look at the readme in X:\\Almanac")).toBe(true);
     expect(messageMayNeedDrive("what does that file say", "user: X:\\Almanac\\README.md")).toBe(true);
+    expect(messageMayNeedDrive("see https://www.unomaha.edu&sz=32")).toBe(false);
+    expect(messageMayNeedDrive("what about that", "https://www.sbir.gov")).toBe(false);
+    expect(messageMayNeedDrive("what about that", "user: X:\\Almanac\\README.md")).toBe(true);
   });
 
   it("runs tool calls and puts the excerpt in front of the user message", async () => {
@@ -124,6 +127,75 @@ describe("drive chat context", () => {
     });
     expect(result.section).toContain("spaced portal");
     expect(result.section).not.toContain("tell me what it says");
+  });
+
+  it("does not list favicon urls as folders", async () => {
+    const root = makeRoot();
+    const favicon = (host) => `https://www.google.com/s2/favicons?domain=https://${host}&sz=32`;
+    const result = await collectPersonaDriveContext({
+      mode: "normal",
+      reader: createDriveReader({ root }),
+      messages: [{
+        role: "user",
+        content: `check the sources ${favicon("www.unomaha.edu")} ${favicon("opportunity.nebraska.gov")} ${favicon("www.sbir.gov")}`,
+      }],
+      complete() {
+        return { reply: "NO_DRIVE", toolCalls: [] };
+      },
+    });
+
+    expect(result.accesses).toEqual([]);
+    expect(result.section).toBe("");
+  });
+
+  it("drops a tool call that passes a clipped web address", async () => {
+    const root = makeRoot();
+    const result = await collectPersonaDriveContext({
+      mode: "normal",
+      reader: createDriveReader({ root }),
+      messages: [{ role: "user", content: "look at the files on https://www.sbir.gov" }],
+      async complete({ messages }) {
+        const alreadyRan = messages.some((message) => message.role === "tool");
+        if (alreadyRan) return { reply: "NO_DRIVE", toolCalls: [] };
+        return {
+          reply: "",
+          toolCalls: [
+            {
+              id: "call_url",
+              type: "function",
+              function: {
+                name: "list_folder",
+                arguments: JSON.stringify({ path: "s://www.sbir.gov&sz=32" }),
+              },
+            },
+          ],
+        };
+      },
+    });
+
+    expect(result.accesses).toEqual([]);
+    expect(result.section).not.toContain("sbir.gov");
+  });
+
+  it("still reads a real path that shares a message with a web address", async () => {
+    const root = makeRoot();
+    const target = path.join(root, "Almanac", "README.md");
+    const result = await collectPersonaDriveContext({
+      mode: "normal",
+      reader: createDriveReader({ root }),
+      messages: [{
+        role: "user",
+        content: `read ${target} and https://www.google.com/s2/favicons?domain=https://www.unomaha.edu&sz=32`,
+      }],
+      complete() {
+        const error = new Error("tools unsupported");
+        error.toolsUnsupported = true;
+        throw error;
+      },
+    });
+
+    expect(result.section).toContain("portal-free readme");
+    expect(result.accesses.map((access) => access.path).join("\n")).not.toMatch(/unomaha|s:\/\//i);
   });
 
   it("is wired into persona chat and the chat window", () => {

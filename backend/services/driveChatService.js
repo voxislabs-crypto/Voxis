@@ -8,8 +8,9 @@ const MAX_ROUNDS = 3;
 const MAX_CALLS = 6;
 const MAX_SECTION_CHARS = 20000;
 const DRIVE_WORD = /\b(folders?|files?|director(?:y|ies)|projects?|repos?|repositories|codebases?|readmes?|sources?|hard drive|x drive|on x:|x:\\)\b/i;
-const PATH_PATTERN = /[A-Za-z]:\\(?:[^<>:"|?*\r\n]+\\)*[^<>:"|?*\r\n]*?(?=\s+\band\b|\s+[A-Za-z]:\\|[\r\n]|$)/gi;
-const PATH_FORWARD = /[A-Za-z]:\/(?:[^<>:"|?*\r\n]+\/)*[^<>:"|?*\r\n]*?(?=\s+\band\b|\s+[A-Za-z]:\/|[\r\n]|$)/gi;
+const DRIVE_LETTER = /(?<![A-Za-z])[A-Za-z]:[\\/]/;
+const PATH_PATTERN = /(?<![A-Za-z])[A-Za-z]:\\(?:[^<>:"|?*\r\n]+\\)*[^<>:"|?*\r\n]*?(?=\s+\band\b|\s+[A-Za-z]:\\|[\r\n]|$)/gi;
+const PATH_FORWARD = /(?<![A-Za-z])[A-Za-z]:\/(?:[^<>:"|?*\r\n]+\/)*[^<>:"|?*\r\n]*?(?=\s+\band\b|\s+[A-Za-z]:\/|[\r\n]|$)/gi;
 
 export const DRIVE_TOOLS = [
   {
@@ -81,14 +82,23 @@ const ROUTER_INSTRUCTION = [
   "Tools: list_folder, search_files, read_file. There is no write, delete, move, or edit tool.",
   "Call a tool when the user wants a folder listing, a file search, or the contents of a file on this computer.",
   "Paths must stay on X:\\. Prefer the project folder over the whole drive.",
+  "Web addresses are not drive paths. Never call a tool with http://, https://, or a path copied out of a URL.",
   "If the user is not asking about local files or folders, reply with exactly NO_DRIVE and do not call a tool.",
   "Do not answer the user's question yourself.",
 ].join("\n");
 
+function isWebAddress(value) {
+  const text = String(value || "").trim();
+  if (!text) return false;
+  if (/^https?:\/\//i.test(text)) return true;
+  // The last letter of http:// or https:// left in front of a host, as in s://www.example.edu&sz=32.
+  return /^[a-z]:\/\/(?:[a-z0-9-]+\.)+[a-z]{2,}(?::\d+)?(?:[\\/?#&]|$)/i.test(text);
+}
+
 export function messageMayNeedDrive(latest, earlier = "") {
   const current = String(latest || "");
-  if (DRIVE_WORD.test(current) || /[A-Za-z]:[\\/]/.test(current)) return true;
-  if (/[A-Za-z]:[\\/]/.test(earlier) && /\b(it|that|those|them|the file|the folder|the project|the readme)\b/i.test(current)) {
+  if (DRIVE_WORD.test(current) || DRIVE_LETTER.test(current)) return true;
+  if (DRIVE_LETTER.test(earlier) && /\b(it|that|those|them|the file|the folder|the project|the readme)\b/i.test(current)) {
     return true;
   }
   return false;
@@ -179,6 +189,12 @@ async function runTool(call, reader) {
   const args = readArgs(call);
   const targetPath = typeof args.path === "string" ? args.path : "";
   const action = name === "search_files" ? "search" : name === "read_file" ? "read" : "list";
+  if (isWebAddress(targetPath)) {
+    return {
+      access: null,
+      modelText: "That is a web address, not a folder on X:. Do not list it.",
+    };
+  }
   try {
     if (name === "list_folder") {
       const result = await reader.listFolder({ path: targetPath });
@@ -214,7 +230,7 @@ function extractPaths(text) {
     pattern.lastIndex = 0;
     for (const match of source.matchAll(pattern)) {
       const cleaned = String(match[0] || "").replace(/[),.;]+$/g, "").trim();
-      if (cleaned && !found.includes(cleaned)) found.push(cleaned);
+      if (cleaned && !isWebAddress(cleaned) && !found.includes(cleaned)) found.push(cleaned);
       if (found.length >= 4) return found;
     }
   }
@@ -305,7 +321,7 @@ function buildSection(notes) {
   if (!body) return "";
   const section = [
     "== LOCAL DRIVE READS ==",
-    "Read-only excerpts from Kai's X: drive. Use this text when you answer. Do not invent file contents, and do not claim you opened a path that is not listed here. Hidden system, secret, and dependency paths are omitted. You cannot change files.",
+    "Read-only excerpts from the X: drive. Use this text for local files. Do not invent file contents, and do not claim you opened a path that is not listed here. Hidden system, secret, and dependency paths are omitted. You cannot change files. Public websites are not on this drive; web search handles those.",
     body,
   ].join("\n");
   if (section.length <= MAX_SECTION_CHARS) return section;
@@ -380,10 +396,12 @@ export async function collectPersonaDriveContext({
     for (const call of calls) {
       if (accesses.length >= MAX_CALLS) break;
       const outcome = await runTool(call, activeReader);
-      accesses.push(outcome.access);
-      notes.push(outcome.modelText);
-      seen.add(String(outcome.access.path || "").toLowerCase());
-      onAccess?.(outcome.access);
+      if (outcome.access) {
+        accesses.push(outcome.access);
+        notes.push(outcome.modelText);
+        seen.add(String(outcome.access.path || "").toLowerCase());
+        onAccess?.(outcome.access);
+      }
       working.push({
         role: "tool",
         tool_call_id: String(call.id || `call_${accesses.length}`),

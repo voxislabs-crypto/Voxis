@@ -22,4 +22,19 @@ describe("buildInteractionCapabilityPrompt", () => {
     expect(prompt).toContain("Audio input to the language model: not provided.");
     expect(prompt).toContain("Audio output from the language model: text only");
   });
+
+  it("names web search and the local drive as separate capabilities", () => {
+    const prompt = buildInteractionCapabilityPrompt();
+    expect(prompt).toContain("Web search: available.");
+    expect(prompt).toContain("not on the local drive");
+    expect(prompt).toContain("Local drive: read-only access to the X: drive.");
+    expect(prompt).toContain("That drive is not the public web");
+  });
+
+  it("hides web search and the local drive when this turn does not have them", () => {
+    const prompt = buildInteractionCapabilityPrompt({ webSearch: false, localDrive: false });
+    expect(prompt).toContain("Web search: not available on this turn.");
+    expect(prompt).toContain("Local drive: not available on this turn.");
+    expect(prompt).not.toContain("Web search: available.");
+  });
 });
