@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { COGNITIVE_COUNCIL_PROMPT } from "./dualRegulatorPrompts.js";
+import { influenceApplyAuthorizedFor } from "./dualRegulatorFlags.js";
 import { extractJsonObject } from "./memoryCouncilService.js";
 
 export const COGNITIVE_INTERVAL_MS = 3 * 60 * 60 * 1000;
@@ -213,6 +214,7 @@ export async function runCognitiveReview({
   const expiresAt = parsed.adjustments.reduce((latest, item) => (
     item.expiresAt > latest ? item.expiresAt : latest
   ), parsed.adjustments[0].expiresAt);
+  const activate = apply === true && influenceApplyAuthorizedFor(personalityId).apply;
   const influence = {
     influenceId: randomUUID(),
     reviewId,
@@ -220,8 +222,8 @@ export async function runCognitiveReview({
     createdAt,
     expiresAt,
     adjustments: parsed.adjustments,
-    status: apply ? "active" : "shadow",
-    appliedAt: apply ? createdAt : null,
+    status: activate ? "active" : "shadow",
+    appliedAt: activate ? createdAt : null,
   };
   store.insertInfluence(influence);
   store.insertCognitiveReview({

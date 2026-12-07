@@ -17,8 +17,15 @@ function iso(ms) {
   return new Date(ms).toISOString();
 }
 
+function canonicalPersonalityId(value) {
+  const id = Number(value);
+  if (!Number.isInteger(id) || id <= 0) return null;
+  return id;
+}
+
 function priorSnapshot(memory) {
   return {
+    personalityId: memory.personalityId ?? null,
     layer: memory.layer,
     expiresAt: memory.expiresAt || null,
     importance: memory.importance,
@@ -40,6 +47,7 @@ function reject(store, memory, decision, now, reason) {
     confidence: Number.isFinite(Number(decision.confidence)) ? Number(decision.confidence) : null,
     scores: decision.scores || null,
     reason: decision.reason || "",
+    personalityId: memory?.personalityId ?? null,
     applied: 0,
     rejectionReason: reason,
     priorJson: memory ? priorSnapshot(memory) : null,
@@ -65,9 +73,16 @@ function isDeleted(memory) {
 
 export function applyMemoryDecision(store, decision, options = {}) {
   const now = Number.isFinite(options.now) ? options.now : Date.now();
+  const authorizedPersonalityId = canonicalPersonalityId(options.personalityId);
+  if (authorizedPersonalityId == null) {
+    return reject(store, null, decision || {}, now, "pilot_not_configured");
+  }
   const memory = store.getMemory(decision?.memoryId);
   if (!memory) {
     return reject(store, null, decision || {}, now, "unknown_memory");
+  }
+  if (canonicalPersonalityId(memory.personalityId) !== authorizedPersonalityId) {
+    return reject(store, memory, decision, now, "personality_not_authorized");
   }
   if (isDeleted(memory)) {
     return reject(store, memory, decision, now, "deleted");
@@ -203,6 +218,7 @@ function record(store, memory, decision, now, { applied, targetLayer }) {
     targetLayer,
     confidence: Number(decision.confidence),
     scores: decision.scores || null,
+    personalityId: memory.personalityId ?? null,
     reason: decision.reason || "",
     applied,
     rejectionReason: null,

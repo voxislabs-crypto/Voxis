@@ -32,6 +32,7 @@ export function applyDualRegulatorSchema(database) {
       decision_id TEXT PRIMARY KEY,
       review_id TEXT NOT NULL,
       memory_id TEXT NOT NULL,
+      personality_id INTEGER,
       action TEXT NOT NULL,
       target_layer TEXT,
       confidence REAL,
@@ -43,6 +44,7 @@ export function applyDualRegulatorSchema(database) {
       created_at TEXT NOT NULL
     )
   `);
+  ensureColumn(database, "memory_decisions", "personality_id", "INTEGER");
 
   database.exec(`
     CREATE TABLE IF NOT EXISTS cognitive_influence_records (

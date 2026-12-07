@@ -180,13 +180,14 @@ export function createSqliteStore(database) {
     insertDecision(row) {
       database.prepare(
         `INSERT INTO memory_decisions (
-           decision_id, review_id, memory_id, action, target_layer, confidence,
+           decision_id, review_id, memory_id, personality_id, action, target_layer, confidence,
            scores_json, reason, applied, rejection_reason, prior_json, created_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       ).run(
         row.decisionId,
         row.reviewId,
         String(row.memoryId),
+        row.personalityId ?? row.personality_id ?? null,
         row.action,
         row.targetLayer,
         row.confidence,

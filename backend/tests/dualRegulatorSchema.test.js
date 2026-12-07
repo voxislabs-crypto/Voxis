@@ -79,6 +79,7 @@ describe("dual regulator schema", () => {
       decisionId: "decision-1",
       reviewId: "review-1",
       memoryId: String(memory.id),
+      personalityId: 3,
       action: "promote",
       targetLayer: "recent",
       confidence: 0.8,
@@ -92,7 +93,43 @@ describe("dual regulator schema", () => {
 
     expect(store.listReviews(3)).toHaveLength(1);
     expect(store.listDecisions()).toHaveLength(1);
+    expect(database.prepare(`SELECT personality_id, applied FROM memory_decisions`).get()).toEqual({
+      personality_id: 3,
+      applied: 0,
+    });
     expect(store.getMemory(memory.id).layer).toBe("working");
     expect(store.lastMemoryReviewAt(3)).toBe("2026-11-29T12:00:00.000Z");
+  });
+
+  it("adds personality_id to a decision table created before the column existed", () => {
+    const database = freshDatabase();
+    database.exec(`
+      CREATE TABLE memory_decisions (
+        decision_id TEXT PRIMARY KEY,
+        review_id TEXT NOT NULL,
+        memory_id TEXT NOT NULL,
+        action TEXT NOT NULL,
+        target_layer TEXT,
+        confidence REAL,
+        scores_json TEXT,
+        reason TEXT,
+        applied INTEGER NOT NULL DEFAULT 0,
+        rejection_reason TEXT,
+        prior_json TEXT,
+        created_at TEXT NOT NULL
+      )
+    `);
+
+    applyDualRegulatorSchema(database);
+
+    const columns = database.prepare(`PRAGMA table_info(memory_decisions)`).all().map((column) => column.name);
+    expect(columns).toContain("personality_id");
+    const inserted = database.prepare(`
+      INSERT INTO memory_decisions (
+        decision_id, review_id, memory_id, personality_id, action, applied, created_at
+      ) VALUES ('old-shape', 'review-old', '4', NULL, 'promote', 0, '2026-11-29T12:00:00.000Z')
+    `).run();
+    expect(inserted.changes).toBe(1);
+    expect(database.prepare(`SELECT personality_id FROM memory_decisions WHERE decision_id = 'old-shape'`).get().personality_id).toBeNull();
   });
 });

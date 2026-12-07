@@ -108,16 +108,16 @@ function indexMemoryKeywords(memoryId, personalityId, content, memoryType) {
   }
 }
 
-function deleteMemoryKeywords(memoryId) {
-  keywordStatements().deleteKeywordsStmt.run(memoryId);
+function deleteMemoryKeywords(memoryId, database = db) {
+  database.prepare(`DELETE FROM memory_keyword_index WHERE memoryId = ?`).run(memoryId);
 }
 
-function deletePersonalityKeywords(personalityId) {
-  db.prepare(`DELETE FROM memory_keyword_index WHERE personalityId = ?`).run(personalityId);
+function deletePersonalityKeywords(personalityId, database = db) {
+  database.prepare(`DELETE FROM memory_keyword_index WHERE personalityId = ?`).run(personalityId);
 }
 
-function deleteOrphanKeywords(personalityId) {
-  db.prepare(
+function deleteOrphanKeywords(personalityId, database = db) {
+  database.prepare(
     `DELETE FROM memory_keyword_index
      WHERE personalityId = ?
        AND memoryId NOT IN (
@@ -125,6 +125,12 @@ function deleteOrphanKeywords(personalityId) {
        )`,
   ).run(personalityId, personalityId);
 }
+
+export function isPromotedMemoryLayer(layer) {
+  return layer === "recent" || layer === "long_term";
+}
+
+const PROMOTED_LAYER_SQL = "'recent', 'long_term'";
 
 function hasUnindexedMemories(personalityId) {
   return Boolean(
@@ -573,19 +579,21 @@ export async function retrieveMemories(personalityId, query, limit = 5, options 
 }
 
 export function pruneMemories(personalityId, maxEntries = PRUNE_KEEP, options = {}) {
+  const database = options.database || db;
   const nowMs = Number.isFinite(options.nowMs) ? options.nowMs : Date.now();
   const keep = Math.max(0, Number(maxEntries) || 0);
-  const rows = db
+  const rows = database
     .prepare(
-      `SELECT id, importance, createdAt, lastAccessedAt
+      `SELECT id, importance, createdAt, lastAccessedAt, layer
        FROM personality_memory
        WHERE personalityId = ?`,
     )
     .all(personalityId);
 
-  if (rows.length <= keep) return 0;
+  const prunable = rows.filter((row) => !isPromotedMemoryLayer(row.layer));
+  if (prunable.length <= keep) return 0;
 
-  const removeIds = rows
+  const removeIds = prunable
     .map((row) => ({
       id: row.id,
       rank: Number(row.importance || 0) * temporalDecay(row, nowMs),
@@ -594,9 +602,9 @@ export function pruneMemories(personalityId, maxEntries = PRUNE_KEEP, options = 
     .slice(keep)
     .map((row) => row.id);
 
-  const dropMemory = db.prepare(`DELETE FROM personality_memory WHERE id = ?`);
-  const dropKeywords = db.prepare(`DELETE FROM memory_keyword_index WHERE memoryId = ?`);
-  db.transaction((ids) => {
+  const dropMemory = database.prepare(`DELETE FROM personality_memory WHERE id = ?`);
+  const dropKeywords = database.prepare(`DELETE FROM memory_keyword_index WHERE memoryId = ?`);
+  database.transaction((ids) => {
     for (const id of ids) {
       dropKeywords.run(id);
       dropMemory.run(id);
@@ -772,23 +780,28 @@ export async function upsertMemoryFactWithEmbedding(
   return memoryId;
 }
 
-export function pruneMemory(personalityId, maxEntries = 50) {
-  const { count } = db
+export function pruneMemory(personalityId, maxEntries = 50, database = db) {
+  const { count } = database
     .prepare(`SELECT COUNT(*) AS count FROM personality_memory WHERE personalityId = ?`)
     .get(personalityId);
 
   if (count > maxEntries) {
-    // Anchor facts (importance >= 9) are never pruned — only regular facts compete for slots.
-    db.prepare(
+    // Anchors and promoted layers stay. Capacity prune only removes working rows.
+    database.prepare(
       `DELETE FROM personality_memory
-       WHERE personalityId = ? AND importance < 9 AND id NOT IN (
-         SELECT id FROM personality_memory
-         WHERE personalityId = ? AND importance < 9
-         ORDER BY importance DESC, id DESC
-         LIMIT ?
-       )`,
+       WHERE personalityId = ?
+         AND importance < 9
+         AND COALESCE(layer, 'working') NOT IN (${PROMOTED_LAYER_SQL})
+         AND id NOT IN (
+           SELECT id FROM personality_memory
+           WHERE personalityId = ?
+             AND importance < 9
+             AND COALESCE(layer, 'working') NOT IN (${PROMOTED_LAYER_SQL})
+           ORDER BY importance DESC, id DESC
+           LIMIT ?
+         )`,
     ).run(personalityId, personalityId, maxEntries);
-    deleteOrphanKeywords(personalityId);
+    deleteOrphanKeywords(personalityId, database);
   }
 }
 
@@ -903,9 +916,9 @@ export async function backfillAllMissingMemoryEmbeddings(limitPerPersonality = 1
   };
 }
 
-export function deleteMemoryFact(id) {
-  deleteMemoryKeywords(id);
-  db.prepare(`DELETE FROM personality_memory WHERE id = ?`).run(id);
+export function deleteMemoryFact(id, database = db) {
+  deleteMemoryKeywords(id, database);
+  database.prepare(`DELETE FROM personality_memory WHERE id = ?`).run(id);
 }
 
 // Fetch all facts for a personality (no limit — for journal view)
@@ -913,7 +926,7 @@ export function getAllPersonalityMemory(personalityId) {
   return listPersonalityMemoryRows(personalityId).map(stripEmbedding);
 }
 
-export function clearPersonalityMemory(personalityId) {
-  deletePersonalityKeywords(personalityId);
-  db.prepare(`DELETE FROM personality_memory WHERE personalityId = ?`).run(personalityId);
+export function clearPersonalityMemory(personalityId, database = db) {
+  deletePersonalityKeywords(personalityId, database);
+  database.prepare(`DELETE FROM personality_memory WHERE personalityId = ?`).run(personalityId);
 }

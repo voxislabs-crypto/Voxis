@@ -22,6 +22,54 @@ export function isInfluenceApplyEnabled() {
   return enabled("VOXIS_INFLUENCE_APPLY");
 }
 
+// One positive integer. Lists, words, zero, and leading zeros are rejected.
+const PILOT_ID = /^[1-9]\d*$/;
+
+export function parsePilotPersonalityId(value) {
+  const text = String(value ?? "").trim();
+  if (!PILOT_ID.test(text)) return null;
+  const id = Number(text);
+  if (!Number.isSafeInteger(id) || id <= 0) return null;
+  return id;
+}
+
+export function memoryPilotPersonalityId() {
+  return parsePilotPersonalityId(process.env.VOXIS_MEMORY_PILOT_PERSONALITY_ID);
+}
+
+export function influencePilotPersonalityId() {
+  return parsePilotPersonalityId(process.env.VOXIS_INFLUENCE_PILOT_PERSONALITY_ID);
+}
+
+function authorizationFor(applyEnabled, pilotId, personalityId) {
+  if (!applyEnabled) {
+    return { apply: false, reason: "apply_disabled", pilotId };
+  }
+  if (pilotId == null) {
+    return { apply: false, reason: "pilot_closed", pilotId: null };
+  }
+  if (Number(personalityId) !== pilotId) {
+    return { apply: false, reason: "not_pilot", pilotId };
+  }
+  return { apply: true, reason: null, pilotId };
+}
+
+export function memoryApplyAuthorizedFor(personalityId) {
+  return authorizationFor(
+    isMemoryCouncilApplyEnabled(),
+    memoryPilotPersonalityId(),
+    personalityId,
+  );
+}
+
+export function influenceApplyAuthorizedFor(personalityId) {
+  return authorizationFor(
+    isInfluenceApplyEnabled(),
+    influencePilotPersonalityId(),
+    personalityId,
+  );
+}
+
 export function isMemoryLayersEnabled() {
   return enabled("VOXIS_MEMORY_LAYERS");
 }

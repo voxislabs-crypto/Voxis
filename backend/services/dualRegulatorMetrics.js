@@ -1,7 +1,27 @@
+export function normalizeDecisionRow(row) {
+  if (!row || typeof row !== "object") return row;
+  const rejection = row.rejectionReason !== undefined && row.rejectionReason !== null
+    ? row.rejectionReason
+    : row.rejection_reason;
+  return {
+    ...row,
+    decisionId: row.decisionId ?? row.decision_id ?? null,
+    reviewId: row.reviewId ?? row.review_id ?? null,
+    memoryId: row.memoryId ?? row.memory_id ?? null,
+    personalityId: row.personalityId ?? row.personality_id ?? null,
+    targetLayer: row.targetLayer ?? row.target_layer ?? null,
+    rejectionReason: rejection === undefined ? null : rejection,
+    createdAt: row.createdAt ?? row.created_at ?? null,
+    action: row.action,
+    applied: row.applied,
+  };
+}
+
 export function summarizeRegulation(store, personalityId) {
   const memories = store.listMemories(personalityId);
-  const decisions = store.listDecisions().filter((row) => {
+  const decisions = store.listDecisions().map(normalizeDecisionRow).filter((row) => {
     if (personalityId == null) return true;
+    if (row.personalityId != null && Number(row.personalityId) === Number(personalityId)) return true;
     return memories.some((memory) => String(memory.id) === String(row.memoryId));
   });
   const reviews = store.listReviews(personalityId);

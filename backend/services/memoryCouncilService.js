@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { MEMORY_COUNCIL_PROMPT } from "./dualRegulatorPrompts.js";
 import { MEMORY_RUBRIC, RUBRIC_DIMENSIONS } from "./memoryRubric.js";
+import { memoryApplyAuthorizedFor } from "./dualRegulatorFlags.js";
 import { applyMemoryDecision } from "./memoryLifecycleManager.js";
 
 const ACTIONS = new Set(["promote", "hold", "allow_decay"]);
@@ -82,6 +83,12 @@ export function parseMemoryCouncilOutput(text, { allowedIds, rubricVersion }) {
   return { ok: true, notes: parsed.notes || "", decisions: accepted, rejected };
 }
 
+function decisionOwner(store, memoryId) {
+  const memory = typeof store.getMemory === "function" ? store.getMemory(memoryId) : null;
+  const id = Number(memory?.personalityId);
+  return Number.isInteger(id) && id > 0 ? id : null;
+}
+
 function isTimeout(error) {
   const message = String(error?.message || error || "").toLowerCase();
   return error?.name === "TimeoutError"
@@ -129,6 +136,8 @@ export async function runMemoryReview({
 }) {
   const reviewId = randomUUID();
   const createdAt = new Date(now).toISOString();
+  const gate = memoryApplyAuthorizedFor(personalityId);
+  const effectiveApply = apply === true && gate.apply;
   if (!candidates?.length) {
     return { ok: true, skipped: true, calledModel: false, reviewId, decisions: [] };
   }
@@ -149,7 +158,7 @@ export async function runMemoryReview({
       inputDigest: digest(bundle),
       outputJson: null,
       error: failure,
-      shadow: apply ? 0 : 1,
+      shadow: effectiveApply ? 0 : 1,
     });
     return { ok: false, skipped: false, calledModel: true, reviewId, error: failure, decisions: [] };
   }
@@ -176,11 +185,12 @@ export async function runMemoryReview({
 
   const results = [];
   for (const decision of parsed.decisions) {
-    if (!apply) {
+    if (!effectiveApply) {
       const shadow = {
         decisionId: randomUUID(),
         reviewId,
         memoryId: decision.memoryId,
+        personalityId: decisionOwner(store, decision.memoryId),
         action: decision.action,
         targetLayer: decision.targetLayer,
         confidence: decision.confidence,
@@ -195,13 +205,17 @@ export async function runMemoryReview({
       results.push({ applied: false, shadow: true, decision: shadow });
       continue;
     }
-    results.push(applyMemoryDecision(store, { ...decision, reviewId }, { now }));
+    results.push(applyMemoryDecision(store, { ...decision, reviewId }, {
+      now,
+      personalityId: gate.pilotId,
+    }));
   }
   for (const rejected of parsed.rejected) {
     store.insertDecision({
       decisionId: randomUUID(),
       reviewId,
       memoryId: rejected.memoryId,
+      personalityId: decisionOwner(store, rejected.memoryId),
       action: rejected.action || "reject",
       targetLayer: rejected.targetLayer || null,
       confidence: Number.isFinite(Number(rejected.confidence)) ? Number(rejected.confidence) : null,
@@ -224,7 +238,7 @@ export async function runMemoryReview({
     inputDigest: digest(bundle),
     outputJson: JSON.stringify({ notes: parsed.notes, decisions: parsed.decisions, rejected: parsed.rejected }),
     error: null,
-    shadow: apply ? 0 : 1,
+    shadow: effectiveApply ? 0 : 1,
   });
 
   return {

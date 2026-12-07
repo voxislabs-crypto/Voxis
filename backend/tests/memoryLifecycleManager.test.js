@@ -59,7 +59,7 @@ describe("memory lifecycle manager", () => {
       targetLayer: "recent",
       confidence: 0.8,
       reason: "enough evidence",
-    }, { now: NOW });
+    }, { now: NOW, personalityId: 7 });
     expect(recent.applied).toBe(true);
     expect(recent.memory.layer).toBe("recent");
     expect(recent.memory.content).toBe("Project uses Provider A.");
@@ -73,7 +73,7 @@ describe("memory lifecycle manager", () => {
       targetLayer: "long_term",
       confidence: 0.9,
       reason: "still useful",
-    }, { now: NOW });
+    }, { now: NOW, personalityId: 7 });
     expect(durable.applied).toBe(true);
     expect(durable.memory.layer).toBe("long_term");
     expect(Date.parse(durable.memory.expiresAt) - NOW).toBe(180 * DAY);
@@ -88,7 +88,7 @@ describe("memory lifecycle manager", () => {
       memoryId: "1",
       action: "promote",
       targetLayer: "long_term",
-    }, { now: NOW });
+    }, { now: NOW, personalityId: 7 });
     expect(skipped.applied).toBe(false);
     expect(skipped.rejectionReason).toBe("invalid_transition");
     expect(store.getMemory(1).layer).toBe("working");
@@ -97,13 +97,13 @@ describe("memory lifecycle manager", () => {
       memoryId: "2",
       action: "promote",
       targetLayer: "recent",
-    }, { now: NOW });
+    }, { now: NOW, personalityId: 7 });
     expect(sensitive.applied).toBe(true);
     const blocked = applyMemoryDecision(store, {
       memoryId: "2",
       action: "promote",
       targetLayer: "long_term",
-    }, { now: NOW });
+    }, { now: NOW, personalityId: 7 });
     expect(blocked.rejectionReason).toBe("sensitive_long_term");
     expect(store.getMemory(2).layer).toBe("recent");
   });
@@ -115,13 +115,13 @@ describe("memory lifecycle manager", () => {
       action: "hold",
       reviewAfter: new Date(NOW + (4 * DAY)).toISOString(),
       reason: "need another occurrence",
-    }, { now: NOW });
+    }, { now: NOW, personalityId: 7 });
     const second = applyMemoryDecision(store, {
       memoryId: "1",
       action: "hold",
       reviewAfter: new Date(NOW + (5 * DAY)).toISOString(),
       reason: "still thin",
-    }, { now: NOW });
+    }, { now: NOW, personalityId: 7 });
     expect(first.applied).toBe(true);
     expect(second.memory.review.holdCount).toBe(2);
     const expiry = second.memory.expiresAt;
@@ -130,7 +130,7 @@ describe("memory lifecycle manager", () => {
       action: "hold",
       reviewAfter: new Date(NOW + (6 * DAY)).toISOString(),
       reason: "still unsure",
-    }, { now: NOW });
+    }, { now: NOW, personalityId: 7 });
     expect(third.rejectionReason).toBe("hold_limit");
     expect(store.getMemory(1).expiresAt).toBe(expiry);
 
@@ -138,7 +138,7 @@ describe("memory lifecycle manager", () => {
       memoryId: "1",
       action: "allow_decay",
       reason: "no further extension",
-    }, { now: NOW });
+    }, { now: NOW, personalityId: 7 });
     expect(decayed.applied).toBe(true);
     expect(store.getMemory(1).expiresAt).toBe(expiry);
     expect(store.getMemory(1).content).toBe("Project uses Provider A.");
@@ -159,7 +159,7 @@ describe("memory lifecycle manager", () => {
       memoryId: "3",
       action: "promote",
       targetLayer: "long_term",
-    }, { now: NOW });
+    }, { now: NOW, personalityId: 7 });
     expect(missing.rejectionReason).toBe("unknown_memory");
 
     const expiredStore = createMemoryStore([
@@ -169,7 +169,7 @@ describe("memory lifecycle manager", () => {
       memoryId: "1",
       action: "promote",
       targetLayer: "recent",
-    }, { now: NOW });
+    }, { now: NOW, personalityId: 7 });
     expect(revived.rejectionReason).toBe("expired");
     expect(expiredStore.getMemory(1).layer).toBe("working");
   });
@@ -187,7 +187,7 @@ describe("memory lifecycle manager", () => {
       memoryId: "1",
       action: "promote",
       targetLayer: "recent",
-    }, { now: NOW });
+    }, { now: NOW, personalityId: 7 });
     expect(result.rejectionReason).toBe("system_generated_recurrence");
     expect(store.getMemory(1).layer).toBe("working");
   });
@@ -242,7 +242,7 @@ describe("evidence and candidate selection", () => {
       targetLayer: "recent",
       confidence: 0.8,
       reason: "enough evidence",
-    }, { now: NOW });
+    }, { now: NOW, personalityId: 7 });
     expect(promoted.memory.review.status).toBe("promoted");
     const rows = store.listMemories(7);
     expect(selectMemoryCandidates(rows, NOW)).toEqual([]);
