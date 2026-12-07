@@ -1,5 +1,6 @@
 import { getAllPersonalities } from "../models/personalityModel.js";
 import {
+  cognitiveShadowPersonalityId,
   influenceApplyAuthorizedFor,
   influencePilotPersonalityId,
   isCognitiveCouncilEnabled,
@@ -8,6 +9,7 @@ import {
   isMemoryCouncilEnabled,
   memoryApplyAuthorizedFor,
   memoryPilotPersonalityId,
+  memoryShadowPersonalityId,
 } from "./dualRegulatorFlags.js";
 import { getLiveRegulatorStore } from "./dualRegulatorLiveStore.js";
 import { selectMemoryCandidates, memoryReviewDue } from "./memoryCandidateSelection.js";
@@ -29,9 +31,22 @@ async function complete({ system, user }) {
   return result?.reply || "";
 }
 
-function warnPilotClosed(label, reason, warn) {
+function warnGate(label, code, reason, warn) {
   const write = warn || ((message, detail) => console.warn(message, detail));
-  write(`[${label}] pilot_closed`, { reason });
+  write(`[${label}] ${code}`, { reason });
+}
+
+function evaluationScope(label, configuredId, loadedIds, warn) {
+  const closed = configuredId == null || !loadedIds.has(configuredId);
+  if (closed) {
+    warnGate(
+      label,
+      "shadow_closed",
+      configuredId == null ? "invalid_or_missing" : "unknown_personality",
+      warn,
+    );
+  }
+  return { closed, id: configuredId };
 }
 
 export async function runMemoryCouncilTick(now = Date.now(), dependencies = {}) {
@@ -47,16 +62,45 @@ export async function runMemoryCouncilTick(now = Date.now(), dependencies = {}) 
     const results = [];
     const loadedIds = new Set(personalities.map((personality) => Number(personality.id)));
     const configuredPilotId = memoryPilotPersonalityId();
+    const shadow = evaluationScope(
+      "MemoryCouncil",
+      memoryShadowPersonalityId(),
+      loadedIds,
+      dependencies.warn,
+    );
     let pilotClosed = false;
     if (isMemoryCouncilApplyEnabled() && (configuredPilotId == null || !loadedIds.has(configuredPilotId))) {
-      warnPilotClosed(
+      warnGate(
         "MemoryCouncil",
+        "pilot_closed",
         configuredPilotId == null ? "invalid_or_missing" : "unknown_personality",
         dependencies.warn,
       );
       pilotClosed = true;
     }
+    if (shadow.closed) {
+      return {
+        skipped: false,
+        results: personalities.map((personality) => ({
+          personalityId: personality.id,
+          skipped: true,
+          calledModel: false,
+          reason: "shadow_closed",
+        })),
+        pilotClosed,
+        shadowClosed: true,
+      };
+    }
     for (const personality of personalities) {
+      if (Number(personality.id) !== shadow.id) {
+        results.push({
+          personalityId: personality.id,
+          skipped: true,
+          calledModel: false,
+          reason: "outside_shadow_scope",
+        });
+        continue;
+      }
       const memories = store.listMemories(personality.id);
       const candidates = selectMemoryCandidates(memories, now);
       const lastReviewAt = store.lastMemoryReviewAt(personality.id);
@@ -74,7 +118,7 @@ export async function runMemoryCouncilTick(now = Date.now(), dependencies = {}) 
         apply: Boolean(gate.apply && loadedIds.has(gate.pilotId)),
       }));
     }
-    return { skipped: false, results, pilotClosed };
+    return { skipped: false, results, pilotClosed, shadowClosed: false };
   } finally {
     memoryRunning = false;
   }
@@ -93,16 +137,45 @@ export async function runCognitiveCouncilTick(now = Date.now(), dependencies = {
     const results = [];
     const loadedIds = new Set(personalities.map((personality) => Number(personality.id)));
     const configuredPilotId = influencePilotPersonalityId();
+    const shadow = evaluationScope(
+      "CognitiveCouncil",
+      cognitiveShadowPersonalityId(),
+      loadedIds,
+      dependencies.warn,
+    );
     let pilotClosed = false;
     if (isInfluenceApplyEnabled() && (configuredPilotId == null || !loadedIds.has(configuredPilotId))) {
-      warnPilotClosed(
+      warnGate(
         "CognitiveCouncil",
+        "pilot_closed",
         configuredPilotId == null ? "invalid_or_missing" : "unknown_personality",
         dependencies.warn,
       );
       pilotClosed = true;
     }
+    if (shadow.closed) {
+      return {
+        skipped: false,
+        results: personalities.map((personality) => ({
+          personalityId: personality.id,
+          skipped: true,
+          calledModel: false,
+          reason: "shadow_closed",
+        })),
+        pilotClosed,
+        shadowClosed: true,
+      };
+    }
     for (const personality of personalities) {
+      if (Number(personality.id) !== shadow.id) {
+        results.push({
+          personalityId: personality.id,
+          skipped: true,
+          calledModel: false,
+          reason: "outside_shadow_scope",
+        });
+        continue;
+      }
       const memories = store.listMemories(personality.id);
       const influences = store.listInfluences(personality.id);
       const lastReviewAt = store.lastCognitiveReviewAt(personality.id);
@@ -133,7 +206,7 @@ export async function runCognitiveCouncilTick(now = Date.now(), dependencies = {
         },
       }));
     }
-    return { skipped: false, results, pilotClosed };
+    return { skipped: false, results, pilotClosed, shadowClosed: false };
   } finally {
     cognitiveRunning = false;
   }
@@ -147,6 +220,8 @@ export function startDualRegulatorSchedulers() {
     influenceApply: isInfluenceApplyEnabled(),
     memoryPilotId: memoryPilotPersonalityId(),
     influencePilotId: influencePilotPersonalityId(),
+    memoryShadowId: memoryShadowPersonalityId(),
+    cognitiveShadowId: cognitiveShadowPersonalityId(),
   };
   if (status.memoryCouncil && !memoryTimer) {
     memoryTimer = setInterval(() => {

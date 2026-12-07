@@ -233,6 +233,44 @@ describe("evidence and candidate selection", () => {
     expect(memoryReviewDue({ lastReviewAt: null, now: NOW, candidates: [] })).toBe(false);
   });
 
+  it("admits memory type council only when the volume fallback has no stronger row", () => {
+    const bare = (id, overrides = {}) => memory({
+      id,
+      memoryType: "note",
+      evidence: {
+        recurrenceCount: 0,
+        explicitCorrections: 0,
+        explicitFeedback: 0,
+        utilityEvents: 0,
+        provenanceCounts: {},
+      },
+      review: { status: "pending", lastReviewedAt: null, reviewCount: 0, holdCount: 0 },
+      metadata: {},
+      createdAt: new Date(NOW - (id * DAY)).toISOString(),
+      ...overrides,
+    });
+    const quiet = [
+      bare(1, { memoryType: "council_review", createdAt: new Date(NOW - (40 * DAY)).toISOString() }),
+      bare(2, {
+        memoryType: "council",
+        metadata: { origin: "council_generated" },
+        createdAt: new Date(NOW - (30 * DAY)).toISOString(),
+      }),
+      bare(3, { memoryType: "council", createdAt: new Date(NOW - (20 * DAY)).toISOString() }),
+      ...Array.from({ length: 11 }, (_, index) => bare(index + 4)),
+    ];
+    const selected = selectMemoryCandidates(quiet, NOW);
+    expect(selected.map((item) => item.id)).toContain(3);
+    expect(selected.map((item) => item.id)).not.toContain(1);
+    expect(selected.map((item) => item.id)).not.toContain(2);
+
+    const qualified = selectMemoryCandidates([
+      memory({ id: 1 }),
+      bare(2, { memoryType: "council" }),
+    ], NOW);
+    expect(qualified.map((item) => item.id)).toEqual([1]);
+  });
+
   it("does not schedule another review when a row is promoted", () => {
     const store = createMemoryStore([memory()]);
     const promoted = applyMemoryDecision(store, {

@@ -88,7 +88,7 @@ Side effects to avoid:
 Before any apply flag is set:
 
 1. Owner authorizes shadow collection for the councils, still with both apply flags unset.
-2. Restart the backend from `backend/` so `VOXIS_MEMORY_COUNCIL=1` is loaded. Leave `VOXIS_MEMORY_COUNCIL_APPLY` unset.
+2. Restart the backend from `backend/` so `VOXIS_MEMORY_COUNCIL=1` and `VOXIS_MEMORY_SHADOW_PERSONALITY_ID=25` are loaded. Leave `VOXIS_MEMORY_COUNCIL_APPLY` and `VOXIS_MEMORY_PILOT_PERSONALITY_ID` unset. A missing shadow id evaluates nobody. The shadow id does not authorize application. Leave `VOXIS_COGNITIVE_SHADOW_PERSONALITY_ID` unset unless a later cognitive review is separately authorized.
 3. Wait until at least one completed review exists for the intended personality. Personalities with 12 or more working rows can produce a review on the first open gate. That includes Ara (23), Dark Ara (24), Rick Sanchez (25), and Reginald P (910004) on the 2026-12-06 snapshot.
 4. A person reads the report. The report is not an approval by itself.
 

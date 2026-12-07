@@ -41,6 +41,15 @@ export function influencePilotPersonalityId() {
   return parsePilotPersonalityId(process.env.VOXIS_INFLUENCE_PILOT_PERSONALITY_ID);
 }
 
+// Shadow scope chooses who may be sent to a model. It never grants apply.
+export function memoryShadowPersonalityId() {
+  return parsePilotPersonalityId(process.env.VOXIS_MEMORY_SHADOW_PERSONALITY_ID);
+}
+
+export function cognitiveShadowPersonalityId() {
+  return parsePilotPersonalityId(process.env.VOXIS_COGNITIVE_SHADOW_PERSONALITY_ID);
+}
+
 function authorizationFor(applyEnabled, pilotId, personalityId) {
   if (!applyEnabled) {
     return { apply: false, reason: "apply_disabled", pilotId };

@@ -74,6 +74,7 @@ import { applyMemoryDecision } from "../services/memoryLifecycleManager.js";
 import { runMemoryReview } from "../services/memoryCouncilService.js";
 import { runCognitiveReview } from "../services/cognitiveCouncilService.js";
 import {
+  runCognitiveCouncilTick,
   runMemoryCouncilTick,
   startDualRegulatorSchedulers,
   stopDualRegulatorSchedulers,
@@ -147,6 +148,7 @@ describe("phase 9 pilot isolation", () => {
   it("applies a transition only for the authorized pilot personality", async () => {
     vi.stubEnv("VOXIS_MEMORY_COUNCIL_APPLY", "1");
     vi.stubEnv("VOXIS_MEMORY_PILOT_PERSONALITY_ID", String(PILOT_ID));
+    vi.stubEnv("VOXIS_MEMORY_SHADOW_PERSONALITY_ID", String(PILOT_ID));
     const harness = tickStore([row(1, PILOT_ID)]);
     const result = await runMemoryCouncilTick(NOW, harness);
 
@@ -157,23 +159,72 @@ describe("phase 9 pilot isolation", () => {
     ]);
   });
 
-  it("keeps every non-pilot personality in shadow during the same tick", async () => {
+  it("reviews only the shadow-scoped personality in the same tick", async () => {
     vi.stubEnv("VOXIS_MEMORY_COUNCIL_APPLY", "1");
     vi.stubEnv("VOXIS_MEMORY_PILOT_PERSONALITY_ID", String(PILOT_ID));
+    vi.stubEnv("VOXIS_MEMORY_SHADOW_PERSONALITY_ID", String(PILOT_ID));
     const harness = tickStore([
       row(1, PILOT_ID),
       row(2, OTHER_ID),
       row(3, 99),
     ]);
-    await runMemoryCouncilTick(NOW, harness);
+    const result = await runMemoryCouncilTick(NOW, harness);
 
+    expect(result.shadowClosed).toBe(false);
+    expect(result.pilotClosed).toBe(false);
     expect(harness.store.getMemory(1).layer).toBe("recent");
     expect(harness.store.getMemory(2).layer).toBe("working");
     expect(harness.store.getMemory(3).layer).toBe("working");
     const decisions = harness.store.listDecisions();
-    expect(decisions.find((item) => item.memoryId === "1").applied).toBe(1);
-    expect(decisions.find((item) => item.memoryId === "2").applied).toBe(0);
-    expect(decisions.find((item) => item.memoryId === "3").applied).toBe(0);
+    expect(decisions.map((item) => item.memoryId)).toEqual(["1"]);
+    expect(decisions[0].applied).toBe(1);
+    expect(result.results.filter((item) => item.reason === "outside_shadow_scope").map((item) => item.personalityId)).toEqual([
+      OTHER_ID,
+      99,
+    ]);
+  });
+
+  it("reviews the shadow personality without applying when the pilot id is unset", async () => {
+    vi.stubEnv("VOXIS_MEMORY_COUNCIL_APPLY", "1");
+    vi.stubEnv("VOXIS_MEMORY_SHADOW_PERSONALITY_ID", String(PILOT_ID));
+    const harness = tickStore([row(1, PILOT_ID), row(2, OTHER_ID)]);
+    const result = await runMemoryCouncilTick(NOW, harness);
+
+    expect(result.shadowClosed).toBe(false);
+    expect(result.pilotClosed).toBe(true);
+    expect(harness.warn).toHaveBeenCalledWith("[MemoryCouncil] pilot_closed", { reason: "invalid_or_missing" });
+    expect(harness.store.getMemory(1).layer).toBe("working");
+    expect(harness.store.getMemory(2).layer).toBe("working");
+    expect(harness.store.listDecisions().map((item) => [item.memoryId, item.applied])).toEqual([["1", 0]]);
+  });
+
+  it("fails closed when the shadow scope is missing, blank, a list, or unknown", async () => {
+    const cases = [
+      { shadow: undefined, reason: "invalid_or_missing" },
+      { shadow: "", reason: "invalid_or_missing" },
+      { shadow: "all", reason: "invalid_or_missing" },
+      { shadow: "*", reason: "invalid_or_missing" },
+      { shadow: "25,23", reason: "invalid_or_missing" },
+      { shadow: "0", reason: "invalid_or_missing" },
+      { shadow: "025", reason: "invalid_or_missing" },
+      { shadow: "999999", reason: "unknown_personality" },
+    ];
+
+    for (const item of cases) {
+      vi.unstubAllEnvs();
+      vi.stubEnv("VOXIS_MEMORY_COUNCIL_APPLY", "1");
+      vi.stubEnv("VOXIS_MEMORY_PILOT_PERSONALITY_ID", String(PILOT_ID));
+      if (item.shadow !== undefined) {
+        vi.stubEnv("VOXIS_MEMORY_SHADOW_PERSONALITY_ID", item.shadow);
+      }
+      const harness = tickStore([row(1, PILOT_ID), row(2, OTHER_ID)]);
+      const result = await runMemoryCouncilTick(NOW, harness);
+      expect(result.shadowClosed, item.shadow ?? "missing").toBe(true);
+      expect(harness.warn).toHaveBeenCalledWith("[MemoryCouncil] shadow_closed", { reason: item.reason });
+      expect(harness.store.listDecisions()).toEqual([]);
+      expect(harness.store.getMemory(1).layer).toBe("working");
+      expect(harness.store.getMemory(2).layer).toBe("working");
+    }
   });
 
   it("fails closed when the pilot id is missing, blank, a list, or unknown", async () => {
@@ -438,5 +489,89 @@ describe("phase 9 pilot isolation", () => {
     expect(status.influenceApply).toBe(false);
     expect(status.memoryPilotId).toBe(PILOT_ID);
     expect(status.influencePilotId).toBeNull();
+    expect(status.memoryShadowId).toBeNull();
+    expect(status.cognitiveShadowId).toBeNull();
+  });
+
+  it("does not arm schedulers or application from a shadow id alone", () => {
+    vi.stubEnv("VOXIS_MEMORY_COUNCIL", "0");
+    vi.stubEnv("VOXIS_COGNITIVE_COUNCIL", "0");
+    vi.stubEnv("VOXIS_MEMORY_COUNCIL_APPLY", "0");
+    vi.stubEnv("VOXIS_INFLUENCE_APPLY", "0");
+    vi.stubEnv("VOXIS_MEMORY_SHADOW_PERSONALITY_ID", String(PILOT_ID));
+    vi.stubEnv("VOXIS_COGNITIVE_SHADOW_PERSONALITY_ID", String(PILOT_ID));
+    const status = startDualRegulatorSchedulers();
+    expect(status.memoryCouncil).toBe(false);
+    expect(status.cognitiveCouncil).toBe(false);
+    expect(status.memoryApply).toBe(false);
+    expect(status.influenceApply).toBe(false);
+    expect(status.memoryPilotId).toBeNull();
+    expect(status.influencePilotId).toBeNull();
+    expect(status.memoryShadowId).toBe(PILOT_ID);
+    expect(status.cognitiveShadowId).toBe(PILOT_ID);
+  });
+
+  it("does not let the memory shadow id authorize a cognitive review", async () => {
+    vi.stubEnv("VOXIS_MEMORY_SHADOW_PERSONALITY_ID", String(PILOT_ID));
+    vi.stubEnv("VOXIS_INFLUENCE_APPLY", "1");
+    vi.stubEnv("VOXIS_INFLUENCE_PILOT_PERSONALITY_ID", String(PILOT_ID));
+    const harness = tickStore([
+      row(1, PILOT_ID, {
+        memoryType: "reach_out_delivery",
+        createdAt: new Date(NOW - 1000).toISOString(),
+      }),
+      row(2, OTHER_ID, {
+        memoryType: "reach_out_delivery",
+        createdAt: new Date(NOW - 1000).toISOString(),
+      }),
+    ]);
+    const result = await runCognitiveCouncilTick(NOW, harness);
+
+    expect(result.shadowClosed).toBe(true);
+    expect(harness.warn).toHaveBeenCalledWith("[CognitiveCouncil] shadow_closed", { reason: "invalid_or_missing" });
+    expect(harness.store.listInfluences()).toEqual([]);
+    expect(harness.store.listCognitiveReviews()).toEqual([]);
+  });
+
+  it("stores a cognitive review as shadow when only its own scope matches", async () => {
+    vi.stubEnv("VOXIS_COGNITIVE_SHADOW_PERSONALITY_ID", String(PILOT_ID));
+    vi.stubEnv("VOXIS_INFLUENCE_APPLY", "1");
+    const harness = tickStore([
+      row(1, PILOT_ID, {
+        memoryType: "reflection",
+        content: "project continuity",
+        createdAt: new Date(NOW - 1000).toISOString(),
+      }),
+      row(2, PILOT_ID, {
+        memoryType: "reach_out_delivery",
+        content: "sent a note",
+        createdAt: new Date(NOW - 1000).toISOString(),
+      }),
+      row(3, OTHER_ID, {
+        memoryType: "reach_out_delivery",
+        content: "other delivery",
+        createdAt: new Date(NOW - 1000).toISOString(),
+      }),
+    ]);
+    harness.llm = async () => JSON.stringify({
+      adjustments: [{
+        subject: "project continuity",
+        direction: "lean_more",
+        weight: 0.9,
+        evidenceCount: 3,
+        confidence: 0.7,
+        expiresAt: new Date(NOW + (3 * DAY)).toISOString(),
+        reason: "repeated useful replies",
+      }],
+    });
+    const result = await runCognitiveCouncilTick(NOW, harness);
+
+    expect(result.shadowClosed).toBe(false);
+    expect(result.pilotClosed).toBe(true);
+    expect(harness.store.listInfluences().map((item) => [item.personalityId, item.status])).toEqual([
+      [PILOT_ID, "shadow"],
+    ]);
+    expect(harness.store.listInfluences(PILOT_ID)[0].adjustments[0].effectiveWeight).toBe(0.6);
+    expect(result.results.some((item) => item.personalityId === OTHER_ID && item.reason === "outside_shadow_scope")).toBe(true);
   });
 });

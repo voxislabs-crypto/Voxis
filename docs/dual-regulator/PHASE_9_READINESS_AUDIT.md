@@ -23,7 +23,8 @@ Implemented, still default-off:
 - `summarizeRegulation` normalizes `memory_id`, `rejection_reason`, and `personality_id`.
 - `pruneMemory` and `pruneMemories` skip `recent` and `long_term`. Explicit `deleteMemoryFact` and `clearPersonalityMemory` still remove every layer. The lifecycle manager still does not delete. This prune protection is active without a flag.
 - `backend/scripts/dualRegulatorShadowReport.js` can print a read-only count report. It was not run against the live database. Shadow collection was not started.
-- `backend/.env` still has none of the dual-regulator flags or pilot ids. `VOXIS_MEMORY_LAYERS` stays unset.
+- `backend/.env` still has none of the dual-regulator flags, pilot ids, or shadow-scope ids. `VOXIS_MEMORY_LAYERS` stays unset.
+- `VOXIS_MEMORY_PILOT_PERSONALITY_ID` restricts live application only. Before the shadow-scope change, a council tick reviewed every due personality. `VOXIS_MEMORY_SHADOW_PERSONALITY_ID` and `VOXIS_COGNITIVE_SHADOW_PERSONALITY_ID` now fail closed: a missing, invalid, or unknown id evaluates nobody, and a valid id evaluates only that personality. Neither id grants application authority. Both remain unset.
 
 The live `personality_memory` table was not rewritten. After the regression run it still held 267 working rows: personality 23 has 83, 24 has 42, 25 has 90, 910004 has 51, and 910433 has 1.
 

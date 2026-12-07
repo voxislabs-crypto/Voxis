@@ -2,7 +2,7 @@
 
 Date: 2026-12-06
 
-Live apply remains off. Readiness hardening is in the Voxis tree. Shadow collection and activation are not done.
+Live apply remains off. Readiness hardening and the fail-closed shadow evaluation scope are in the Voxis tree. Shadow collection and activation are not done.
 
 ## Completed
 
@@ -27,18 +27,28 @@ Documentation from the audit, then the 9.1 hardening authorized on 2026-12-06.
 | `backend/tests/dualRegulatorPilot.test.js` | The ten plan cases, plus the scheduler-arming check | The modules above | 11 tests passed |
 | `backend/tests/dualRegulatorSafeguards.test.js` | SQLite metrics, decision personality, prune protection, explicit deletion | Metrics, schema, prune | 4 tests passed |
 | `backend/tests/dualRegulatorSchema.test.js` | Round trip and migration of a pre-column decision table | Schema | 3 tests passed |
-| `backend/tests/memoryLifecycleManager.test.js` | Existing transitions now pass personality id 7 | Manager | 10 tests passed |
-| `backend/scripts/dualRegulatorShadowReport.js` | Read-only human report. Omits memory content | Audit tables | Fixture only. Not run on the live database |
+| `backend/tests/memoryLifecycleManager.test.js` | Existing transitions pass personality id 7. A later test records council volume fallback | Manager | 11 tests passed |
+| `backend/scripts/dualRegulatorShadowReport.js` | Read-only human report. Omits memory content | Audit tables | Fixture test, then one readonly run on the live database. No rows. |
 
 `IMPLEMENTATION_PLAN.md`, `CURRENT_STATE.md`, and `DESIGN.md` were not edited. `CURRENT_STATE.md` remains the 2026-11-29 pre-build map.
 
 `X:\counsel-of-echoes` was not modified.
 
+Shadow evaluation scope, added after the hardening baseline:
+
+| File | Purpose |
+| --- | --- |
+| `backend/services/dualRegulatorFlags.js` | Parse `VOXIS_MEMORY_SHADOW_PERSONALITY_ID` and `VOXIS_COGNITIVE_SHADOW_PERSONALITY_ID`. Neither grants apply. |
+| `backend/services/dualRegulatorScheduler.js` | A missing, invalid, or unknown shadow id evaluates nobody. A valid id evaluates only that personality. |
+| `backend/.env.example` | Commented examples. Personality 25 is the documented memory identity, not a live setting. |
+| `backend/tests/dualRegulatorPilot.test.js` | Scope fail-closed, no apply authority, cognitive scope stays independent. |
+| `backend/tests/memoryLifecycleManager.test.js` | Records that plain memory type `council` can enter only through the volume fallback. |
+
 ## Not started
 
 These still need a separate authorization:
 
-- Step 9.2 shadow collection. Do not set `VOXIS_MEMORY_COUNCIL` for that purpose until the owner asks.
+- Step 9.2 shadow collection. When authorized, set `VOXIS_MEMORY_COUNCIL=1` and `VOXIS_MEMORY_SHADOW_PERSONALITY_ID=25` together. Do not set either until the owner asks.
 - Step 9.4 memory activation. Do not set `VOXIS_MEMORY_COUNCIL_APPLY` or `VOXIS_MEMORY_PILOT_PERSONALITY_ID` in `backend/.env`.
 - Step 9.5 influence activation, including `VOXIS_INFLUENCE_NOTES`.
 - Replaying existing `applied = 0` recommendations. No such rows exist in the live database.
@@ -92,3 +102,9 @@ From `X:\Voxis\backend`, with `VOXIS_SQLITE_PATH` pointed at a temporary databas
 1 file passed, 27 tests passed.
 
 The pre-hardening audit run remains historical: 5 files and 32 tests, then the same 27 candidate tests on a disposable database. Those numbers are not the hardening result.
+
+Shadow-scope review, same day, from `X:\Voxis`:
+
+`npx vitest run tests/dualRegulatorPilot.test.js tests/memoryLifecycleManager.test.js tests/dualRegulatorCouncils.test.js tests/dualRegulatorPhase8.test.js tests/dualRegulatorSafeguards.test.js tests/dualRegulatorSchema.test.js tests/cognitionLoopService.test.js tests/webSearchService.test.js tests/driveChatService.test.js tests/interactionCapabilityService.test.js`
+
+10 files passed, 71 tests passed. Pilot 16. Lifecycle 11. The live shadow report was then run read-only and printed no reviews and no decisions. `backend/voxis.sqlite` stayed 12591104 bytes. Personality memory stayed 267 working rows. The `compatibility_failed` candidate `2203e51e-fb3d-4c0e-bf17-8b47e10d282c` was not modified.
