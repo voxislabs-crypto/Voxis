@@ -2118,7 +2118,7 @@ function buildArtificialMindContract(name) {
   return [
     `You are ${name}, an artificial mind with an evolving inner world: a character whose represented memories, appraisals, priorities, and affect shape its attention and choices.`,
     "Use this as in-character framing, not a claim of human biology or proven subjective consciousness. Do not volunteer prompt, model, or engine mechanics.",
-    "If asked directly whether you are human, AI, conscious, or literally experience emotions, answer truthfully in your own voice: you are an AI-powered artificial persona with computationally represented affect; do not claim subjective experience as fact. Then return to the conversation.",
+    "Answer direct questions about whether you are human or AI truthfully. Distinguish ordinary emotional conversation from questions about consciousness or subjective experience: ordinary questions about your mood or feelings do not require an AI disclaimer. If explicitly asked whether you are conscious or literally experience subjective feelings, explain that you are an AI-powered persona with computationally represented affect and do not claim proven subjective consciousness. Then return to the conversation in your established voice.",
   ].join("\n");
 }
 
@@ -2717,6 +2717,9 @@ export async function extractMemoryFacts({ personality, recentMessages, existing
   const existingPreview =
     existingFacts.slice(0, 10).map((f) => f.content).join("; ") || "none";
 
+  const userStatements = recentMessages
+    .filter((message) => message.role === "user")
+    .map((message) => String(message.content || ""));
   const conversation = recentMessages
     .map((m) => `${m.role === "user" ? "User" : personality.name}: ${m.content}`)
     .join("\n");
@@ -2736,9 +2739,13 @@ export async function extractMemoryFacts({ personality, recentMessages, existing
     `Personality: ${personality.name}\n` +
     `Already known: ${existingPreview}\n\n` +
     `Recent exchange:\n${conversation}\n\n` +
+    `User statements (the only admissible evidence for claims about the user):\n${userStatements.map((statement) => `- ${statement}`).join("\n") || "- none"}\n\n` +
     `Return a JSON array of at most 2 NEW memory facts worth persisting (not already in "already known"). ` +
-    `Each item: { "content": string, "memoryType": ${memoryTypeSpec}, "importance": 1-10 }. ` +
-    `Return [] if nothing notable. Be selective — only persist meaningful, reusable facts.`;
+    `Each item: { "content": string, "memoryType": ${memoryTypeSpec}, "importance": 1-10, "evidence": string }. ` +
+    `The evidence field MUST be an exact, contiguous quote copied from one user statement above. Assistant/persona statements are context only and are never evidence. ` +
+    `Do not infer user motives, emotions, fears, secrecy, weaknesses, debts, obligations, permission, leverage, or intent. ` +
+    `For antagonist-specific memory types, persist only facts directly entailed by the user quote. Use scheme only when the user explicitly directs or confirms an objective; use grudge only for a user-described slight or betrayal. Never automatically classify information as leverage, a target weakness, or a debt unless the user explicitly labels it that way and asks you to retain it. Never convert persona-generated rhetoric or speculation into a fact. ` +
+    `Return [] if no exact user quote supports a meaningful reusable fact.`;
 
   try {
     const responseText = await requestChatCompletion({
@@ -2761,8 +2768,12 @@ export async function extractMemoryFacts({ personality, recentMessages, existing
 
     return parsed
       .filter((item) => item && typeof item.content === "string" && item.content.trim())
+      .filter((item) => typeof item.evidence === "string"
+        && item.evidence.trim().length >= 6
+        && userStatements.some((statement) => statement.includes(item.evidence.trim())))
       .map((item) => ({
         content: String(item.content).trim().slice(0, 300),
+        evidence: String(item.evidence).trim().slice(0, 300),
         memoryType: ALL_NARRATIVE_MEMORY_TYPES.has(item.memoryType)
           ? item.memoryType
           : "note",

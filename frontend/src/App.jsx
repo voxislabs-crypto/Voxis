@@ -2476,6 +2476,26 @@ export default function App() {
     );
   }
 
+  function collapseLiveCallUserContinuation(existing = [], additions = [], spoken = "") {
+    if (spoken && existing.length > 0) {
+      const last = existing[existing.length - 1];
+      const lastContent = String(last?.content || "").trim();
+      // Live-call pauses often re-submit the growing transcript as a new
+      // message. Collapse it into the previous user bubble when the new
+      // text is a continuation (starts with the prior content).
+      if (last?.role === "user" && lastContent && spoken.startsWith(lastContent)) {
+        const updated = [...existing];
+        updated[updated.length - 1] = normalizeChatMessage({
+          ...last,
+          content: spoken,
+          displayContent: spoken,
+        });
+        return updated;
+      }
+    }
+    return [...existing, ...additions];
+  }
+
   function handleRecordLiveExchange({ personalityId, userText, assistantText, moodState, moodLabel, deliveryStatus }) {
     const id = Number(personalityId);
     if (!Number.isInteger(id) || id <= 0) {
@@ -2504,11 +2524,11 @@ export default function App() {
 
     setChatLogs((current) => ({
       ...current,
-      [id]: [...(current[id] || []), ...additions],
+      [id]: collapseLiveCallUserContinuation(current[id], additions, spoken),
     }));
   }
 
-  async function handleSendMessage(message, visionFrames = []) {
+  async function handleSendMessage(message, visionFrames = [], attachments = []) {
     if (!selectedPersonality) {
       setStatus({
         type: "error",
@@ -2555,6 +2575,7 @@ export default function App() {
           timeZone: getLocalTimeZone(),
           streamDebug: true,
           streamBrain: activeView === "brain",
+          attachments: Array.isArray(attachments) ? attachments : [],
           visionFrames: Array.isArray(visionFrames)
             ? visionFrames
               .map((frame) => {

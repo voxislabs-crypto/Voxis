@@ -1037,8 +1037,8 @@ export default function PersonalityForm({
       const tags = getActiveSfxTags();
       tags.forEach((tag, idx) => {
         setTimeout(() => {
-          const a = new Audio(`/sfx/audio/${encodeURIComponent(tag)}`);
-          a.volume = 0.85;
+          const a = new Audio(`/sfx/audio/${encodeURIComponent(tag)}?v=20261207`);
+          a.volume = 1.0;
           a.play().catch(() => {});
         }, idx * 180);
       });
@@ -1075,7 +1075,7 @@ export default function PersonalityForm({
           delay = Math.max(0, Math.round(evt.progress * audioEl.duration * 1000));
         }
         setTimeout(() => {
-          const s = new Audio(`/sfx/audio/${encodeURIComponent(tag)}`);
+          const s = new Audio(`/sfx/audio/${encodeURIComponent(tag)}?v=20261207`);
           s.volume = 0.82;
           const wasPlaying = !audioEl.paused;
           if (wasPlaying) audioEl.pause();
@@ -1088,8 +1088,8 @@ export default function PersonalityForm({
     } catch (e) {
       const tags = getActiveSfxTags();
       tags.forEach((tag, idx) => setTimeout(() => {
-        const a = new Audio(`/sfx/audio/${encodeURIComponent(tag)}`);
-        a.volume = 0.85;
+        const a = new Audio(`/sfx/audio/${encodeURIComponent(tag)}?v=20261207`);
+        a.volume = 1.0;
         a.play().catch(() => {});
       }, idx * 160));
     }

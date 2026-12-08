@@ -93,6 +93,11 @@ function normalizeExplicitSfxCues(text, allowedTags = []) {
   // Bare words — using a combined pattern + capture as suggested
   t = t.replace(/(?<!SFX:)\b(BUUU+RP|BRAAA+P|URRR+P|BRRR+RP|BURP|BELCH|BRAAP|URRRP)\b/gi, burpReplacer);
 
+  // Semantic stage directions are converted into markers only when the persona allowlist permits them.
+  t = t.replace(/\b(?:low\s+)?(?:sultry|seductive)\s+laugh(?:ter)?\b/gim, (match) => (
+    isAllowed("low_sultry_laugh") ? "[SFX:low_sultry_laugh]" : match
+  ));
+
   // giggle / chuckle
   t = t.replace(/\*+\s*(giggle|giggle+|chuckle)\s*\*+/gi, (match) => (
     isAllowed("giggle") ? "[SFX:giggle]" : match
@@ -101,7 +106,7 @@ function normalizeExplicitSfxCues(text, allowedTags = []) {
     isAllowed("giggle") ? "[SFX:giggle]" : match
   ));
   t = t.replace(
-    /(<pause\s*=\s*\d+(?:\.\d+)?s>\s*)?\[SFX:([a-zA-Z0-9_-]+)\](\s*<pause\s*=\s*\d+(?:\.\d+)?s>)?/gi,
+    /(<pause\s*=\s*\d+(?:\s*\.\s*\d+)?s?\s*>\s*)?\[SFX:([a-zA-Z0-9_-]+)\](\s*<pause\s*=\s*\d+(?:\s*\.\s*\d+)?s?\s*>)?/gi,
     (match, pauseBefore, tag, pauseAfter) => (
       isAllowed(tag) ? `${pauseBefore || ""}[SFX:${normalizeSfxTag(tag)}]${pauseAfter || ""}` : ""
     ),
@@ -220,14 +225,14 @@ function markerEvents(text) {
   const events = [];
   const source = String(text || "");
   const origLen = source.length || 1;
-  const markerRegex = /(?:<pause\s*=\s*(\d+(?:\.\d+)?)s>\s*)?\[SFX:([a-zA-Z0-9_-]+)\](?:\s*<pause\s*=\s*(\d+(?:\.\d+)?)s>)?/gi;
+  const markerRegex = /(?:<pause\s*=\s*(\d+(?:\s*\.\s*\d+)?)s?\s*>\s*)?\[SFX:([a-zA-Z0-9_-]+)\](?:\s*<pause\s*=\s*(\d+(?:\s*\.\s*\d+)?)s?\s*>)?/gi;
   let match;
   while ((match = markerRegex.exec(source)) !== null) {
     const tag = normalizeSfxTag(match[2]) || String(match[2] || "").trim();
     if (!tag) {
       continue;
     }
-    const pauseSeconds = Number(match[1] ?? match[3]);
+    const pauseSeconds = Number(String(match[1] ?? match[3] ?? "").replace(/\s+/g, ""));
     const pauseBeforeMs = match[1] === undefined && match[3] === undefined
       ? 0
       : Math.min(2000, Math.max(0, Math.round(pauseSeconds * 1000)));
@@ -254,6 +259,7 @@ function stripSpeechMarkup(text) {
     .replace(/__([^_\n]+)__/g, "$1")
     .replace(/_([^_\n]+)_/g, "$1")
     .replace(/`[^`\n]+`/g, (match) => match.slice(1, -1))
+.replace(/<pause\s*=\s*\d+(?:\s*\.\s*\d+)?s?\s*>/gi, "")
     .replace(/^#{1,6}\s+/gm, "");
   return stripped.replace(/\u0000(\d+)\u0000/g, (_match, index) => markers[Number(index)] || "");
 }
@@ -422,7 +428,7 @@ function injectSfxMarkers(text, personality, inputSeed, precisionMode) {
       .filter((tag) => isValidSfxTag(tag)),
   ));
 
-  if (!validTags.length || precisionMode) {
+  if (!validTags.length || precisionMode || vocalMannerisms.sfxMode === "contextual") {
     return { text, sfxEvents: [] };
   }
 
@@ -664,7 +670,8 @@ export function buildSpeechPacket(rawText, personality = {}, moodOverride = null
   output = sfxInjection.text;
   const sfxEvents = sfxInjection.sfxEvents;
 
-  output = output.replace(/<pause\s*=\s*\d+(?:\.\d+)?s>/gi, "");
+  // Pause tokens are control metadata, never dialogue. Accept both <pause=0> and <pause=0.4s>.
+  output = output.replace(/<pause\s*=\s*\d+(?:\.\d+)?s?\s*>/gi, "");
   output = stripSpeechMarkup(output);
 
   output = output

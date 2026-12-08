@@ -94,10 +94,28 @@ export function getOrCreateUserMood(personalityId, userId, fallbackMood) {
 export function appendMoodHistory(history, mood, limit = MOOD_HISTORY_LIMIT) {
   const prior = Array.isArray(history) ? history : [];
   const cap = Number.isInteger(limit) && limit > 0 ? limit : MOOD_HISTORY_LIMIT;
+  const emotionalState = mood?.emotionalState && typeof mood.emotionalState === "object"
+    ? mood.emotionalState
+    : {};
+  const appraisal = emotionalState.appraisal && typeof emotionalState.appraisal === "object"
+    ? emotionalState.appraisal
+    : {};
   const point = {
     valence: finite(mood?.valence),
     arousal: finite(mood?.arousal),
     dominance: finite(mood?.dominance),
+    signal: String(emotionalState.signal || "neutral"),
+    emotionFamily: String(emotionalState.emotionFamily || ""),
+    intensity: finite(emotionalState.intensity),
+    carryoverTurnsRemaining: Math.max(0, Math.round(finite(emotionalState.carryoverTurnsRemaining))),
+    appraisalCue: String(appraisal.cue || ""),
+    cueStrength: String(appraisal.cueStrength || "tentative"),
+    appraisalPersonaRead: String(appraisal.personaRead || "").slice(0, 120),
+    appraisalContinuity: String(appraisal.continuity || ""),
+    appraisalCounterSignal: Boolean(appraisal.counterSignal),
+    appraisalSource: String(emotionalState.appraisalSource || "unknown"),
+    adjudicationInvoked: Boolean(emotionalState.adjudicationInvoked),
+    adjudicationConfidence: finite(emotionalState.adjudicationConfidence),
     at: new Date().toISOString(),
   };
   return [...prior, point].slice(-cap);

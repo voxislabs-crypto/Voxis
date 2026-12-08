@@ -68,6 +68,59 @@ function findDurableDuplicate(candidate, database = db) {
   return match ? Number(match.id) : null;
 }
 
+function parseJsonObject(value) {
+  if (value && typeof value === "object" && !Array.isArray(value)) return { ...value };
+  try {
+    const parsed = JSON.parse(String(value || "{}"));
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function preservePersonalityCandidateProvenance(candidate, memoryId, database = db) {
+  if (candidate.targetType !== "personality" || !memoryId) return;
+  const existing = database.prepare(`
+    SELECT sourceType, sourceRef, evidenceJson, metadataJson
+    FROM personality_memory WHERE id = ?
+  `).get(memoryId);
+  if (!existing) throw new Error("Promoted personality memory disappeared before provenance could be stored.");
+
+  const evidence = parseJsonObject(existing.evidenceJson);
+  const metadata = parseJsonObject(existing.metadataJson);
+  const candidateEvidence = {
+    candidateId: candidate.candidateId || null,
+    provenanceClass: candidate.provenanceClass || "unknown",
+    sourceModality: candidate.sourceModality || "unknown",
+    sourceTurnId: candidate.sourceTurnId || null,
+    extractorName: candidate.extractorName || "",
+    extractorVersion: candidate.extractorVersion || "",
+    confidence: candidate.confidence == null || !Number.isFinite(Number(candidate.confidence)) ? null : Number(candidate.confidence),
+    evidenceSummary: candidate.evidenceSummary || "",
+    ...(candidate.affectSnapshot ? { affectSnapshot: candidate.affectSnapshot } : {}),
+  };
+  const priorEvidence = Array.isArray(evidence.candidateEvidence) ? evidence.candidateEvidence : [];
+  if (!priorEvidence.some((item) => JSON.stringify(item) === JSON.stringify(candidateEvidence))) {
+    evidence.candidateEvidence = [...priorEvidence, candidateEvidence].slice(-20);
+  }
+  metadata.origin = metadata.origin || "memory_candidate";
+  metadata.provenanceClass = metadata.provenanceClass || candidateEvidence.provenanceClass;
+  metadata.candidateIds = Array.isArray(metadata.candidateIds) ? metadata.candidateIds : [];
+  if (candidate.candidateId && !metadata.candidateIds.includes(candidate.candidateId)) {
+    metadata.candidateIds = [...metadata.candidateIds, candidate.candidateId].slice(-20);
+  }
+  const sourceType = existing.sourceType || (
+    candidate.sourceModality === "voice" ? "conversation_voice" :
+      candidate.sourceModality === "text" ? "conversation_text" : "memory_candidate"
+  );
+  const sourceRef = existing.sourceRef || candidate.sourceTurnId || "";
+  database.prepare(`
+    UPDATE personality_memory
+    SET sourceType = ?, sourceRef = ?, evidenceJson = ?, metadataJson = ?
+    WHERE id = ?
+  `).run(sourceType, sourceRef, JSON.stringify(evidence), JSON.stringify(metadata), memoryId);
+}
+
 function legacyPromote(candidate, database = db) {
   if (candidate.targetType === "personality") {
   const existing = database.prepare(`
@@ -83,12 +136,14 @@ function legacyPromote(candidate, database = db) {
         WHERE id = ?
       `).run(candidate.importance, existing.id);
     }
+    preservePersonalityCandidateProvenance(candidate, Number(existing.id), database);
     return Number(existing.id);
   }
   const result = database.prepare(`
       INSERT INTO personality_memory (personalityId, memoryType, content, importance)
       VALUES (?, ?, ?, ?)
     `).run(candidate.targetId, candidate.memoryType, candidate.content, candidate.importance);
+  preservePersonalityCandidateProvenance(candidate, Number(result.lastInsertRowid), database);
   return Number(result.lastInsertRowid);
   }
   const existing = database.prepare(`
@@ -104,12 +159,14 @@ function legacyPromote(candidate, database = db) {
         WHERE id = ?
       `).run(candidate.importance, existing.id);
     }
+    preservePersonalityCandidateProvenance(candidate, Number(existing.id), database);
     return Number(existing.id);
   }
   const result = database.prepare(`
       INSERT INTO user_memory (userId, memoryType, content, importance)
       VALUES (?, ?, ?, ?)
     `).run(candidate.targetId, candidate.memoryType, candidate.content, candidate.importance);
+  preservePersonalityCandidateProvenance(candidate, Number(result.lastInsertRowid), database);
   return Number(result.lastInsertRowid);
 }
 
@@ -334,6 +391,7 @@ export function approveMemoryCandidateWithHooks({ req, candidateId, beforeLifecy
 
     const durableDuplicateId = findDurableDuplicate(reloaded, database);
     if (durableDuplicateId) {
+      preservePersonalityCandidateProvenance(reloaded, durableDuplicateId, database);
       const changed = conditionalApproveMemoryCandidate(
         reloaded.candidateId,
         reloaded.targetType,

@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { getPersonalityById } from "../models/personalityModel.js";
 import { loadContextCandidateMemories } from "../models/memoryModel.js";
 import { moodFromLabel, moodToLabel } from "../services/moodEngine.js";
@@ -132,6 +133,7 @@ export async function internalRoundHandler(req, res, next) {
     }
 
     const topic = topicResult.topic.slice(0, MAX_TOPIC_CHARS);
+    const roundId = String(req.body?.roundId || randomUUID()).trim().slice(0, 128);
     const councilText = `Council on "${topic}": ${outcome.slice(0, MAX_OUTCOME_CHARS)}`;
     const written = [];
 
@@ -157,6 +159,8 @@ export async function internalRoundHandler(req, res, next) {
       enqueueRoundJob({
         personalityId: personality.id,
         seatId: seat.seatId,
+        roundId,
+        topic,
         councilText,
         notes,
         nextMood,

@@ -88,7 +88,7 @@ export function sanitizeVoiceProfile(input, fallbackProfile = {}) {
     cartesiaModel: String(source.cartesiaModel || fallback.cartesiaModel || "sonic-3").trim(),
     fishReferenceId: readPersonaFishField(source, fallback, "fishReferenceId"),
     fishModel: readPersonaFishField(source, fallback, "fishModel"),
-    sfxVolume: clampNumber(source.sfxVolume ?? fallback.sfxVolume, 0, 1, 0.85),
+    sfxVolume: clampNumber(source.sfxVolume ?? fallback.sfxVolume, 0, 1, 1.0),
     realismEnabled: Boolean(source.realismEnabled ?? fallback.realismEnabled),
     realismPreset: normalizeRealismPreset(source.realismPreset, normalizeRealismPreset(fallback.realismPreset, "conversational")),
     voiceSourceType: String(source.voiceSourceType || fallback.voiceSourceType || "").trim(),

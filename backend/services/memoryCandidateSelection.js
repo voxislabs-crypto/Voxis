@@ -14,6 +14,13 @@ const COGNITIVE_TYPES = new Set([
   "influence_note",
 ]);
 
+function hasIdentifiableProvenance(memory) {
+  return Boolean(
+    String(memory?.sourceType || "").trim()
+    && String(memory?.sourceRef || "").trim()
+  );
+}
+
 function excluded(memory) {
   if (!memory) return true;
   if (Number(memory.enabled) === 0) return true;
@@ -25,6 +32,9 @@ function excluded(memory) {
   const origin = memory.metadata?.origin;
   if (origin === "system_generated" || origin === "council_generated") return true;
   if (String(memory.content || "").length > 4000) return true;
+  // Legacy rows without a traceable source remain readable, but are never
+  // automatically submitted to a memory council for review.
+  if (!hasIdentifiableProvenance(memory)) return true;
   return false;
 }
 

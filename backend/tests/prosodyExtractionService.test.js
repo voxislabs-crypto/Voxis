@@ -9,6 +9,7 @@ import {
   extractProsodyTemplateFromUrl,
 } from "../services/prosodyExtractionService.js";
 
+
 describe("prosodyExtractionService", () => {
   let tempRoot = "";
 
@@ -30,6 +31,7 @@ describe("prosodyExtractionService", () => {
       extractedAt: "2026-04-08T00:00:00.000Z",
     });
 
+    expect(template.origin).toBe("extracted");
     expect(template.cadence.label).toBe("rapid");
     expect(template.rhythm.label).toBe("dense");
     expect(template.prosody.intensity).toBe("high");

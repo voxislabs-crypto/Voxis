@@ -777,6 +777,10 @@ describe("voice turn route", () => {
     expect(mockDeliveryStore.start).toHaveBeenCalledWith(expect.objectContaining({
       turnId: "after-interruption",
       ownerId: 7,
+      prepared: expect.objectContaining({
+        canonicalTurn: expect.objectContaining({ turn: expect.objectContaining({ turnId: "after-interruption" }) }),
+        moodState: expect.objectContaining({ valence: 0.4, arousal: 0.2, dominance: 0.1 }),
+      }),
     }));
   });
 

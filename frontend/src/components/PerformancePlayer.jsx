@@ -351,7 +351,7 @@ class MoodLoopEngine {
   async loadSfx(name) {
     if (!this.ctx || this.sfxBuffers[name]) return;
     try {
-      const resp = await fetch(`/api/sfx/audio/${name}`);
+      const resp = await fetch(`/api/sfx/audio/${name}?v=20261207`);
       if (!resp.ok) return; // not cached yet on backend — fail silently
       const ab = await resp.arrayBuffer();
       this.sfxBuffers[name] = await this.ctx.decodeAudioData(ab);

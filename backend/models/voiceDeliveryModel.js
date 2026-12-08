@@ -101,6 +101,14 @@ export function createVoiceDeliveryStore(database) {
         moodUserId: prepared.moodUserId,
         advanceMood: prepared.advanceMood,
         visionFramesAttached: prepared.visionFramesAttached,
+        canonicalTurn: {
+          turn: {
+            turnId: prepared.canonicalTurn?.turn?.turnId || prepared.turnId || turnId,
+          },
+        },
+        moodState: prepared.moodState || prepared.canonicalTurn?.context?.affect?.mood || null,
+        affectSnapshot: prepared.moodState || prepared.canonicalTurn?.context?.affect?.mood || null,
+        sourceTurnId: prepared.canonicalTurn?.turn?.turnId || prepared.turnId || turnId,
         mode: prepared.policy?.activeMode || "",
         transcriptStatus: "final",
       };

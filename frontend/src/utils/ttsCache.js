@@ -50,7 +50,16 @@ function profileVoiceModel(engine, voiceProfile = {}) {
  * @param {object} voiceProfile
  * @returns {string}
  */
-export function buildTtsCacheKey(personalityId, text, voiceProfile = {}) {
+function buildProsodyCacheSignature(prosodyProfile = null) {
+  if (!prosodyProfile || typeof prosodyProfile !== "object") return "";
+  return JSON.stringify({
+    prosodyTemplate: prosodyProfile.prosodyTemplate ?? null,
+    voiceSampleAnalysis: prosodyProfile.voiceSampleAnalysis ?? null,
+    prosodyUpdatedAt: prosodyProfile.prosodyUpdatedAt ?? null,
+  });
+}
+
+export function buildTtsCacheKey(personalityId, text, voiceProfile = {}, prosodyProfile = null) {
   const vp = voiceProfile || {};
   const parts = [
     String(personalityId),
@@ -67,18 +76,20 @@ export function buildTtsCacheKey(personalityId, text, voiceProfile = {}) {
     String(vp.fishModel || ""),
     String(Number(vp.pitch || 1).toFixed(2)),
     String(Number(vp.rate || 1).toFixed(2)),
+    buildProsodyCacheSignature(prosodyProfile),
     text.trim(),
   ];
   return parts.join("|");
 }
 
-export function buildTtsAliasKey(personalityId, engine, voiceId, model, text) {
+export function buildTtsAliasKey(personalityId, engine, voiceId, model, text, prosodyProfile = null) {
   return [
     "chosen",
     String(personalityId),
     normalizeEngine(engine),
     String(voiceId || ""),
     String(model || ""),
+    buildProsodyCacheSignature(prosodyProfile),
     String(text || "").trim(),
   ].join("|");
 }
@@ -331,9 +342,9 @@ export function ensureTtsPlaybackCache() {
  * Read a clip that can be replayed for this request without a provider call.
  * @returns {{ blob: Blob, telemetry?: object|null, sfxTimeline?: Array<object>, fromCache: true }|null}
  */
-export function readReusableTtsClip(personalityId, text, voiceProfile = {}) {
+export function readReusableTtsClip(personalityId, text, voiceProfile = {}, prosodyProfile = null) {
   const requested = normalizeEngine(voiceProfile?.engine);
-  const direct = getTtsCache(buildTtsCacheKey(personalityId, text, voiceProfile));
+  const direct = getTtsCache(buildTtsCacheKey(personalityId, text, voiceProfile, prosodyProfile));
   if (direct?.blob instanceof Blob && cachedClipMatchesEngine(direct, requested)) {
     return { ...direct, fromCache: true };
   }
@@ -345,6 +356,7 @@ export function readReusableTtsClip(personalityId, text, voiceProfile = {}) {
       profileVoiceId(requested, voiceProfile),
       profileVoiceModel(requested, voiceProfile),
       text,
+      prosodyProfile,
     ));
     if (alias?.blob instanceof Blob && cachedClipMatchesEngine(alias, requested)) {
       return { ...alias, fromCache: true };
@@ -366,9 +378,10 @@ export function rememberTtsClip(personalityId, text, voiceProfile = {}, value, o
   }
 
   const requested = normalizeEngine(voiceProfile?.engine);
+  const prosodyProfile = options?.prosodyProfile || null;
   const keys = [];
   if (cachedClipMatchesEngine(entry, requested)) {
-    const primaryKey = buildTtsCacheKey(personalityId, text, voiceProfile);
+    const primaryKey = buildTtsCacheKey(personalityId, text, voiceProfile, prosodyProfile);
     setTtsCache(primaryKey, entry);
     keys.push(primaryKey);
   }
@@ -381,6 +394,7 @@ export function rememberTtsClip(personalityId, text, voiceProfile = {}, value, o
       profileVoiceId(chosen, voiceProfile),
       profileVoiceModel(chosen, voiceProfile),
       text,
+      prosodyProfile,
     );
     setTtsCache(aliasKey, entry);
     keys.push(aliasKey);

@@ -29,7 +29,8 @@ import {
 import { stripSfxCues } from "../voice/sfxCueText.js";
 import { isSoproSentenceStream, readSoproSentenceStream } from "../voice/soproSentenceStream.js";
 import { playableAudioBlob } from "../voice/playableWav.js";
-import { sfxPauseBeforeMs, sfxTargetSeconds } from "../voice/sfxSchedule.js";
+import { beginClipPlayback as startPreparedClip } from "../voice/clipPlayback.js";
+import { sfxPauseBeforeMs, sfxTargetSeconds, shouldInterruptSpeechForSfx } from "../voice/sfxSchedule.js";
 import { getPersonaSfxTags, isPersonaSfxAllowed } from "../voice/sfxTagPolicy.js";
 import DriveReadList from "./DriveReadList.jsx";
 import VisionCapture from "./VisionCapture.jsx";
@@ -1298,6 +1299,17 @@ const chatStyles = `
     accent-color: var(--accent);
   }
 
+  .audio-player.audio-player-parked {
+    position: fixed;
+    left: 0;
+    top: 0;
+    width: 1px;
+    height: 1px;
+    margin: 0;
+    opacity: 0;
+    pointer-events: none;
+  }
+
   .speed-control {
     display: flex;
     align-items: center;
@@ -2453,7 +2465,7 @@ export default function ChatWindow({
     cartesiaModel: "sonic-3",
     fishReferenceId: "",
     fishModel: "",
-    sfxVolume: 0.85,
+    sfxVolume: 1.0,
     piperModelPath: "",
     piperSpeaker: null,
   });
@@ -2561,17 +2573,22 @@ export default function ChatWindow({
     if (!(el instanceof HTMLAudioElement)) {
       return;
     }
+    // One effect at a time. Firing every cue whose target is already behind
+    // the playhead stacks the sounds on top of the voice.
+    if (activeSfxPlayersRef.current.length > 0) {
+      return;
+    }
     const schedule = sfxScheduleRef.current || [];
     const ct = Number(el.currentTime) || 0;
-    schedule.forEach((item) => {
-      if (!item || item.played || !(item.targetTime >= 0)) {
-        return;
-      }
-      if (ct + 0.04 >= item.targetTime) {
-        item.played = true;
-        playSfxTag(item.tag, el, item.event);
-      }
-    });
+    let next = null;
+    for (const item of schedule) {
+      if (!item || item.played || !(item.targetTime >= 0)) continue;
+      if (ct + 0.04 < item.targetTime) continue;
+      if (!next || item.targetTime < next.targetTime) next = item;
+    }
+    if (!next) return;
+    next.played = true;
+    playSfxTag(next.tag, el, next.event);
   }
 
   function ensureSfxClock(el) {
@@ -2669,23 +2686,59 @@ export default function ChatWindow({
       const ticket = playbackTicketRef.current;
       if (!ticket || ticket.id !== pending.ticketId || ticket.generation !== pending.generation) return;
     }
-    element.muted = false;
-    element.volume = 1;
-    element.playbackRate = speechPlaybackRateRef.current;
-    const started = element.play();
-    started?.catch?.((playError) => {
-      // A newer clip already took the element. Advancing here would skip it.
-      if (pendingClipPlayRef.current !== pending) return;
-      if (audioUrlRef.current !== pending.url) return;
-      if (!pending.silentAutoplayBlock) {
-        onStatus?.({
-          type: "info",
-          message: `Audio ready — press play on the audio control below. ${playError?.message ? `(${playError.message})` : ""}`.trim(),
-        });
-        return;
-      }
-      handleAudioEnded();
+    // The beginClipPlayback function later in this component is the playlist
+    // starter. It is hoisted, so calling that name here returns false and
+    // React then crashes on the next clip trying to run that false cleanup.
+    const cancel = startPreparedClip(element, pending.url, {
+      playbackRate: speechPlaybackRateRef.current,
+      isCurrent: () => (
+        pendingClipPlayRef.current === pending
+        && audioUrlRef.current === pending.url
+        && speechSessionRef.current.generation === pending.generation
+      ),
+      onResolved: () => {
+        if (pendingClipPlayRef.current !== pending || audioUrlRef.current !== pending.url) return;
+        const ticket = playbackTicketRef.current;
+        if (
+          ticket
+          && ticket.generation === pending.generation
+          && (pending.ticketId == null || ticket.id === pending.ticketId)
+        ) {
+          settlePlaybackStarted(speechSessionRef.current, ticket.generation, ticket.id);
+        }
+        setIsAudioPlaying(true);
+        const playingElement = audioRef.current;
+        if (playingElement instanceof HTMLAudioElement) {
+          if (new URLSearchParams(window.location.search).get("debug") === "audio") {
+            console.info("[VOXIS AUDIO] playback audible", {
+              currentTime: playingElement.currentTime,
+              duration: playingElement.duration,
+              readyState: playingElement.readyState,
+            });
+            window.requestAnimationFrame(() => {
+              const frame = audioRef.current;
+              console.info("[VOXIS AUDIO] playback frame", { currentTime: frame?.currentTime, duration: frame?.duration });
+            });
+          }
+          armSfxSchedule(playingElement);
+        }
+      },
+      onRejected: (playError) => {
+        if (pendingClipPlayRef.current !== pending || audioUrlRef.current !== pending.url) return;
+        if (!pending.silentAutoplayBlock) {
+          onStatus?.({
+            type: "info",
+            message: `Audio ready — press play on the audio control below. ${playError?.message ? `(${playError.message})` : ""}`.trim(),
+          });
+          return;
+        }
+        onStatus?.({ type: "info", message: "Playback did not start or the audio stream failed. Press Play to retry." });
+        setIsAudioPlaying(false);
+      },
     });
+    return () => {
+      cancel();
+    };
   }, [audioUrl]);
 
   const latestAssistantMessage = useMemo(
@@ -3169,7 +3222,7 @@ export default function ChatWindow({
       cartesiaModel: personality.voiceProfile?.cartesiaModel || "sonic-3",
       fishReferenceId: String(personality.voiceProfile?.fishReferenceId || "").trim(),
       fishModel: String(personality.voiceProfile?.fishModel || "").trim(),
-      sfxVolume: Number(personality.voiceProfile?.sfxVolume ?? 0.85),
+      sfxVolume: Number(personality.voiceProfile?.sfxVolume ?? 1.0),
       piperModelPath: personality.voiceProfile?.piperModelPath || "",
       piperSpeaker: personality.voiceProfile?.piperSpeaker ?? null,
     });
@@ -3819,9 +3872,9 @@ export default function ChatWindow({
     }
 
     // Use non-/api route to avoid Vite /api rewrite pitfalls in dev.
-    const player = new Audio(`/sfx/audio/${encodeURIComponent(soundTag)}`);
+    const player = new Audio(`/sfx/audio/${encodeURIComponent(soundTag)}?v=20261207`);
     player.preload = "auto";
-    player.volume = Math.max(0, Math.min(1, Number(voiceProfile.sfxVolume ?? 0.85)));
+    player.volume = Math.max(0, Math.min(1, Number(voiceProfile.sfxVolume ?? 1.0)));
     player.addEventListener("error", (e) => {
       // Load/decode failure (e.g. 404 from missing proxy or uncached file)
       const displayTag = normalized === soundTag ? normalized : `${normalized} (using ${soundTag})`;
@@ -3834,7 +3887,7 @@ export default function ChatWindow({
     activeSfxPlayersRef.current.push(player);
 
     const position = event ? String(event.position || "").toLowerCase() : "";
-    const isDuringSpeech = position !== "after";  // before and throughout pause speech so burp plays clean without overlap
+    const isDuringSpeech = shouldInterruptSpeechForSfx(event);
 
     let didPause = false;
 
@@ -3853,8 +3906,18 @@ export default function ChatWindow({
     const endInterrupt = () => {
       if (didPause && mainAudio instanceof HTMLAudioElement) {
         activeSfxInterruptCountRef.current = Math.max(0, activeSfxInterruptCountRef.current - 1);
-        if (activeSfxInterruptCountRef.current === 0) {
-          mainAudio.play().catch(() => {});
+        if (activeSfxInterruptCountRef.current === 0 && !mainAudio.ended) {
+          // A rejected resume leaves the rest of the line unspoken.
+          const resume = () => {
+            mainAudio.play().catch(() => {
+              window.setTimeout(() => {
+                if (mainAudio.paused && !mainAudio.ended && activeSfxInterruptCountRef.current === 0) {
+                  mainAudio.play().catch(() => {});
+                }
+              }, 0);
+            });
+          };
+          resume();
         }
       }
       // cleanup player ref
@@ -3956,12 +4019,15 @@ export default function ChatWindow({
   }
 
   async function requestSpeechAudio(text, controller, meta = {}) {
+    if (new URLSearchParams(window.location.search).get("debug") === "audio") {
+      console.info("[VOXIS AUDIO] TTS input", { engine: voiceProfile.engine, segmentIndex: Number(meta?.segmentIndex ?? -1), streamingSegment: Boolean(meta?.streamingSegment), chars: String(text || "").length, prefix: String(text || "").slice(0, 180) });
+    }
     const requestStartedAt = performance.now();
     const effectiveProfile = meta?.voiceProfileOverride
       ? { ...voiceProfile, ...meta.voiceProfileOverride }
       : voiceProfile;
     await ensureTtsPlaybackCache();
-    const cachedEntry = readReusableTtsClip(personality.id, text, effectiveProfile);
+    const cachedEntry = readReusableTtsClip(personality.id, text, effectiveProfile, personality);
     if (cachedEntry?.blob instanceof Blob) {
       const cachedBlob = await playableAudioBlob(cachedEntry.blob);
       return {
@@ -4052,6 +4118,7 @@ export default function ChatWindow({
               }, {
                 retain: true,
                 responseKey: meta?.responseKey,
+                prosodyProfile: personality,
               });
             }
             meta?.onSentence?.(clip, clips);
@@ -4148,6 +4215,7 @@ export default function ChatWindow({
     }, {
       // Last 3 responses per provider. Streamed sentences share one response
       // key so they do not push earlier replies out of the ring.
+      prosodyProfile: personality,
       retain: true,
       responseKey: meta?.responseKey,
     });
@@ -4217,6 +4285,14 @@ export default function ChatWindow({
       return;
     }
     playbackTicketRef.current = { id: record.id, generation };
+    if (new URLSearchParams(window.location.search).get("debug") === "audio") {
+      console.info("[VOXIS AUDIO] queue selected", {
+        id: record.id,
+        segmentIndex: record.segmentIndex,
+        chars: record.text.length,
+        prefix: record.text.slice(0, 240),
+      });
+    }
 
     setCurrentAudioIsCached(!!nextItem.fromCache);
 
@@ -4615,6 +4691,14 @@ export default function ChatWindow({
       ? collectTwoPartSpeech(text)
       : collectTwoSentenceSpeech(text);
 
+    if (new URLSearchParams(window.location.search).get("debug") === "audio") {
+      console.info("[VOXIS AUDIO] batch chunk plan", {
+        engine: voiceProfile.engine,
+        inputChars: String(text || "").length,
+        inputPrefix: String(text || "").slice(0, 240),
+        chunks: replayChunks.map((chunk, index) => ({ index, chars: chunk.length, prefix: chunk.slice(0, 240) })),
+      });
+    }
     if (replayChunks.length > 1) {
       const replaySession = `${personality.id}:replay:${Date.now()}`;
       streamAutoplaySessionRef.current = replaySession;
@@ -4719,6 +4803,24 @@ export default function ChatWindow({
   }
 
   function handleAudioEnded() {
+    const endedElement = audioRef.current;
+    if (endedElement instanceof HTMLAudioElement && endedElement.__voxisPriming) {
+      return;
+    }
+    // A cold start used to fire ended while the playhead was still on the
+    // opening words. That advanced the queue and the first sentence never spoke.
+    if (endedElement instanceof HTMLAudioElement) {
+      const endedDuration = Number(endedElement.duration);
+      const endedPosition = Number(endedElement.currentTime);
+      if (
+        Number.isFinite(endedDuration)
+        && endedDuration > 0.5
+        && Number.isFinite(endedPosition)
+        && endedPosition < 0.25
+      ) {
+        return;
+      }
+    }
     const endedUrl = String(audioUrlRef.current || "");
     // ended, error, and a rejected play() can all arrive for one clip.
     if (endedUrl && clipAdvanceUrlRef.current === endedUrl) {
@@ -4816,7 +4918,7 @@ export default function ChatWindow({
         cartesiaModel: voiceProfile.cartesiaModel || "sonic-3",
         fishReferenceId: String(voiceProfile.fishReferenceId || "").trim(),
         fishModel: String(voiceProfile.fishModel || "").trim(),
-        sfxVolume: Number(voiceProfile.sfxVolume ?? 0.85),
+        sfxVolume: Number(voiceProfile.sfxVolume ?? 1.0),
         piperModelPath: voiceProfile.piperModelPath,
         piperSpeaker: voiceProfile.piperSpeaker,
       });
@@ -4865,7 +4967,7 @@ export default function ChatWindow({
   async function handleSubmit(event) {
     event.preventDefault();
 
-    const message = draft.trim();
+    const message = draft.trim() || (attachedFile ? "Please review the attached file." : "");
     if (!message || isSending) {
       return;
     }
@@ -4884,7 +4986,17 @@ export default function ChatWindow({
         dataUrl: frame.dataUrl,
         localIdentity: frame.localIdentity || null,
       }));
-    const sendResult = await onSend(message, currentVisionFrames);
+    let attachmentPayload = null;
+    try {
+      attachmentPayload = attachedFile ? await prepareChatAttachment(attachedFile) : null;
+    } catch (error) {
+      setAttachedFile(attachedFile);
+      onStatus?.({ type: "error", message: error?.message || "Unable to read the selected file." });
+      return;
+    }
+    const sendResult = await onSend(message, currentVisionFrames, attachmentPayload ? [attachmentPayload] : []);
+    if (sendResult !== false && attachmentPayload) handleRemoveFile();
+    else if (attachedFile) setAttachedFile(attachedFile);
     if (shouldClearVisionFramesAfterSend(sendResult)) {
       setVisionFrames([]);
     }
@@ -4902,6 +5014,96 @@ export default function ChatWindow({
     if (file) {
       setAttachedFile(file);
     }
+  }
+
+  async function prepareChatAttachment(file) {
+    const name = String(file?.name || "attachment").slice(0, 180);
+    const extension = name.split(".").pop().toLowerCase();
+    const declaredType = String(file?.type || "").toLowerCase();
+    const imageType = ["image/jpeg", "image/png", "image/webp"].includes(declaredType)
+      ? declaredType
+      : ({ jpg: "image/jpeg", jpeg: "image/jpeg", png: "image/png", webp: "image/webp" })[extension];
+    if (imageType === "image/jpeg" && file.size <= 450 * 1024) {
+
+      const dataUrl = await new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ""));
+        reader.onerror = () => reject(new Error("Could not read the image attachment."));
+        reader.readAsDataURL(file);
+      });
+      return { name, type: "image/jpeg", dataUrl };
+    }
+    if (imageType === "image/png" || imageType === "image/webp" || imageType === "image/jpeg") {
+      if (file.size > 15 * 1024 * 1024) {
+        throw new Error("Image attachments must be 15 MB or smaller before conversion.");
+      }
+
+      let image = null;
+      let objectUrl = null;
+      try {
+        if (typeof createImageBitmap === "function") {
+          image = await createImageBitmap(file);
+        } else {
+          objectUrl = URL.createObjectURL(file);
+          image = await new Promise((resolve, reject) => {
+            const element = new Image();
+            element.onload = () => resolve(element);
+            element.onerror = () => reject(new Error("Could not decode the image attachment."));
+            element.src = objectUrl;
+          });
+        }
+
+        const sourceWidth = Number(image.width || image.naturalWidth);
+        const sourceHeight = Number(image.height || image.naturalHeight);
+        if (!sourceWidth || !sourceHeight || sourceWidth > 12000 || sourceHeight > 12000 || sourceWidth * sourceHeight > 50000000) {
+          throw new Error("The image dimensions are too large to attach safely.");
+        }
+
+        const canvas = document.createElement("canvas");
+        const context = canvas.getContext("2d");
+        if (!context) throw new Error("Image conversion is unavailable in this browser.");
+
+        let scale = Math.min(1, 2048 / Math.max(sourceWidth, sourceHeight));
+        let quality = 0.88;
+        for (let attempt = 0; attempt < 14; attempt += 1) {
+          canvas.width = Math.max(1, Math.round(sourceWidth * scale));
+          canvas.height = Math.max(1, Math.round(sourceHeight * scale));
+          context.fillStyle = "#ffffff";
+          context.fillRect(0, 0, canvas.width, canvas.height);
+          context.drawImage(image, 0, 0, canvas.width, canvas.height);
+
+          const jpegBlob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", quality));
+          if (!jpegBlob) throw new Error("Could not convert the image to JPEG.");
+          if (jpegBlob.size <= 450 * 1024) {
+            const dataUrl = await new Promise((resolve, reject) => {
+              const reader = new FileReader();
+              reader.onload = () => resolve(String(reader.result || ""));
+              reader.onerror = () => reject(new Error("Could not read the converted image."));
+              reader.readAsDataURL(jpegBlob);
+            });
+            return { name, type: "image/jpeg", dataUrl };
+          }
+
+          if (quality > 0.68) {
+            quality = Math.max(0.68, quality - 0.08);
+          } else {
+            scale *= 0.82;
+            quality = 0.84;
+          }
+        }
+        throw new Error("This image could not be reduced below the 450 KB attachment limit.");
+      } finally {
+        image?.close?.();
+        if (objectUrl) URL.revokeObjectURL(objectUrl);
+      }
+    }
+
+    const supportedText = new Set(["txt", "md", "csv", "json", "xml", "html", "htm", "log"]);
+    if (supportedText.has(extension) || String(file.type || "").toLowerCase().startsWith("text/") || file.type === "application/json") {
+      if (file.size > 120 * 1024) throw new Error("Text attachments must be 120 KB or smaller.");
+      return { name, type: "text/plain", text: await file.text() };
+    }
+    throw new Error("Unsupported file type. Use JPG, PNG, WebP, TXT, MD, CSV, JSON, XML, HTML, or LOG.");
   }
 
   function handleFileButtonClick() {
@@ -6296,14 +6498,20 @@ export default function ChatWindow({
               </div>
             ) : null}
 
+            {/* src is assigned by the playback effect, not this prop. A React src write reloads the file and the opening words never play. The live-call element is owned the same way. */}
             <audio
                 id="voxis-audio-player"
                 ref={audioRef}
-                className="audio-player"
+                preload="auto"
+                className={audioUrl ? "audio-player" : "audio-player audio-player-parked"}
                 controls={Boolean(audioUrl)}
-                hidden={!audioUrl}
-                src={audioUrl || undefined}
+                aria-hidden={audioUrl ? undefined : true}
                 onPlay={() => {
+                  if (audioRef.current?.__voxisPriming) return;
+                  if (new URLSearchParams(window.location.search).get("debug") === "audio") {
+                    const el = audioRef.current;
+                    console.info("[VOXIS AUDIO] playback started", { currentTime: el?.currentTime, duration: el?.duration, readyState: el?.readyState, networkState: el?.networkState });
+                  }
                   const ticket = playbackTicketRef.current;
                   if (ticket) {
                     settlePlaybackStarted(
@@ -6325,18 +6533,27 @@ export default function ChatWindow({
                   }
                 }}
                 onPlaying={() => {
+                  if (audioRef.current?.__voxisPriming) return;
                   const el = audioRef.current;
+                  if (new URLSearchParams(window.location.search).get("debug") === "audio") {
+                    console.info("[VOXIS AUDIO] playback audible", { currentTime: el?.currentTime, duration: el?.duration, readyState: el?.readyState });
+                    window.requestAnimationFrame(() => {
+                      const frame = audioRef.current;
+                      console.info("[VOXIS AUDIO] playback frame", { currentTime: frame?.currentTime, duration: frame?.duration });
+                    });
+                  }
                   armSfxSchedule(el);
                 }}
                 onLoadedMetadata={() => {
                   const el = audioRef.current;
-                  if (!el) return;
+                  if (!el || el.__voxisPriming) return;
                   rebuildSfxSchedule(el);
                   if (sfxArmedRef.current) {
                     sweepArmedSfx(el);
                   }
                 }}
                 onPause={() => {
+                  if (audioRef.current?.__voxisPriming) return;
                   if (phonePlaybackAdapterRef.current?.isPlaying()) {
                     return;
                   }
@@ -6344,12 +6561,34 @@ export default function ChatWindow({
                 }}
                 onEnded={handleAudioEnded}
                 onError={() => {
-                  const current = String(audioUrlRef.current || "");
                   const el = audioRef.current;
+                  if (el instanceof HTMLAudioElement && el.__voxisPriming) return;
+                  const current = String(audioUrlRef.current || "");
                   if (!current || !(el instanceof HTMLAudioElement)) return;
                   const loaded = String(el.currentSrc || el.src || "");
                   if (!loaded || loaded !== current) return;
-                  handleAudioEnded();
+                  if (new URLSearchParams(window.location.search).get("debug") === "audio") {
+                    console.error("[VOXIS AUDIO] media error", { code: el.error?.code, message: el.error?.message, currentTime: el.currentTime, duration: el.duration, readyState: el.readyState, networkState: el.networkState });
+                  }
+                  const failedTicket = playbackTicketRef.current;
+                  if (failedTicket && failedTicket.generation === speechSessionRef.current.generation) {
+                    const session = speechSessionRef.current;
+                    if (session.currentId === failedTicket.id) session.currentId = null;
+                    const retry = requeueUnfinished(session, failedTicket.generation, failedTicket.id, { fromReconcile: true });
+                    const failedClip = speechAudioByIdRef.current.get(failedTicket.id);
+                    if (failedClip?.url) releaseClipUrlLater(failedClip.url);
+                    speechAudioByIdRef.current.delete(failedTicket.id);
+                    playbackTicketRef.current = null;
+                    streamPlaybackActiveRef.current = false;
+                    if (retry) {
+                      void processStreamingSentenceQueue();
+                      return;
+                    }
+                  }
+                  streamPlaybackActiveRef.current = false;
+                  playbackTicketRef.current = null;
+                  onStatus?.({ type: "info", message: "Playback did not start or the audio stream failed. Press Play to retry." });
+        setIsAudioPlaying(false);
                 }}
               />
 
@@ -6737,6 +6976,7 @@ export default function ChatWindow({
                 <input
                   ref={fileInputRef}
                   type="file"
+                  accept=".txt,.md,.csv,.json,.xml,.html,.htm,.log,.jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp,text/plain,text/csv,application/json"
                   style={{ display: "none" }}
                   onChange={handleFileSelect}
                 />
@@ -6754,7 +6994,7 @@ export default function ChatWindow({
                 </div>
               )}
             </div>
-            <button type="submit" disabled={isSending || !draft.trim()}>
+            <button type="submit" disabled={isSending || (!draft.trim() && !attachedFile)}>
               {isSending ? "Sending..." : "Send"}
             </button>
           </form>

@@ -26,9 +26,10 @@ describe("drive chat context", () => {
     expect(messageMayNeedDrive("hey how are you")).toBe(false);
     expect(messageMayNeedDrive("look at the readme in X:\\Almanac")).toBe(true);
     expect(messageMayNeedDrive("what does that file say", "user: X:\\Almanac\\README.md")).toBe(true);
+    expect(messageMayNeedDrive("what about that folder?", "user: X:\\Almanac\\README.md")).toBe(true);
     expect(messageMayNeedDrive("see https://www.unomaha.edu&sz=32")).toBe(false);
     expect(messageMayNeedDrive("what about that", "https://www.sbir.gov")).toBe(false);
-    expect(messageMayNeedDrive("what about that", "user: X:\\Almanac\\README.md")).toBe(true);
+    expect(messageMayNeedDrive("what about that", "user: X:\\Almanac\\README.md")).toBe(false);
   });
 
   it("runs tool calls and puts the excerpt in front of the user message", async () => {

@@ -7,6 +7,7 @@ const mockUpsertMemoryFactWithEmbedding = vi.fn();
 const mockPruneMemory = vi.fn();
 const mockGetPersonalityMemoryByType = vi.fn();
 const mockUpdateMemoryFact = vi.fn();
+const mockUpdateMemoryProvenance = vi.fn();
 
 const mockGetAllPersonalities = vi.fn();
 const mockUpdatePersonality = vi.fn();
@@ -30,6 +31,7 @@ vi.mock("../models/memoryModel.js", () => ({
   pruneMemory: mockPruneMemory,
   getPersonalityMemoryByType: mockGetPersonalityMemoryByType,
   updateMemoryFact: mockUpdateMemoryFact,
+  updateMemoryProvenance: mockUpdateMemoryProvenance,
 }));
 
 vi.mock("../models/personalityModel.js", () => ({
@@ -104,6 +106,7 @@ describe("cognitionLoopService", () => {
     mockPruneMemory.mockReset();
     mockGetPersonalityMemoryByType.mockReset();
     mockUpdateMemoryFact.mockReset();
+    mockUpdateMemoryProvenance.mockReset();
 
     mockGetAllPersonalities.mockReset();
     mockUpdatePersonality.mockReset();

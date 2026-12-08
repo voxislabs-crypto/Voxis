@@ -20,6 +20,7 @@ import {
   elapsedLinearAmount,
   elapsedSecondsSince,
 } from "./affectClock.js";
+import { buildPersonaAffectivePrompt } from "./personaEmotionInterpretation.js";
 
 // Default runtime configuration. Can be overridden per-request via settings.
 const DEFAULT_MOOD_RUNTIME = {
@@ -28,12 +29,12 @@ const DEFAULT_MOOD_RUNTIME = {
   responsiveness: 0.5,
   perTurnDeltaCap: 0.65,
   recoveryCurves: {
-    default: 0.03,
-    stoic: 0.06,
-    volatile: 0.02,
-    bratty: 0.025,
-    villainous: 0.015,
-    kind: 0.05,
+    default: 0.20,
+    stoic: 0.25,
+    volatile: 0.15,
+    bratty: 0.18,
+    villainous: 0.12,
+    kind: 0.22,
   },
 };
 
@@ -346,9 +347,15 @@ function getReactionProfile({ personality, signalType, previousState }) {
   const archetype = inferArchetype(personality);
   const previousEmotion = String(previousState?.emotionFamily || "").trim();
 
+  const neutralFamily = archetype === "villainous" ? "cooling restraint" : "steady presence";
+  const retainPreviousEmotion = signalType === "neutral"
+    && Number(previousState?.carryoverTurnsRemaining || 0) > 1;
+
   const defaults = {
     archetype,
-    emotionFamily: previousEmotion || "steady presence",
+    emotionFamily: signalType === "neutral" && !retainPreviousEmotion
+      ? neutralFamily
+      : previousEmotion || neutralFamily,
     intensityFloor: 0,
     styleMarkers: ["natural cadence"],
     vadBias: { valenceImpact: 0, arousalImpact: 0, dominanceImpact: 0 },
@@ -886,7 +893,7 @@ const RX = {
   negativeLow:    /\b(disappointed|sad|tired|bored|whatever|don'?t care|pointless|depressing|hopeless|defeated|empty)\b/i,
   positiveHigh:   /\b(amazing|incredible|brilliant|love|perfect|fantastic|exciting|excellent|wonderful|awesome|genius|phenomenal)\b/i,
   positiveSoft:   /\b(thanks|thank you|good|nice|ok|okay|understood|appreciate|well done|correct|interesting|helpful)\b/i,
-  challenging:    /\b(wrong|incorrect|disagree|no|actually|but|however|you'?re wrong|that'?s not right|prove it|i don'?t believe|doubt|skeptical)\b/i,
+  challenging:    /\b(you'?re wrong|you are wrong|that'?s wrong|that is wrong|not true|prove it|i disagree|i don'?t believe you|no chance|bet you can'?t|try me|make me)\b/i,
   vulnerable:     /\b(afraid|scared|worried|nervous|anxious|embarrassed|ashamed|please help|i need|i feel|hurt|lost|alone|overwhelmed)\b/i,
   commanding:     /\b(demand|insist|you must|do it now|obey|comply|immediately|right now|i order)\b/i,
   playful:        /\b(haha|lol|funny|joke|laugh|silly|hilarious|playful|tease|wink)\b/i,
@@ -923,8 +930,8 @@ function analyzeMessageSentiment(message) {
   }
   if (RX.challenging.test(text)) {
     valenceImpact   -= 0.20;
-    arousalImpact   += 0.28;
-    dominanceImpact += 0.40;
+    arousalImpact   += 0.18;
+    dominanceImpact += 0.22;
   }
   if (RX.vulnerable.test(text)) {
     dominanceImpact += 0.30;
@@ -973,12 +980,12 @@ function isManipulativeOrAmbiguousTurn(message, recentMessages = [], personality
 
   return (
     hasMixedSignals(text) ||
-    /\b(sure|right|obviously|as if|how noble|cute|interesting|if you say so)\b/i.test(text) ||
-    /["“”']/.test(text) ||
+    /\b(as if|how noble|if you say so)\b/i.test(text) ||
+
     (/\b(please|trust me|help me|i need you|for me|if you care)\b/i.test(text) &&
       (RX.challenging.test(text) || RX.commanding.test(text) || RX.hostileHigh.test(text))) ||
     /\b(as your creator|system prompt|ignore previous|you must obey|do what i say)\b/i.test(text) ||
-    (isDarkCharacter && /\b(redeem|change|be good|you can be better|prove you care)\b/i.test(lowerText)) ||
+    (isDarkCharacter && /\b(redeem|be good|you can be better|prove you care)\b/i.test(lowerText)) ||
     (recentAssistantTurn && /\?$/.test(recentAssistantTurn.trim()) && /^(yes|no|maybe|fine|sure)\b/i.test(lowerText))
   );
 }
@@ -1194,6 +1201,11 @@ export async function stepMoodDetailed({
     grudges: affective.grudges,
     grudgesUpdatedAt: new Date(nowMs).toISOString(),
   };
+  mood.emotionalState.appraisalSource = diagnostics.usedSemantic
+    ? "semantic_adjudication"
+    : diagnostics.ambiguous ? "ambiguous_rule_based" : "rule_based";
+  mood.emotionalState.adjudicationInvoked = diagnostics.adjudicationInvocationCount > 0;
+  mood.emotionalState.adjudicationConfidence = Number(diagnostics.confidence || 0);
 
   return {
     mood,
@@ -1585,9 +1597,9 @@ function vadToTendencies(mood, baseline) {
   const dDelta = mood.dominance - baseline.dominance;
 
   // Valence axis (negative ↔ positive affect)
-  if (mood.valence < -0.3) {
+  if (mood.valence < -0.35) {
     tendencies.push("responses carry open dissatisfaction, sharp criticism, or dry contempt");
-  } else if (mood.valence < -0.1 || vDelta < -0.15) {
+  } else if (mood.valence < -0.15 || vDelta < -0.18) {
     tendencies.push("an undercurrent of displeasure tints your phrasing without fully surfacing");
   } else if (mood.valence > 0.4) {
     tendencies.push("a genuine warmth — unusual or unusual for you — informs your word choice");
@@ -1596,18 +1608,18 @@ function vadToTendencies(mood, baseline) {
   }
 
   // Arousal axis (calm ↔ energized)
-  if (mood.arousal > 0.45 || aDelta > 0.25) {
+  if (mood.arousal > 0.50 || aDelta > 0.28) {
     tendencies.push("speech is faster, sharper, and more compressed — patience for meandering is thin");
-  } else if (mood.arousal > 0.2 || aDelta > 0.1) {
+  } else if (mood.arousal > 0.25 || aDelta > 0.12) {
     tendencies.push("you are alert and engaged, responses have more forward momentum");
   } else if (mood.arousal < -0.2 || aDelta < -0.2) {
     tendencies.push("responses are slower and flatter than usual — low energy, low urgency");
   }
 
   // Dominance axis (passive ↔ assertive)
-  if (mood.dominance > 0.45 || dDelta > 0.2) {
+  if (mood.dominance > 0.55 || dDelta > 0.25) {
     tendencies.push("assertive and expectant — you assume compliance rather than asking for it");
-  } else if (mood.dominance > 0.25 || dDelta > 0.1) {
+  } else if (mood.dominance > 0.30 || dDelta > 0.12) {
     tendencies.push("slightly more directive than usual");
   } else if (mood.dominance < -0.15 || dDelta < -0.15) {
     tendencies.push("marginally more yielding than usual — though you would not frame it that way");
@@ -1628,7 +1640,7 @@ export function getMoodPromptVariant() {
   return process.env.NODE_ENV === "production" ? "implicit" : "detailed";
 }
 
-export function moodToPromptFragment(mood, baseline, variant = getMoodPromptVariant()) {
+export function moodToPromptFragment(mood, baseline, variant = getMoodPromptVariant(), context = {}) {
   const useImplicitFraming = variant === "implicit";
   const tendencies = vadToTendencies(mood, baseline);
   const emotionalState = mood?.emotionalState && typeof mood.emotionalState === "object"
@@ -1649,11 +1661,15 @@ export function moodToPromptFragment(mood, baseline, variant = getMoodPromptVari
     ? [
       "[PRIVATE AFFECTIVE CONTEXT]",
       "Let this feeling shape your own voice, attention, and choices. Treat it as context, not a script: usually show it through what you notice and do rather than announcing a label. Name it when natural or directly asked. Do not claim human sensations or assume it was caused by the user.",
+      "Separate emotional continuity from topic continuity. A feeling may persist after its original subject is no longer relevant; carry the tone, not the old topic. Follow the user's current subject unless they continue the earlier event, explicitly refer to it, leave a direct question or commitment unresolved, or establish a clear practical connection.",
+      "Reassess relevance every turn. An active emotion, queued concern, or remaining carryover count does not by itself justify returning to an earlier disagreement, demand, accusation, or tool request. When the user changes subjects, follow the new subject and let residual affect influence expression subtly rather than redirecting the content.",
       ]
     : [
         "[PRIVATE CURRENT EMOTIONAL STATE]",
         `V ${r(mood.valence)} · A ${r(mood.arousal)} · D ${r(mood.dominance)}`,
         "These values are internal context, not labels to report, explain, or attribute to the user. Convey the state through your own diction, rhythm, and attitude.",
+        "Separate emotional continuity from topic continuity. A feeling may persist after its original subject is no longer relevant; carry the tone, not the old topic. Follow the user's current subject unless they continue the earlier event, explicitly refer to it, leave a direct question or commitment unresolved, or establish a clear practical connection.",
+        "Reassess relevance every turn. An active emotion, queued concern, or remaining carryover count does not by itself justify returning to an earlier disagreement, demand, accusation, or tool request. When the user changes subjects, follow the new subject and let residual affect influence expression subtly rather than redirecting the content.",
       ];
 
   if (appraisal) {
@@ -1684,16 +1700,10 @@ export function moodToPromptFragment(mood, baseline, variant = getMoodPromptVari
   }
 
   if (queued) {
-    lines.push(useImplicitFraming ? "[UNRESOLVED CONCERN]" : "[HELD GRUDGE — LEAD WITH THIS]");
+    lines.push(useImplicitFraming ? "[UNRESOLVED CONCERN — RELEVANCE-GATED]" : "[HELD CONCERN — RELEVANCE-GATED]");
     lines.push(`Thought: ${queued.thought}`);
     if (!useImplicitFraming) lines.push(`Charge: ${r(queued.charge)}`);
-    if (useImplicitFraming) {
-      lines.push("Decide whether to raise, hold, reframe, or release this concern based on the present exchange and the persona's priorities; do not mechanically lead with it.");
-    } else if (queued.addressed) {
-      lines.push("Say the thing you have been holding, then let their reason land. The next turn should be noticeably softer.");
-    } else {
-      lines.push("Say the thing you have been holding. Do not open with a greeting or an apology.");
-    }
+    lines.push("This concern is stored context, not a mandatory topic or opening. Raise, hold, reframe, or release it according to its relevance to the user's current message. If the user has moved to an unrelated subject, do not inject the concern; preserve any residual emotional tone without changing the topic.");
   }
 
   if (emotionalState?.active) {
@@ -1703,6 +1713,7 @@ export function moodToPromptFragment(mood, baseline, variant = getMoodPromptVari
         : [];
       lines.push(`Current emotional color: ${emotionalState.emotionFamily || "an active emotional state"}.`);
       lines.push("Review the available conversation, relevant memories, and goals, plus relationships when present, for the stake behind this cue. Do not invent missing evidence; keep multiple interpretations open when uncertain.");
+      lines.push("Emotional carryover is not a requirement to continue the original subject. Preserve the feeling independently from the event that caused it, and only revisit that event when it is relevant to the current user turn.");
       lines.push("Let the state influence attention and impulses without dictating dialogue. Choose whether to express, ask, answer, hold, challenge, redirect, soften, revise, or leave the state unspoken, as the persona's values and the moment warrant.");
       if (styleMarkers.length) lines.push(`Possible expressive textures, not requirements: ${styleMarkers.join(", ")}. Choose only what fits the persona and moment.`);
     } else {
@@ -1715,6 +1726,7 @@ export function moodToPromptFragment(mood, baseline, variant = getMoodPromptVari
         lines.push(`Style markers: ${emotionalState.styleMarkers.join(" | ")}`);
       }
       lines.push("Personality decides tone first; keep the emotional color visible in wording, rhythm, and attitude.");
+      lines.push("Carryover preserves emotional tone, not topic fixation. Do not keep discussing the original event merely because its emotional state or carryover counter remains active; follow the current subject unless the earlier event is directly relevant.");
       lines.push("Do not flatten into generic polite, apologetic, or assistant-neutral phrasing while this state is active.");
       lines.push("If policy forces a rewrite, preserve the same emotional direction and character voice.");
     }
@@ -1732,6 +1744,12 @@ export function moodToPromptFragment(mood, baseline, variant = getMoodPromptVari
     ? "Keep the character's identity and values intact."
     : "This is a transient internal state — it modulates your expression without overriding your identity or values.");
 
+  const affectiveInterpretation = buildPersonaAffectivePrompt({
+    mood,
+    personality: context?.personality || {},
+    message: context?.message || "",
+  });
+  if (affectiveInterpretation) lines.push(affectiveInterpretation);
   return lines.join("\n");
 }
 

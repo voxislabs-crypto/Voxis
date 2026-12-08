@@ -198,6 +198,21 @@ describe("estimateReadabilityGrade", () => {
 // ---------------------------------------------------------------------------
 // validateScientistReply
 // ---------------------------------------------------------------------------
+describe("shouldEnforceScientistStructure", () => {
+  it("keeps long conversational questions in conversational form", () => {
+    const question = "If you could spend an entire day doing absolutely anything you wanted, with no obligations and nobody bothering you, what would you actually choose to do?";
+    expect(shouldEnforceScientistStructure(question)).toBe(false);
+  });
+
+  it("still enforces structure for explicit analytical requests", () => {
+    expect(shouldEnforceScientistStructure("Analyze the evidence and compare the competing hypotheses.")).toBe(true);
+  });
+
+  it("does not enforce structure for explicit casual roleplay", () => {
+    expect(shouldEnforceScientistStructure("Stay in character and tell me a funny story about your day.")).toBe(false);
+  });
+});
+
 describe("validateScientistReply – valid reply", () => {
   const wellFormed = [
     "1) Answer\nThe sky is blue.",

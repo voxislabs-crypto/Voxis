@@ -30,9 +30,14 @@ function resolveCommand(command) {
   }
 }
 
-function classifyVoiceBand(spectralCentroid) {
-  if (spectralCentroid < 2000) return "low";
-  if (spectralCentroid > 5000) return "high";
+function classifyVoiceBand(spectralCentroid, averagePitch) {
+  if (!(averagePitch > 0) && Number.isFinite(spectralCentroid) && spectralCentroid > 0) {
+    if (spectralCentroid < 2000) return "low";
+    if (spectralCentroid > 5000) return "high";
+    return "mid";
+  }
+  if (averagePitch > 0 && averagePitch < 120) return "low";
+  if (averagePitch > 200) return "high";
   return "mid";
 }
 
@@ -56,13 +61,18 @@ function classifyVoiceQuality({ rmsDb, zcr }) {
   return "clear";
 }
 
-function inferVoiceLabel(spectralCentroid) {
-  if (spectralCentroid < 2600) return "deep";
-  if (spectralCentroid > 4600) return "bright";
+function inferVoiceLabel(spectralCentroid, averagePitch) {
+  if (!(averagePitch > 0) && Number.isFinite(spectralCentroid) && spectralCentroid > 0) {
+    if (spectralCentroid < 2600) return "deep";
+    if (spectralCentroid > 4600) return "bright";
+    return "balanced";
+  }
+  if (averagePitch > 0 && averagePitch < 120) return "deep";
+  if (averagePitch > 200) return "bright";
   return "balanced";
 }
 
-function parseAstats(stderr, sampleRate) {
+function parseAstats(stderr) {
   const text = String(stderr || "");
   const rmsMatch = text.match(/RMS level dB:\s*(-?[0-9.]+)/i);
   const zcrMatch = text.match(/Zero crossings rate:\s*([0-9.]+)/i);
@@ -70,11 +80,43 @@ function parseAstats(stderr, sampleRate) {
   const rmsDb = rmsMatch ? parseNumber(rmsMatch[1], -30) : -30;
   const zcr = zcrMatch ? parseNumber(zcrMatch[1], 0.08) : 0.08;
 
-  const sr = parseNumber(sampleRate, 22050);
-  const averagePitch = clamp((zcr * sr) / 2, 70, 320);
-  const spectralCentroid = clamp((zcr * sr * 1.8), 1200, 7800);
+  // F0 and spectral centroid are distinct features and must be measured directly.
+  return { rmsDb, zcr };
+}
 
-  return { rmsDb, zcr, averagePitch, spectralCentroid };
+function meanFinite(values) {
+  const valid = values.map(Number).filter((value) => Number.isFinite(value) && value > 0);
+  return valid.length ? valid.reduce((sum, value) => sum + value, 0) / valid.length : 0;
+}
+
+function medianFinite(values) {
+  const valid = values.map(Number).filter((value) => Number.isFinite(value) && value > 0).sort((a, b) => a - b);
+  if (!valid.length) return 0;
+  const middle = Math.floor(valid.length / 2);
+  return valid.length % 2 ? valid[middle] : (valid[middle - 1] + valid[middle]) / 2;
+}
+
+function aggregateAcousticMetrics(segments) {
+  const rows = segments.map((segment) => segment.acoustic).filter((item) => item?.available);
+  if (!rows.length) return { available: false, method: "unavailable" };
+  const counts = rows.map((row) => row.pitchContour).filter((value) => value && value !== "unknown").reduce((acc, value) => {
+    acc[value] = (acc[value] || 0) + 1;
+    return acc;
+  }, {});
+  const pitchContour = Object.entries(counts).sort((a, b) => b[1] - a[1])[0]?.[0] || "unknown";
+  return {
+    available: true,
+    method: rows.every((row) => row.method === rows[0].method) ? rows[0].method : "mixed",
+    medianF0Hz: Number(medianFinite(rows.map((row) => row.medianF0Hz)).toFixed(2)),
+    pitchRangeSemitones: Number(meanFinite(rows.map((row) => row.pitchRangeSemitones)).toFixed(2)),
+    pitchContour,
+    voicedRatio: Number(meanFinite(rows.map((row) => row.voicedRatio)).toFixed(3)),
+    medianEnergyDb: Number((rows.reduce((sum, row) => sum + Number(row.medianEnergyDb || 0), 0) / rows.length).toFixed(2)),
+    energyRangeDb: Number(meanFinite(rows.map((row) => row.energyRangeDb)).toFixed(2)),
+    estimatedSyllablesPerSecond: Number(meanFinite(rows.map((row) => row.estimatedSyllablesPerSecond)).toFixed(2)),
+    confidence: Number((rows.reduce((sum, row) => sum + Number(row.confidence || 0), 0) / rows.length).toFixed(3)),
+    sampleCount: rows.length,
+  };
 }
 
 function parseSilenceWindows(stderr) {
@@ -172,6 +214,7 @@ export async function analyzeAudioSegments({
           averageSpectral: 0,
           averageDensity: 0,
           distribution: {},
+          acoustic: { available: false, method: "unavailable" },
         },
       };
     }
@@ -246,7 +289,7 @@ export async function analyzeAudioSegments({
         "-ac",
         "1",
         "-ar",
-        String(sampleRate),
+        "16000",
         clipPath,
       ]).catch(() => null);
 
@@ -267,7 +310,17 @@ export async function analyzeAudioSegments({
         "-",
       ]).catch(() => ({ stderr: "" }));
 
-      const metrics = parseAstats(astats.stderr, sampleRate);
+      const metrics = parseAstats(astats.stderr);
+      const pythonCommand = process.env.PROSODY_PYTHON_COMMAND || (process.platform === "win32" ? "python" : "python3");
+      const acousticScript = path.resolve(process.cwd(), "services", "prosody_acoustics.py");
+      let acoustic = null;
+      try {
+        const acousticResult = await run(pythonCommand, [acousticScript, clipPath]);
+        const parsed = JSON.parse(acousticResult.stdout || "{}");
+        acoustic = parsed?.available ? parsed : null;
+      } catch {
+        // Keep cadence/RMS analysis available when the optional acoustic worker is unavailable.
+      }
       const hasSpeech = metrics.rmsDb > -45;
       const speechDensity = clamp(1 - Math.max(0, -metrics.rmsDb - 16) / 45, 0, 1);
       const confidence = clamp(
@@ -283,13 +336,14 @@ export async function analyzeAudioSegments({
         duration: segmentDuration,
         hasSpeech,
         speechDensity: Number(speechDensity.toFixed(3)),
-        averagePitch: Number(metrics.averagePitch.toFixed(2)),
-        spectralCentroid: Number(metrics.spectralCentroid.toFixed(2)),
+        averagePitch: Number((Number(acoustic?.medianF0Hz) || 0).toFixed(2)),
+        acoustic,
+        spectralCentroid: Number((Number(acoustic?.spectralCentroidHz) || 0).toFixed(2)),
         zcr: Number(metrics.zcr.toFixed(4)),
         energyDb: Number(metrics.rmsDb.toFixed(2)),
-        voiceBand: classifyVoiceBand(metrics.spectralCentroid),
+        voiceBand: classifyVoiceBand(Number(acoustic?.spectralCentroidHz) || 0, Number(acoustic?.medianF0Hz) || 0),
         voiceQuality: classifyVoiceQuality({ rmsDb: metrics.rmsDb, zcr: metrics.zcr }),
-        voiceLabel: inferVoiceLabel(metrics.spectralCentroid),
+        voiceLabel: inferVoiceLabel(Number(acoustic?.spectralCentroidHz) || 0, Number(acoustic?.medianF0Hz) || 0),
         confidence: Number(confidence.toFixed(3)),
         clipPath,
       });
@@ -332,12 +386,8 @@ export async function analyzeAudioSegments({
       });
     }
 
-    const averagePitch = segments.length
-      ? segments.reduce((sum, segment) => sum + segment.averagePitch, 0) / segments.length
-      : 0;
-    const averageSpectral = segments.length
-      ? segments.reduce((sum, segment) => sum + segment.spectralCentroid, 0) / segments.length
-      : 0;
+    const averagePitch = meanFinite(segments.map((segment) => segment.averagePitch));
+    const averageSpectral = meanFinite(segments.map((segment) => segment.spectralCentroid));
     const averageDensity = segments.length
       ? segments.reduce((sum, segment) => sum + segment.speechDensity, 0) / segments.length
       : 0;
@@ -357,6 +407,7 @@ export async function analyzeAudioSegments({
         averageSpectral: Number(averageSpectral.toFixed(2)),
         averageDensity: Number(averageDensity.toFixed(3)),
         distribution,
+        acoustic: aggregateAcousticMetrics(segments),
       },
       sampleDir: outputDir,
     };

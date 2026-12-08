@@ -19,6 +19,8 @@ import { Readable } from "node:stream";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const CACHE_DIR = path.join(__dirname, "..", "sfx-cache");
+const MANIFEST_PATH = path.join(CACHE_DIR, "manifest.json");
+const inFlightSfxDownloads = new Map();
 const FREESOUND_BASE = "https://freesound.org/apiv2";
 
 const DEFAULT_FETCH_TIMEOUT_MS = 15000;
@@ -65,6 +67,20 @@ const SFX_CATALOG = {
     query: "deep burp belch",
     durationMin: 0.5,
     durationMax: 5.0,
+  },
+  low_sultry_laugh: {
+    query: "seductive laugh",
+    durationMin: 0.3,
+    durationMax: 5.0,
+    fallbackQueries: [
+      "low female laugh",
+      "breathy laugh",
+      "sultry laugh",
+      "female laugh",
+      "woman laughing",
+      "female chuckle",
+      "laugh",
+    ],
   },
   giggle: {
     query: "giggle laugh female",
@@ -179,6 +195,9 @@ const SFX_ALIASES = Object.freeze({
   burping: "burp",
   longburp: "long_burp",
   giggles: "giggle",
+  sultry_laugh: "low_sultry_laugh",
+  seductive_laugh: "low_sultry_laugh",
+  low_laugh: "low_sultry_laugh",
   laugh: "chuckle",
   laughter: "chuckle",
   evilchuckle: "evil_chuckle",
@@ -382,6 +401,11 @@ async function downloadAudio(sound, destPath) {
 
   await ensureCacheDir();
   await pipeline(Readable.fromWeb(resp.body), createWriteStream(destPath));
+  const downloaded = await fs.stat(destPath);
+  if (!downloaded.isFile() || downloaded.size < 256) {
+    await fs.rm(destPath, { force: true });
+    throw new Error(`Downloaded SFX ${sound.id} is empty or too small to be valid audio.`);
+  }
 }
 
 async function searchFreesound({ apiKey, query, durationMin, durationMax }) {
@@ -395,7 +419,7 @@ async function searchFreesound({ apiKey, query, durationMin, durationMax }) {
       "is_explicit:0",
     ].join(" "),
     sort: "rating_desc",
-    fields: "id,name,duration,license,previews,avg_rating,num_ratings",
+    fields: "id,name,duration,license,previews,avg_rating,num_ratings,username,url,tags",
     page_size: "10",
     format: "json",
   });
@@ -435,7 +459,33 @@ async function searchFreesound({ apiKey, query, durationMin, durationMax }) {
  * Searches Freesound for the given SFX name, downloads the best CC-licensed
  * result, and saves it to sfx-cache/<name>.mp3.
  */
-export async function fetchAndCacheSfx(name) {
+async function writeSfxManifest(name, sound) {
+  await ensureCacheDir();
+  let manifest = { version: 1, assets: {} };
+  try {
+    const parsed = JSON.parse(await fs.readFile(MANIFEST_PATH, "utf8"));
+    if (parsed && typeof parsed === "object") manifest = { version: 1, assets: parsed.assets && typeof parsed.assets === "object" ? parsed.assets : {} };
+  } catch {
+    // First download or recover from a missing manifest.
+  }
+  manifest.assets[name] = {
+    tag: name,
+    provider: "freesound",
+    soundId: Number(sound.id),
+    name: String(sound.name || ""),
+    creator: String(sound.username || ""),
+    sourceUrl: String(sound.url || `https://freesound.org/s/${sound.id}/`),
+    license: String(sound.license || ""),
+    duration: Number(sound.duration) || null,
+    rating: Number(sound.avg_rating) || null,
+    ratingCount: Number(sound.num_ratings) || 0,
+    tags: Array.isArray(sound.tags) ? sound.tags : [],
+    cachedAt: new Date().toISOString(),
+  };
+  await fs.writeFile(MANIFEST_PATH, JSON.stringify(manifest, null, 2), "utf8");
+}
+
+async function fetchAndCacheSfxInternal(name) {
   const config = SFX_CATALOG[name];
   if (!config) throw new Error(`Unknown SFX: ${name}`);
 
@@ -493,6 +543,7 @@ export async function fetchAndCacheSfx(name) {
   const sound = selectedSound;
   const destPath = path.join(CACHE_DIR, `${name}.mp3`);
   await downloadAudio(sound, destPath);
+  await writeSfxManifest(name, sound);
 
   console.log(`[SFX Cache] cached "${name}": "${sound.name}" (${Number(sound.duration).toFixed(1)}s) — ${sound.license}`);
   return destPath;
@@ -502,10 +553,27 @@ export async function fetchAndCacheSfx(name) {
  * getCachedSfxPath(name)
  * Returns the absolute path to the cached SFX file, or null if not cached.
  */
+export async function fetchAndCacheSfx(name) {
+  const normalized = normalizeSfxTag(name);
+  if (!normalized) throw new Error(`Unknown SFX: ${name}`);
+  if (inFlightSfxDownloads.has(normalized)) return inFlightSfxDownloads.get(normalized);
+
+  const pending = fetchAndCacheSfxInternal(normalized);
+  inFlightSfxDownloads.set(normalized, pending);
+  try {
+    return await pending;
+  } finally {
+    if (inFlightSfxDownloads.get(normalized) === pending) {
+      inFlightSfxDownloads.delete(normalized);
+    }
+  }
+}
+
 export async function getCachedSfxPath(name) {
   // Validate name to prevent path traversal
-  if (!/^[a-z0-9_-]{1,32}$/.test(name)) return null;
-  const p = path.join(CACHE_DIR, `${name}.mp3`);
+  const normalized = normalizeSfxTag(name);
+  if (!normalized) return null;
+  const p = path.join(CACHE_DIR, `${normalized}.mp3`);
   try {
     await fs.access(p);
     return p;

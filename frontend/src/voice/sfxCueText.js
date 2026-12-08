@@ -20,6 +20,12 @@ export function stripSfxCues(text) {
   // Keep every other emphasized word. The chat renders plain text, so
   // *are* and *mental note* become the words themselves.
   let t = String(text || "");
+
+  // Strip modern inline SFX markers and their timing metadata.
+  // [SFX:tag] and <pause=0.4s> are playback instructions, not spoken text.
+  t = t.replace(/\[SFX:[^\]]+\]/gi, "");
+  t = t.replace(/<pause\s*=\s*[\d.]+s?\s*>/gi, "");
+
   t = t.replace(/\*\*([^*\n]+)\*\*/g, unwrapEmphasis);
   t = t.replace(/\*([^*\n]+)\*/g, unwrapEmphasis);
   t = t.replace(/[\(\[]\s*([a-zA-Z]+)\s*[\)\]]/gi, (match, word) => (

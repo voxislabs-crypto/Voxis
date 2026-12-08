@@ -113,10 +113,26 @@ export async function storeUserPreferences(userId, preferences) {
       // Store as a memory item with high importance for preferences
       // Note: Using personalityId 0 for system-wide preferences (not tied to specific persona)
       upsertMemoryFact(
-        0, 
-        memoryContent, 
-        "preference", 
-        7
+        0,
+        memoryContent,
+        "preference",
+        7,
+        {
+          sourceType: "preference_learning",
+          sourceRef: "",
+          evidence: {
+            preferenceKey: String(pref.key || "").slice(0, 120),
+            confidence: pref.confidence == null || !Number.isFinite(Number(pref.confidence)) ? null : Number(pref.confidence),
+            reasoning: String(pref.reasoning || "").slice(0, 500),
+            extractionThreshold: 0.6,
+          },
+          metadata: {
+            origin: "preference_learning",
+            provenanceClass: "inferred",
+            scope: "system_user_preference",
+          },
+          tags: ["preference_learning", "inferred"],
+        }
       );
 
       storedCount++;

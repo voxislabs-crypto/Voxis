@@ -27,7 +27,7 @@ export async function serveSfx(req, res) {
     longburp: 'long_burp',
     'long-burp': 'long_burp',
   };
-  const resolvedName = aliasMap[name] || name;
+  const resolvedName = normalizeSfxTag(name) || aliasMap[name] || name;
 
   let filePath = await getCachedSfxPath(resolvedName);
   if (!filePath && isFreesoundConfigured()) {

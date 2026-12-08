@@ -263,8 +263,10 @@ async function scorePendingFeedback(personalityId, messages) {
     );
 
     let feedback;
+    let sourceTurnId = null;
     if (userReplies.length > 0) {
       const firstReply = userReplies[0];
+      sourceTurnId = firstReply.id || firstReply.turnId || null;
       const responseTimeMs = (parseTimestampMs(firstReply.createdAt) || deliveredAtMs) - deliveredAtMs;
       const sentiment = classifySentiment(firstReply.content);
       feedback = {
@@ -300,6 +302,25 @@ async function scorePendingFeedback(personalityId, messages) {
       feedbackContent,
       "reach_out_feedback",
       feedback.responded ? (feedback.sentiment === "positive" ? 8 : 6) : 4,
+      {
+        sourceType: "cognition_feedback",
+        sourceRef: String(row.id),
+        evidence: {
+          deliveryMemoryId: row.id,
+          sourceTurnId,
+          feedback,
+          evidenceSummary: feedback.responded
+            ? "Feedback derived from a delivery and subsequent user reply."
+            : "Ignored status inferred from absence of a reply after the four-hour threshold.",
+        },
+        metadata: {
+          origin: "cognition_feedback",
+          provenanceClass: "inferred",
+          basis: feedback.responded ? "delivery_and_user_reply" : "delivery_and_no_reply_after_threshold",
+          sourceTurnId,
+        },
+        tags: ["cognition_feedback", "inferred"],
+      },
     );
 
     // Mark delivery row as scored

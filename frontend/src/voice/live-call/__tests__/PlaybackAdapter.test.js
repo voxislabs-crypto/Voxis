@@ -9,12 +9,13 @@ function flush() {
 
 class MockAudio {
   constructor() {
-    this.src = "";
+    this._src = "";
+    this._currentTime = 0;
     this.volume = 1;
     this.playbackRate = 1;
     this.muted = false;
-    this.currentTime = 0;
     this.duration = 10;
+    this.readyState = 0;
     this.preload = "";
     this.onended = null;
     this.onplaying = null;
@@ -28,22 +29,67 @@ class MockAudio {
     this.isConnected = false;
     this.attributes = {};
     this.style = {};
+    this.listeners = new Map();
+  }
+  get src() {
+    return this._src;
+  }
+  set src(value) {
+    this._src = String(value || "");
+    this.readyState = 0;
+    if (!this._src) return;
+    const assigned = this._src;
+    queueMicrotask(() => {
+      if (this._src !== assigned) return;
+      this.readyState = 4;
+      this.emit("loadstart");
+      this.emit("loadedmetadata");
+      this.emit("canplay");
+    });
+  }
+  get currentTime() {
+    return this._currentTime;
+  }
+  set currentTime(value) {
+    const previous = this._currentTime;
+    this._currentTime = value;
+    if (previous !== value) {
+      const landed = value;
+      queueMicrotask(() => {
+        if (this._currentTime !== landed) return;
+        this.emit("seeked");
+      });
+    }
   }
   getAttribute(name) {
-    return name === "src" ? this.src : this.attributes[name] ?? null;
+    return name === "src" ? this._src : this.attributes[name] ?? null;
   }
   setAttribute(name, value) {
     this.attributes[name] = value;
   }
   removeAttribute(name) {
     if (name === "src") {
-      this.src = "";
+      this._src = "";
     }
     delete this.attributes[name];
   }
+  addEventListener(type, handler) {
+    const list = this.listeners.get(type) || [];
+    list.push(handler);
+    this.listeners.set(type, list);
+  }
+  removeEventListener(type, handler) {
+    const list = this.listeners.get(type) || [];
+    this.listeners.set(type, list.filter((entry) => entry !== handler));
+  }
+  emit(type) {
+    for (const handler of [...(this.listeners.get(type) || [])]) {
+      handler();
+    }
+  }
   load() {
     this.ended = false;
-    this.currentTime = 0;
+    this._currentTime = 0;
   }
   play() {
     this.playCalls += 1;
@@ -289,8 +335,10 @@ test("disposes the adapter so playback cannot start again", async () => {
   const { adapter, element } = createPlaybackAdapter();
 
   adapter.start("/voice-audio/abc");
+  await flush();
+  assert.equal(element.playCalls, 1);
   adapter.dispose();
-  adapter.start("/voice-audio/abc");
+  adapter.start("/voice-audio/later");
   await flush();
   assert.equal(element.playCalls, 1);
 });
@@ -465,8 +513,6 @@ test("unknown-duration audio keeps playing while it makes progress", async () =>
     scheduleStall: (fn, ms) => { pending.push({ fn, ms }); return pending.length - 1; },
     clearStall: (id) => { pending[id] = null; },
   });
-  element.addEventListener = () => {};
-  element.removeEventListener = () => {};
   element.duration = NaN;
   adapter.start("blob:unknown", "unknown");
   await flush();

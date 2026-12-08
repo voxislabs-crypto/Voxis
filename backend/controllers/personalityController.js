@@ -39,6 +39,7 @@ import {
   isValidSfxTag,
   normalizeSfxTag,
 } from "../services/sfxCacheService.js";
+import { inferPersonaSfxProfile } from "../services/personaSfxService.js";
 import path from "path";
 import { rm, unlink } from "fs/promises";
 
@@ -76,6 +77,7 @@ function sanitizeVocalMannerisms(input) {
       ? Math.min(1, Math.max(0, rawFrequency))
       : 0.15,
     sfxTags,
+    sfxMode: source.sfxMode === "contextual" ? "contextual" : "random",
     sfxFrequency: Number.isFinite(rawSfxFrequency)
       ? Math.min(1, Math.max(0, rawSfxFrequency))
       : 0.25,
@@ -737,7 +739,7 @@ Vocal Mannerisms:
 ${mannerismItems.length ? buildBulletBlock(mannerismItems) : "- None specified"}
 ${mannerismItems.length ? `\nUse these naturally in about ${mannerismFrequencyPct}% of replies without overdoing them.` : ""}
 
-State Flaws:
+Nonverbal SFX Performance:\n${Array.isArray(vocalMannerisms?.sfxTags) && vocalMannerisms.sfxTags.length ? `Available SFX tags and exact markers: ${vocalMannerisms.sfxTags.map((tag) => `${tag} = [SFX:${tag}]`).join("; ")}. When a listed vocal behavior is appropriate, emit its corresponding exact marker as a standalone performance cue. Never narrate the sound in prose or speak the marker aloud; do not force sounds into unrelated replies. Use these cues sparingly, around ${Math.round(Math.max(0, Math.min(1, Number(vocalMannerisms.sfxFrequency ?? 0.25))) * 100)}% of relevant opportunities.` : "No nonverbal SFX are configured; do not invent SFX markers."}\n\nState Flaws:
 
 ${stateFlaws?.intoxication?.enabled
   ? `- Intoxication active at ${Math.round((Number(stateFlaws.intoxication.level) || 0) * 100)}% intensity. Drinking is a standing habit; the level rises with conversation length and any mention of alcohol, and speech becomes looser, more interrupted, and less precise as it climbs.`
@@ -776,7 +778,7 @@ export function createPersonalityHandler(req, res, next) {
     const alignmentProfile = sanitizeAlignmentProfile(req.body.alignmentProfile);
     const expressionStyleInput = sanitizeExpressionStyle(req.body.expressionStyle);
     const stateFlaws = sanitizeStateFlaws(req.body.stateFlaws);
-    const vocalMannerisms = sanitizeVocalMannerisms(req.body.vocalMannerisms);
+    const vocalMannerisms = sanitizeVocalMannerisms(inferPersonaSfxProfile({ description, traits, quirks, speechStyle, behaviorRules, vocalMannerisms: req.body.vocalMannerisms }));
     const autoTuneHybrid = Boolean(req.body.autoTuneHybrid);
     const hybridTuning = autoTuneHybrid
       ? mapToVoxisPersonality({ bigFiveProfile, alignmentProfile })
@@ -1383,10 +1385,11 @@ Return a JSON object with this exact structure:
   "sampleDialogue": ["sample line 1", "sample line 2", "sample line 3"],
   "speechStyle": "brief description of speech style",
   "mood": "primary mood",
+  "vocalMannerisms": { "items": ["distinctive vocal behavior"], "sfxTags": ["canonical_tag"], "sfxFrequency": 0.25 },
   "avatarLikenessHint": "5-12 words describing a generic non-copyright visual vibe (e.g. spiky-haired scientist with portal-tech aura)"
 }
 
-Keep traits and quirks to 3-5 items each. Make sample dialogue authentic to the character's voice.
+Keep traits and quirks to 3-5 items each. Make sample dialogue authentic to the character's voice. Identify distinctive nonverbal vocal signatures from the character's established behavior; do not invent generic sounds or rely on stereotypes. Select only from this SFX vocabulary when clearly appropriate: burp, giggle, chuckle, low_sultry_laugh, cough, sigh, snort, hiccup, fart, evil_chuckle, maniacal_laugh, cackle, gasp, sniff, yawn, growl, scream, grunt, clap. Prefer contextual behavior, not random sound effects.
 Do not mention trademarked logos, exact costume replicas, or protected artwork in avatarLikenessHint.`;
 
     const messages = [
@@ -1417,6 +1420,7 @@ Do not mention trademarked logos, exact costume replicas, or protected artwork i
       sampleDialogue: Array.isArray(analysis.sampleDialogue) ? analysis.sampleDialogue : [],
       speechStyle: analysis.speechStyle || "",
       mood: analysis.mood || "neutral",
+      vocalMannerisms: sanitizeVocalMannerisms(inferPersonaSfxProfile({ description: description?.trim() || "", traits: Array.isArray(analysis.traits) ? analysis.traits : [], quirks: Array.isArray(analysis.quirks) ? analysis.quirks : [], speechStyle: analysis.speechStyle || "", vocalMannerisms: analysis.vocalMannerisms || {} })),
       avatarLikenessHint: String(
         analysis.avatarLikenessHint || `${canonicalName} inspired portrait silhouette`,
       ).trim(),

@@ -935,6 +935,7 @@ export default function QuickPersonalityCreator({ onCreated, onCancel }) {
         goals: ["maintain persona consistency"],
         values: allTraits.slice(0, 3),
         notablePhrases: editableDialogue.filter(line => line.trim()),
+        vocalMannerisms: analysis.vocalMannerisms || undefined,
         moodSensitivity: 1.0,
       };
 
@@ -1222,6 +1223,17 @@ export default function QuickPersonalityCreator({ onCreated, onCancel }) {
             </div>
 
             <div>
+              <div className="section-title">Discovered Vocal SFX</div>
+              <div className="tags-container">
+                {(analysis.vocalMannerisms?.sfxTags || []).length > 0 ? (
+                  analysis.vocalMannerisms.sfxTags.map((tag) => (
+                    <div key={tag} className="tag">{tag.replace(/_/g, " ")}</div>
+                  ))
+                ) : (
+                  <div className="voice-preview-placeholder">No distinct nonverbal sound cues were inferred for this persona.</div>
+                )}
+              </div>
+              <p className="video-hint">These are contextual performance cues. Voxis will only play them when the persona expresses the matching behavior.</p>
               <div className="section-title">Sample Dialogue</div>
               <div className="dialogue-preview">
                 {editableDialogue.map((line, index) => (

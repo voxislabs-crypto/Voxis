@@ -1,7 +1,8 @@
 import os from "node:os";
 import path from "node:path";
-import { existsSync, promises as fs } from "node:fs";
+import { promises as fs } from "node:fs";
 import { spawn, execSync } from "node:child_process";
+import { getYtDlpInvocation } from "./ytDlpCommand.js";
 
 const TEMPLATE_DIR = path.resolve(process.cwd(), "prosody-templates");
 const AUDIO_EXTENSIONS = new Set([".wav", ".mp3", ".m4a", ".aac", ".ogg", ".opus", ".flac"]);
@@ -43,20 +44,6 @@ function resolveCommand(command) {
     console.log(`Could not resolve path for ${command} with where/which, using command directly`);
     return command;
   }
-}
-
-function getProsodyYtDlpCommand() {
-  const configured = String(process.env.PROSODY_YTDLP_COMMAND || "").trim();
-  if (configured) {
-    return configured;
-  }
-
-  const localBinary = path.join(os.homedir(), ".local", "bin", "yt-dlp");
-  if (existsSync(localBinary)) {
-    return localBinary;
-  }
-
-  return resolveCommand("yt-dlp");
 }
 
 function runCommand(command, args, options = {}) {
@@ -130,7 +117,9 @@ function getProsodyYtDlpArgs(url, outputPattern) {
     args.push("--cookies", cookiesFile);
   }
 
-  const extractorArgs = String(process.env.PROSODY_YTDLP_EXTRACTOR_ARGS || "").trim();
+  const extractorArgs = String(
+    process.env.PROSODY_YTDLP_EXTRACTOR_ARGS || "youtube:player_client=tv_samsung,visionos,web",
+  ).trim();
   if (extractorArgs) {
     args.push("--extractor-args", extractorArgs);
   }
@@ -177,10 +166,10 @@ async function findDownloadedAudio(workspaceDir) {
 }
 
 async function defaultDownloadAudio({ url, workspaceDir }) {
-  const command = getProsodyYtDlpCommand();
+  const { command, argsPrefix } = getYtDlpInvocation();
   const outputPattern = path.join(workspaceDir, "source.%(ext)s");
 
-  await runCommand(command, getProsodyYtDlpArgs(url, outputPattern));
+  await runCommand(command, [...argsPrefix, ...getProsodyYtDlpArgs(url, outputPattern)]);
 
   return findDownloadedAudio(workspaceDir);
 }
@@ -232,7 +221,7 @@ async function defaultAnalyzeAudio({ audioPath }) {
     "-f",
     "null",
     "-",
-  ]).catch(() => ({ stderr: "" }));
+  ]);
 
   return {
     durationSeconds,
@@ -262,11 +251,13 @@ export function deriveProsodyTemplate({
   const pauseRatio = safeDuration > 0 ? clamp(pauseTotalSeconds / safeDuration, 0, 0.95) : 0;
   const speechDensity = clamp(1 - pauseRatio, 0, 1);
 
-  const cadenceLabel = avgPauseSeconds > 0.65
-    ? "deliberate"
-    : avgPauseSeconds < 0.25
-      ? "rapid"
-      : "measured";
+  const cadenceLabel = safePauses.length === 0
+    ? "balanced"
+    : avgPauseSeconds > 0.65
+      ? "deliberate"
+      : avgPauseSeconds < 0.25
+        ? "rapid"
+        : "measured";
 
   const rhythmLabel = speechDensity > 0.78
     ? "dense"
@@ -275,7 +266,8 @@ export function deriveProsodyTemplate({
       : "balanced";
 
   return {
-    version: 1,
+    version: 2,
+    origin: "extracted",
     sourceUrl: String(sourceUrl || ""),
     extractedAt,
     rhythm: {

@@ -99,6 +99,8 @@ function row(id, personalityId, overrides = {}) {
     enabled: 1,
     layer: "working",
     expiresAt: new Date(NOW + (20 * DAY)).toISOString(),
+    sourceType: "conversation_text",
+    sourceRef: `turn-${id}`,
     evidence: {
       recurrenceCount: 2,
       explicitFeedback: 1,

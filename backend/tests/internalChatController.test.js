@@ -5,6 +5,7 @@ import { BRIEF_SAFETY_CEILING } from "../services/responseStrategy.js";
 const mockGetPersonalityById = vi.fn();
 const mockGetUserById = vi.fn();
 const mockGetRelevantPersonalityMemory = vi.fn();
+const mockRecordPersonalityMemoryRetrievalAudit = vi.fn();
 const mockGetRelevantUserMemory = vi.fn();
 const mockBuildPersonaPromptPackage = vi.fn();
 const mockGenerateChatCompletionWithMeta = vi.fn();
@@ -47,6 +48,7 @@ vi.mock("../models/chatModel.js", () => ({
 }));
 
 vi.mock("../models/memoryModel.js", () => ({
+  recordPersonalityMemoryRetrievalAudit: mockRecordPersonalityMemoryRetrievalAudit,
   getRelevantPersonalityMemory: mockGetRelevantPersonalityMemory,
 }));
 
@@ -620,6 +622,11 @@ describe("internalChatHandler", () => {
     expect(mockMoodToPromptFragment).toHaveBeenCalledWith(
       { valence: -0.4, arousal: 0.6, dominance: 0.2 },
       { valence: 0.1, arousal: -0.2, dominance: 0.2 },
+      undefined,
+      {
+        personality: expect.objectContaining({ id: 7, name: "Ara" }),
+        message: "That plan is a mess.",
+      },
     );
     expect(mockRunUserContextTurn).toHaveBeenCalledWith({
       message: "That plan is a mess.",

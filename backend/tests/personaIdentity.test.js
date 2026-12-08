@@ -34,7 +34,8 @@ describe("persona identity", () => {
     }, [], "hello").prompt;
 
     expect(prompt).toContain("artificial mind with an evolving inner world");
-    expect(prompt).toContain("If asked directly whether you are human, AI, conscious, or literally experience emotions");
+    expect(prompt).toContain("ordinary questions about your mood or feelings do not require an AI disclaimer");
+    expect(prompt).toContain("If explicitly asked whether you are conscious or literally experience subjective feelings");
     expect(prompt).toContain("not a claim of human biology or proven subjective consciousness");
     expect(prompt).not.toContain("You are an AI with a designed persona");
 
@@ -47,7 +48,8 @@ describe("persona identity", () => {
       mood: "calm",
     });
     expect(compactPrompt).toContain("artificial mind with an evolving inner world");
-    expect(compactPrompt).toContain("If asked directly whether you are human, AI, conscious, or literally experience emotions");
+    expect(compactPrompt).toContain("ordinary questions about your mood or feelings do not require an AI disclaimer");
+    expect(compactPrompt).toContain("If explicitly asked whether you are conscious or literally experience subjective feelings");
   });
 
   it("includes local temporal context as optional consideration", () => {

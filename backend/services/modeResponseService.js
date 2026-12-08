@@ -152,7 +152,10 @@ export function shouldEnforceScientistStructure(message) {
     return true;
   }
 
-  return text.length > 120 && /\?$/.test(text);
+  // Length and a trailing question mark are not reliable evidence of an
+  // analytical request. Long conversational questions stay conversational
+  // unless they contain an explicit analytical cue.
+  return false;
 }
 
 export function validateScientistReply(reply, { citationRequired = false } = {}) {

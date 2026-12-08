@@ -387,7 +387,7 @@ export default function VoiceSampleSelector({
                   {getVoiceLabel(sample)}
                 </div>
                 <div className="voice-sample-pitch">
-                  {sample.averagePitch.toFixed(0)} Hz | {sample.spectralCentroid.toFixed(0)} Hz spectral
+                  Spectral centroid: {Number(sample.spectralCentroid || 0).toFixed(0)} Hz
                 </div>
                 <div className="voice-sample-meta">
                   <span className="voice-sample-badge">{sample.voiceQuality}</span>

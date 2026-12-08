@@ -9,6 +9,7 @@ const userFacts = [{ content: "lives nearby", importance: 4 }];
 const visualFacts = [{ record: { sceneSummary: "A desk is visible." } }];
 const workingVisionFacts = [{ record: { sceneSummary: "A mug is nearby." } }];
 const rawRecallTurns = [{ content: "We spoke yesterday.", assistantReply: "I remember." }];
+const mockRecordPersonalityMemoryRetrievalAudit = vi.fn();
 const resolvedMood = {
   valence: 0.2,
   arousal: -0.1,
@@ -77,6 +78,7 @@ vi.mock("../models/chatModel.js", () => ({
 vi.mock("../models/memoryModel.js", () => ({
   backfillMissingMemoryEmbeddings: vi.fn(),
   getRelevantPersonalityMemory: vi.fn(async () => personaFacts),
+  recordPersonalityMemoryRetrievalAudit: mockRecordPersonalityMemoryRetrievalAudit,
 }));
 
 vi.mock("../models/userMemoryModel.js", () => ({
@@ -262,6 +264,16 @@ describe("independent text and voice preparation parity", () => {
 
     expect(next).toHaveBeenCalledWith(stopAfterSnapshot);
     expect(textSnapshot).toBeDefined();
+    expect(mockRecordPersonalityMemoryRetrievalAudit).toHaveBeenCalledWith(
+      expect.objectContaining({
+        personalityId: 42,
+        userId: 7,
+        turnId: "text-integration-001",
+        source: "text",
+        queryText: requestText,
+        memories: personaFacts,
+      }),
+    );
     expect(voicePrepared.ok).toBe(true);
     expect(textSnapshot.identity).toEqual(voicePrepared.canonicalTurn.identity);
     expect(textSnapshot.context).toEqual(voicePrepared.canonicalTurn.context);

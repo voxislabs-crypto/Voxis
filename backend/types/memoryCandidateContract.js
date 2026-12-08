@@ -38,6 +38,7 @@ export function createMemoryCandidate({
   confidence = null,
   provenanceClass = "inferred",
   evidenceSummary = "",
+  affectSnapshot = null,
   lifecycleStatus = "pending",
   promotedMemoryId = null,
   retryCount = 0,
@@ -84,6 +85,13 @@ export function createMemoryCandidate({
     throw new TypeError("Memory candidate importance must be an integer from 1 to 10.");
   }
 
+  if (affectSnapshot != null && (
+    !affectSnapshot || typeof affectSnapshot !== "object" || Array.isArray(affectSnapshot)
+    || !["valence", "arousal", "dominance"].every((key) => typeof affectSnapshot[key] === "number"
+      && Number.isFinite(affectSnapshot[key]) && affectSnapshot[key] >= -1 && affectSnapshot[key] <= 1)
+  )) {
+    throw new TypeError("Memory candidate affectSnapshot requires valid VAD coordinates.");
+  }
   return freezeClone({
     candidateId,
     targetType,
@@ -99,6 +107,7 @@ export function createMemoryCandidate({
     confidence: confidence === null ? null : Number(confidence),
     provenanceClass,
     evidenceSummary: String(evidenceSummary || "").trim().slice(0, 1000),
+    affectSnapshot: affectSnapshot ? { ...affectSnapshot } : null,
     lifecycleStatus,
     promotedMemoryId: Number.isInteger(promotedMemoryId) && promotedMemoryId > 0 ? promotedMemoryId : null,
     retryCount: Number.isInteger(retryCount) && retryCount >= 0 ? retryCount : 0,

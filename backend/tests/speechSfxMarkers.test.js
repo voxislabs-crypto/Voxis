@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { buildSpeechPacket } from "../services/speechDirector.js";
 import { prepareSpeechSynthesis } from "../services/ttsService.js";
+import { inferPersonaSfxProfile } from "../services/personaSfxService.js";
 
 const rick = {
   name: "Rick Sanchez",
@@ -10,6 +11,17 @@ const rick = {
     sfxPlacement: "random",
   },
 };
+
+describe("Persona SFX inference", () => {
+  it("discovers a contextual low sultry laugh from persona quirks", () => {
+    const profile = inferPersonaSfxProfile({
+      name: "Dark Ara",
+      quirks: ["lets out a low sultry laugh when things get interesting"],
+    });
+    expect(profile.sfxTags).toContain("low_sultry_laugh");
+    expect(profile.sfxMode).toBe("contextual");
+  });
+});
 
 describe("Rick burp markers", () => {
   it("does not turn a non-burp persona's explicit burp cue into an SFX", () => {
@@ -97,6 +109,27 @@ describe("Rick burp markers", () => {
     expect(prepared.directedText).toContain("hello");
   });
 
+  it("converts Dark Ara's standalone sultry-laugh direction into an SFX event", () => {
+    const darkAra = {
+      name: "Dark Ara",
+      vocalMannerisms: {
+        sfxTags: ["low_sultry_laugh"],
+        sfxMode: "contextual",
+        sfxFrequency: 0.25,
+      },
+    };
+    const packet = buildSpeechPacket(
+      "**Dark Ara**\nlow sultry laugh\nCareful now, you might like where this goes.",
+      darkAra,
+      null,
+      { styleMode: "performance", channel: "tts", ttsEngine: "cartesia", appendInjectedPhrase: false },
+    );
+
+    expect(packet.speech).toContain("[SFX:low_sultry_laugh]");
+    expect(packet.sfx.map((event) => event.tag)).toContain("low_sultry_laugh");
+    expect(packet.speech).not.toContain("low sultry laugh");
+  });
+
   it("keeps an explicit pause as playback timing and strips the token from speech", () => {
     const text = "I have one thing to say. <pause=0.4s>[SFX:burp] Anyway, moving on.";
     const packet = buildSpeechPacket(
@@ -133,6 +166,30 @@ describe("Rick burp markers", () => {
       expect.objectContaining({ tag: "burp", pauseBeforeMs: 2000 }),
     ]);
     expect(packet.speech).not.toContain("<pause=");
+  });
+
+  it("accepts a zero pause without a unit and never sends the token to speech", () => {
+    const packet = buildSpeechPacket(
+      "The sysadmin thought he was safe. <pause=0>[SFX:low_sultry_laugh] But he was wrong.",
+      {
+        name: "Dark Ara",
+        vocalMannerisms: {
+          sfxTags: ["low_sultry_laugh"],
+          sfxMode: "contextual",
+          sfxFrequency: 0.25,
+        },
+      },
+      null,
+      { styleMode: "performance", channel: "tts", ttsEngine: "cartesia", appendInjectedPhrase: false },
+    );
+
+    expect(packet.sfx).toEqual([
+      expect.objectContaining({ tag: "low_sultry_laugh" }),
+    ]);
+    expect(packet.sfx[0].pauseBeforeMs).toBeUndefined();
+    expect(packet.speech).not.toContain("<pause=");
+    expect(packet.speech).toContain("The sysadmin thought he was safe.");
+    expect(packet.speech).toContain("But he was wrong.");
   });
 
   it("accepts pause metadata placed immediately after an SFX marker", () => {

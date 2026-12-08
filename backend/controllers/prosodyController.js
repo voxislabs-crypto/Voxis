@@ -1,5 +1,6 @@
 import { promises as fs } from "node:fs";
-import { execSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
+import { getYtDlpInvocation } from "../services/ytDlpCommand.js";
 
 import {
   getPersonalityById,
@@ -20,21 +21,11 @@ export async function searchYouTubeHandler(req, res, next) {
     }
 
     try {
-      const whichCmd = process.platform === "win32" ? "where" : "which";
-      let ytDlpPath = "yt-dlp";
-      try {
-        ytDlpPath = execSync(`${whichCmd} yt-dlp`, { encoding: "utf-8" })
-          .toString()
-          .split("\n")[0]
-          .trim();
-      } catch (pathError) {
-        // Fall back to just "yt-dlp" if where/which fails
-        console.log("Could not find yt-dlp path with where/which, using 'yt-dlp' directly");
-      }
-
-      const searchResults = execSync(
-        `"${ytDlpPath}" "ytsearch5:${query}" --dump-json --flat-playlist`,
-        { encoding: "utf-8", maxBuffer: 10 * 1024 * 1024 }
+      const { command, argsPrefix } = getYtDlpInvocation();
+      const searchResults = execFileSync(
+        command,
+        [...argsPrefix, "--dump-json", "--flat-playlist", `ytsearch5:${query}`],
+        { encoding: "utf-8", maxBuffer: 10 * 1024 * 1024, timeout: 30000 }
       ).toString();
 
       const videos = searchResults
@@ -144,10 +135,15 @@ export async function extractProsodyTemplateHandler(req, res, next) {
     }
 
     let updated;
+    const prosodyTemplate = {
+      ...extracted.template,
+      version: 2,
+      acoustic: extracted.audioDerived?.analysis?.acoustic || { available: false, method: "unavailable" },
+    };
 
     try {
       updated = updatePersonalityProsodyTemplate(personalityId, {
-        template: extracted.template,
+        template: prosodyTemplate,
         templatePath: extracted.templatePath,
         sourceUrl: extracted.sourceUrl,
         updatedAt: extracted.extractedAt,

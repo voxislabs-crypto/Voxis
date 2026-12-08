@@ -13,11 +13,34 @@ let timer = null;
 let flushing = false;
 let lastFlush = null;
 
+function roundProvenance(job, artifactType) {
+  const roundId = String(job.roundId || "").trim();
+  return {
+    sourceType: "council_round",
+    sourceRef: roundId,
+    evidence: {
+      roundId,
+      topic: String(job.topic || "").slice(0, 500),
+      seatId: String(job.seatId || ""),
+      artifactType,
+    },
+    metadata: {
+      origin: "council_generated",
+      provenanceClass: "inferred",
+      producer: "round_write_queue",
+      artifactType,
+      roundId,
+      seatId: String(job.seatId || ""),
+    },
+    tags: ["council_generated", artifactType],
+  };
+}
+
 function applyRoundJob(job) {
-  upsertMemoryFact(job.personalityId, job.councilText, "council", 6);
+  upsertMemoryFact(job.personalityId, job.councilText, "council", 6, roundProvenance(job, "council_outcome"));
   for (const note of job.notes || []) {
     if (!note) continue;
-    upsertMemoryFact(job.personalityId, note, "note", 5);
+    upsertMemoryFact(job.personalityId, note, "note", 5, roundProvenance(job, "council_note"));
   }
   if (job.nextMood) updateMoodState(job.personalityId, job.nextMood);
 }

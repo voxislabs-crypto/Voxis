@@ -51,12 +51,12 @@ const ZONES = {
 };
 
 function resolveZone({ valence, arousal }) {
-	if (valence >= 0.2 && arousal <= 0.18) return ZONES.green;
-	if (valence >= 0.2 && arousal > 0.18) return ZONES.yellow;
-	if (valence <= -0.2 && arousal >= 0.18) return ZONES.red;
-	if (valence <= -0.2 && arousal < 0.18) return ZONES.blue;
-	if (Math.abs(valence) < 0.2 && arousal >= 0.38) return ZONES.yellow;
-	if (Math.abs(valence) < 0.2 && arousal <= -0.28) return ZONES.blue;
+	if (valence >= 0.2 && arousal <= 0.3) return ZONES.green;
+	if (valence >= 0.2 && arousal > 0.3) return ZONES.yellow;
+	if (valence <= -0.25 && arousal >= 0.45) return ZONES.red;
+	if (valence <= -0.25 && arousal < 0.45) return ZONES.blue;
+	if (Math.abs(valence) < 0.25 && arousal >= 0.55) return ZONES.yellow;
+	if (Math.abs(valence) < 0.25 && arousal <= -0.35) return ZONES.blue;
 	return ZONES.green;
 }
 

@@ -313,6 +313,7 @@ db.exec(`
     confidence REAL,
     provenanceClass TEXT NOT NULL DEFAULT 'unknown',
     evidenceSummary TEXT NOT NULL DEFAULT '',
+    affectSnapshotJson TEXT NOT NULL DEFAULT '',
     lifecycleStatus TEXT NOT NULL DEFAULT 'pending',
     promotedMemoryId INTEGER,
     retryCount INTEGER NOT NULL DEFAULT 0,
@@ -329,6 +330,7 @@ ensureColumn("memory_candidates", "promotedMemoryId", "INTEGER");
 ensureColumn("memory_candidates", "retryCount", "INTEGER NOT NULL DEFAULT 0");
 ensureColumn("memory_candidates", "lastError", "TEXT NOT NULL DEFAULT ''");
 ensureColumn("memory_candidates", "confidence", "REAL");
+ensureColumn("memory_candidates", "affectSnapshotJson", "TEXT NOT NULL DEFAULT ''");
 
 db.exec(`
   CREATE INDEX IF NOT EXISTS idx_memory_candidates_target_status
@@ -529,6 +531,31 @@ ensureColumn("personality_user_mood", "updatedAt", "TEXT NOT NULL DEFAULT CURREN
 db.exec(`
   CREATE INDEX IF NOT EXISTS idx_personality_user_mood_user
   ON personality_user_mood (userId, updatedAt DESC)
+`);
+
+// Per-turn audit of personality memories actually selected for prompt context.
+// Store IDs and relevance scores rather than duplicating memory contents.
+db.exec(`
+  CREATE TABLE IF NOT EXISTS personality_memory_retrieval_audits (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    personalityId INTEGER NOT NULL,
+    userId INTEGER,
+    turnId TEXT NOT NULL DEFAULT '',
+    source TEXT NOT NULL DEFAULT 'internal_chat',
+    queryText TEXT NOT NULL DEFAULT '',
+    selectedCount INTEGER NOT NULL DEFAULT 0,
+    selectedMemoriesJson TEXT NOT NULL DEFAULT '[]',
+    createdAt TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+  )
+`);
+
+ensureColumn("personality_memory_retrieval_audits", "selectedCount", "INTEGER NOT NULL DEFAULT 0");
+
+ensureColumn("personality_memory_retrieval_audits", "selectedCount", "INTEGER NOT NULL DEFAULT 0");
+
+db.exec(`
+  CREATE INDEX IF NOT EXISTS idx_personality_memory_retrieval_audits_scope
+  ON personality_memory_retrieval_audits (personalityId, userId, createdAt DESC)
 `);
 
 // User model beside memory. Stores preferences, topics, interaction patterns,

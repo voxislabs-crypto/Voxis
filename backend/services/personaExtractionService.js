@@ -26,14 +26,19 @@ You MUST only output valid JSON. Do not include any explanatory text outside the
 
 Supported fields (only use these):
 - traits: array of personality trait strings (e.g., ["chaotic", "sarcastic", "intelligent"])
+- quirks: array of distinctive behavioral and vocal habits, including context triggers
 - mannerismFrequency: number between 0-1 (how often they use mannerisms)
 - expressionStyle: object with "energy" field (number between 0-1)
 - speechStyle: string describing their speech pattern
+- vocalMannerisms: object with items (array), sfxTags (canonical SFX tags only when clearly supported), sfxMode (contextual), and sfxFrequency (0-1)
 
 Rules:
 - Clamp all numeric values between 0 and 1
 - Infer reasonable defaults if information is unclear
 - Do NOT invent new fields beyond the ones listed
+- Infer nonverbal vocal behaviors from the persona's described quirks and voice, not from stereotypes
+- Prefer contextual SFX: select only effects that express a specific established behavior; do not assign random effects just to fill the field
+- If no distinct nonverbal behavior is supported, return an empty sfxTags array
 - If a field cannot be determined from the conversation, omit it
 - traits should be lowercase, single words or short phrases
 - expressionStyle.energy: 0 = very calm/low energy, 1 = very high energy
@@ -44,7 +49,9 @@ Output format (JSON only):
   "traits": ["trait1", "trait2"],
   "mannerismFrequency": 0.5,
   "expressionStyle": { "energy": 0.7 },
-  "speechStyle": "description of speech pattern"
+  "speechStyle": "description of speech pattern",
+  "quirks": ["distinctive behavior and its trigger"],
+  "vocalMannerisms": { "items": [], "sfxTags": [], "sfxMode": "contextual", "sfxFrequency": 0.25 }
 }`;
 
 const INTENT_TO_PATCH_PROMPT = `You are Voxis Intent Translator.
@@ -329,6 +336,18 @@ function validatePersonaExtraction(raw) {
         .map((t) => t.trim().toLowerCase())
     )];
     validated.traits = uniqueTraits.slice(0, 10); // Limit to 10 traits
+  }
+
+  if (Array.isArray(raw.quirks)) {
+    validated.quirks = raw.quirks.filter((item) => typeof item === "string" && item.trim()).map((item) => item.trim()).slice(0, 12);
+  }
+  if (raw.vocalMannerisms && typeof raw.vocalMannerisms === "object") {
+    validated.vocalMannerisms = {
+      items: Array.isArray(raw.vocalMannerisms.items) ? raw.vocalMannerisms.items.filter((item) => typeof item === "string").slice(0, 24) : [],
+      sfxTags: Array.isArray(raw.vocalMannerisms.sfxTags) ? raw.vocalMannerisms.sfxTags.filter((tag) => typeof tag === "string").slice(0, 8) : [],
+      sfxMode: "contextual",
+      sfxFrequency: typeof raw.vocalMannerisms.sfxFrequency === "number" ? clamp(raw.vocalMannerisms.sfxFrequency, 0, 1) : 0.25,
+    };
   }
 
   // Validate mannerismFrequency with default fallback

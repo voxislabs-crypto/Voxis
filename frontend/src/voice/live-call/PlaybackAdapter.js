@@ -6,6 +6,7 @@
 // order. An AudioContext is not used: a suspended context skips buffers whose
 // start time is already in the past, so the reply ends with no sound.
 
+import { beginClipPlayback, releaseBlobUrlLater, srcMatches } from "../clipPlayback.js";
 import { emitVoiceStage, voiceMonotonicNow } from "./voiceTelemetry.js";
 import { VOICE_TURN_QUEUE_CAPACITY } from "./voiceTurnStreamContract.js";
 
@@ -22,14 +23,7 @@ function defaultCreateAudioElement() {
 }
 
 function srcIs(audio, url) {
-  if (!audio || !url) {
-    return false;
-  }
-  if (audio.src === url) {
-    return true;
-  }
-  const attribute = typeof audio.getAttribute === "function" ? audio.getAttribute("src") : "";
-  return attribute === url;
+  return srcMatches(audio, url);
 }
 
 const PLAY_START_TIMEOUT_MS = 8000;
@@ -73,6 +67,7 @@ export function createLiveCallPlaybackAdapter({
   let watchdogAudio = null;
   let watchdogListener = null;
   let sfxTimeUpdateHandler = null;
+  let cancelClipStart = null;
   const closedTurns = [];
   const capacityWaiters = [];
 
@@ -136,6 +131,8 @@ export function createLiveCallPlaybackAdapter({
   }
 
   function clearClipTimers() {
+    cancelClipStart?.();
+    cancelClipStart = null;
     clearHandle(startTimer);
     startTimer = null;
     clearHandle(watchdogTimer);
@@ -194,36 +191,6 @@ export function createLiveCallPlaybackAdapter({
       }
     }
     return audioElement;
-  }
-
-  function prepareClip(audio, url, playbackRate) {
-    audio.onended = null;
-    audio.onplaying = null;
-    audio.ontimeupdate = null;
-    try {
-      audio.pause();
-    } catch {
-      /* not playing yet */
-    }
-    // The first file leaves the element ended. play() on that state resolves
-    // without starting the next file and without firing ended again, so the
-    // mic never reopens. Reset, then assign the new file. Do not set src to
-    // "" — Chrome treats that as the current page and errors the element.
-    try {
-      audio.removeAttribute?.("src");
-    } catch {
-      /* ignore */
-    }
-    try {
-      audio.load?.();
-    } catch {
-      /* ignore */
-    }
-    audio.muted = false;
-    audio.volume = 1;
-    audio.preload = "auto";
-    audio.src = url;
-    audio.playbackRate = playbackRate;
   }
 
   function haltElement() {
@@ -316,12 +283,13 @@ export function createLiveCallPlaybackAdapter({
     const clip = ++clipSerial;
     let heard = false;
     let clipFinished = false;
+    let endedRetries = 0;
     let lastWatchdogPosition = 0;
     clearClipTimers();
-    prepareClip(audio, url, playbackRate);
     const sfxEvents = Array.isArray(currentSegment?.sfxTimeline) ? currentSegment.sfxTimeline : [];
     const playedSfx = new Set();
     const checkSfxTimeline = (atEnd = false) => {
+      if (audio.__voxisPriming) return;
       const duration = Number(audio.duration);
       const currentTime = Number(audio.currentTime) || 0;
       for (let index = 0; index < sfxEvents.length; index += 1) {
@@ -344,12 +312,6 @@ export function createLiveCallPlaybackAdapter({
         }
       }
     };
-    if (sfxEvents.length > 0) {
-      sfxTimeUpdateHandler = () => checkSfxTimeline(false);
-      audio.ontimeupdate = sfxTimeUpdateHandler;
-      checkSfxTimeline(false);
-    }
-
     const finishClip = () => {
       if (clipFinished || clip !== clipSerial || token !== playToken) {
         return;
@@ -360,7 +322,9 @@ export function createLiveCallPlaybackAdapter({
       clearClipTimers();
       if (currentSegment) onSegmentDelivered?.(currentSegment);
       endOfPlayback(turnIdValue);
-      revokeUrl(url);
+      // The element may still be holding this blob while the next sentence
+      // is assigned. Revoke only after it has moved on.
+      releaseBlobUrlLater(url, () => srcIs(audio, url));
     };
 
     const armWatchdog = () => {
@@ -421,6 +385,7 @@ export function createLiveCallPlaybackAdapter({
     };
 
     audio.onplaying = () => {
+      if (audio.__voxisPriming) return;
       if (clip === clipSerial && token === playToken) {
         heard = true;
       }
@@ -429,88 +394,109 @@ export function createLiveCallPlaybackAdapter({
       // An ended event left over from the previous sentence arrives before
       // this file has started. Acting on it used to consume the only end,
       // so the real clip never finished and the mic stayed closed.
+      // The muted open also seeks back to 0; an ended from that pass is not
+      // the sentence finishing.
+      if (audio.__voxisPriming) return;
       if (clip !== clipSerial || token !== playToken || !heard) {
         return;
       }
       finishClip();
     };
 
-    const attemptPlay = (attempt) => {
-      if (token !== playToken || !playing || disposed || clip !== clipSerial) {
+    const noteStarted = () => {
+      clearHandle(startTimer);
+      startTimer = null;
+      if (token !== playToken || clip !== clipSerial || clipFinished) {
+        return false;
+      }
+      heard = true;
+      onAudibleStart?.();
+      emitStageEvent({
+        event: "voice.stage",
+        turnId: turnIdValue,
+        stage: "playback.play",
+        durationMs: voiceMonotonicNow() - startedAt,
+        outcome: "success",
+      });
+      return true;
+    };
+
+    const failStart = (error) => {
+      clearHandle(startTimer);
+      startTimer = null;
+      if (token !== playToken || clip !== clipSerial || clipFinished) {
         return;
       }
-      heard = false;
-      clearHandle(startTimer);
-      startTimer = scheduleStall?.(() => {
-        startTimer = null;
-        if (token !== playToken || clip !== clipSerial || heard || clipFinished) {
+      failPlayback(error, playToken, turnIdValue, startedAt);
+    };
+
+    // play() is inside beginClipPlayback, after this file's own canplay and
+    // after a non-zero playhead has seeked back to 0. A rejected play does
+    // not finish the sentence.
+    clearHandle(startTimer);
+    startTimer = scheduleStall?.(() => {
+      startTimer = null;
+      if (token !== playToken || clip !== clipSerial || heard || clipFinished) {
+        return;
+      }
+      failPlayback(new Error("The reply audio did not start."), playToken, turnIdValue, startedAt);
+    }, PLAY_START_TIMEOUT_MS) ?? null;
+    cancelClipStart = beginClipPlayback(audio, url, {
+      playbackRate,
+      isCurrent: () => token === playToken && playing && !disposed && clip === clipSerial,
+      onResolved: () => {
+        if (!noteStarted()) return;
+        if (audio.ended && Number(audio.currentTime) > 0) {
+          finishClip();
           return;
         }
-        failPlayback(new Error("The reply audio did not start."), playToken, turnIdValue, startedAt);
-      }, PLAY_START_TIMEOUT_MS) ?? null;
-      let pending;
-      try {
-        pending = audio.play();
-      } catch (error) {
-        clearHandle(startTimer);
-        startTimer = null;
-        failPlayback(error, playToken, turnIdValue, startedAt);
-        return;
-      }
-      Promise.resolve(pending).then(
-        () => {
-          clearHandle(startTimer);
-          startTimer = null;
-          if (token !== playToken || clip !== clipSerial || clipFinished) {
-            return;
+        // play() resolved but the element is still the previous file's
+        // ended state, so this sentence would never reach a real end.
+        if (audio.ended && endedRetries < 1) {
+          endedRetries += 1;
+          try {
+            audio.load?.();
+          } catch {
+            /* ignore */
           }
-          heard = true;
-          onAudibleStart?.();
-          emitStageEvent({
-            event: "voice.stage",
-            turnId: turnIdValue,
-            stage: "playback.play",
-            durationMs: voiceMonotonicNow() - startedAt,
-            outcome: "success",
-          });
-          if (audio.ended && Number(audio.currentTime) > 0) {
-            finishClip();
-            return;
-          }
-          // play() resolved but the element is still the previous file's
-          // ended state, so this sentence would never reach a real end.
-          if (audio.ended && attempt < 1) {
+          scheduleRetry?.(() => {
+            if (token !== playToken || !playing || disposed || clip !== clipSerial) return;
+            heard = false;
+            let pending;
             try {
-              audio.load?.();
-            } catch {
-              /* ignore */
+              pending = audio.play();
+            } catch (error) {
+              failStart(error);
+              return;
             }
-            scheduleRetry?.(() => attemptPlay(attempt + 1));
-            return;
-          }
-          if (audio.ended) {
-            failPlayback(new Error("The reply audio did not start."), playToken, turnIdValue, startedAt);
-            return;
-          }
-          armWatchdog();
-        },
-        (error) => {
-          clearHandle(startTimer);
-          startTimer = null;
-          if (token !== playToken || clip !== clipSerial || clipFinished) {
-            return;
-          }
-          // A src change in the same turn rejects play() once. The file is
-          // still the sentence we asked for, so start it again.
-          if (error?.name === "AbortError" && attempt < 2 && srcIs(audio, url)) {
-            scheduleRetry?.(() => attemptPlay(attempt + 1));
-            return;
-          }
-          failPlayback(error, playToken, turnIdValue, startedAt);
-        },
-      );
-    };
-    attemptPlay(0);
+            Promise.resolve(pending).then(
+              () => {
+                if (token !== playToken || clip !== clipSerial || clipFinished) return;
+                if (audio.ended) {
+                  failStart(new Error("The reply audio did not start."));
+                  return;
+                }
+                heard = true;
+                armWatchdog();
+              },
+              (error) => failStart(error),
+            );
+          });
+          return;
+        }
+        if (audio.ended) {
+          failStart(new Error("The reply audio did not start."));
+          return;
+        }
+        armWatchdog();
+      },
+      onRejected: (error) => failStart(error),
+    });
+    if (sfxEvents.length > 0) {
+      sfxTimeUpdateHandler = () => checkSfxTimeline(false);
+      audio.ontimeupdate = sfxTimeUpdateHandler;
+      checkSfxTimeline(false);
+    }
   }
 
   function pump() {

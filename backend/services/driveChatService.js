@@ -98,10 +98,13 @@ function isWebAddress(value) {
 export function messageMayNeedDrive(latest, earlier = "") {
   const current = String(latest || "");
   if (DRIVE_WORD.test(current) || DRIVE_LETTER.test(current)) return true;
-  if (DRIVE_LETTER.test(earlier) && /\b(it|that|those|them|the file|the folder|the project|the readme)\b/i.test(current)) {
-    return true;
-  }
-  return false;
+  if (!DRIVE_LETTER.test(earlier)) return false;
+
+  // A follow-up may inherit a path only when the user explicitly names the
+  // referenced filesystem object. Generic pronouns must not activate routing.
+  const namesPriorObject = /\b(?:that|this|the)\s+(?:file|folder|directory|project|repo(?:sitory)?|readme|path)\b/i.test(current);
+  const asksAboutPriorObject = /\b(?:what about|what does|what is in|what's in|read|open|list|show|inspect|check|review|summari[sz]e|explain|tell me about|look at|find|search)\b/i.test(current);
+  return namesPriorObject && asksAboutPriorObject;
 }
 
 function latestUserText(messages) {

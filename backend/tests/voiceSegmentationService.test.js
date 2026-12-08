@@ -25,6 +25,25 @@ describe("voiceSegmentationService", () => {
         };
       }
 
+      if (command === "python" || command === "python3") {
+        return {
+          stdout: JSON.stringify({
+            available: true,
+            method: "test",
+            medianF0Hz: 145,
+            pitchRangeSemitones: 3.2,
+            pitchContour: "rising",
+            voicedRatio: 0.82,
+            medianEnergyDb: -19,
+            energyRangeDb: 11,
+            estimatedSyllablesPerSecond: 4.8,
+            confidence: 0.91,
+            spectralCentroidHz: 2300,
+          }),
+          stderr: "",
+        };
+      }
+
       if (command === "ffmpeg" && args.includes("silencedetect=noise=-30dB:d=0.30")) {
         return {
           stdout: "",
@@ -68,7 +87,10 @@ describe("voiceSegmentationService", () => {
     expect(result.representatives.length).toBeGreaterThan(0);
     expect(result.representatives[0].clipFile).toContain("clip-");
     expect(result.representatives[0].voiceBand).toBeDefined();
-    expect(result.analysis.averagePitch).toBeGreaterThan(0);
+    expect(result.analysis.averagePitch).toBeCloseTo(145, 0);
+    expect(result.analysis.acoustic.available).toBe(true);
+    expect(result.analysis.acoustic.pitchContour).toBe("rising");
+    expect(result.analysis.acoustic.estimatedSyllablesPerSecond).toBeCloseTo(4.8, 1);
     expect(createdClips.size).toBeGreaterThan(0);
 
     await fs.rm(path.resolve(process.cwd(), "voice-samples", "persona-42"), { recursive: true, force: true });

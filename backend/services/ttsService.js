@@ -119,10 +119,10 @@ export const TTS_ENGINE_CAPABILITIES = Object.freeze({
     identityFallback: true,
   }),
   fish: Object.freeze({
-    label: "Fish Audio",
+    label: "Fish Audio", // prosody text shaping enabled
     nativeControls: ["speed"],
-    textShaping: false,
-    emphasis: false,
+    textShaping: true,
+    emphasis: true,
     identityFallback: false,
   }),
 });
@@ -159,6 +159,9 @@ function buildTtsResponseCacheKey({ personality, text, voiceProfile, speechHint,
     moodState: personality?.moodState ?? null,
     expressionStyle: personality?.expressionStyle ?? null,
     vocalMannerisms: personality?.vocalMannerisms ?? null,
+    prosodyTemplate: personality?.prosodyTemplate ?? null,
+    voiceSampleAnalysis: personality?.voiceSampleAnalysis ?? null,
+    prosodyUpdatedAt: personality?.prosodyUpdatedAt ?? null,
     text: String(text || "").trim(),
     speechHint: String(speechHint || "").trim(),
     directedText: String(directedText || "").trim(),
@@ -1192,13 +1195,13 @@ export function prepareSpeechSynthesis({ personality, text, voiceProfile, speech
   
   // Collect explicit markers with progress first (from original positions)
   const explicitMarkers = [];
-  const markerRegex = /(?:<pause\s*=\s*(\d+(?:\.\d+)?)s>\s*)?\[SFX:([a-zA-Z0-9_-]+)\](?:\s*<pause\s*=\s*(\d+(?:\.\d+)?)s>)?\s*/gi;
+  const markerRegex = /(?:<pause\s*=\s*(\d+(?:\s*\.\s*\d+)?)s?>\s*)?\[SFX:([a-zA-Z0-9_-]+)\](?:\s*<pause\s*=\s*(\d+(?:\s*\.\s*\d+)?)s?>)?\s*/gi;
   let m;
   while ((m = markerRegex.exec(originalForMarkers)) !== null) {
     const tag = m[2];
     const pos = m.index;
     const progress = Math.min(0.98, Math.max(0.02, pos / origLen));
-    const pauseSeconds = Number(m[1] ?? m[3]);
+    const pauseSeconds = Number(String(m[1] ?? m[3] ?? "").replace(/\s+/g, ""));
     const pauseBeforeMs = m[1] === undefined && m[3] === undefined
       ? 0
       : Math.min(2000, Math.max(0, Math.round(pauseSeconds * 1000)));
@@ -1282,7 +1285,7 @@ function prepareEngineInput({ engine, text, voiceProfile, prosodyEnvelope }) {
   const profile = { ...voiceProfile };
   let synthesisText = text;
 
-  if (capabilities.textShaping && ["cloud", "cartesia", "piper"].includes(engine)) {
+  if (capabilities.textShaping && ["cloud", "cartesia", "piper", "fish"].includes(engine)) {
     const providerEnvelope = prosodyEnvelope?.provider?.[engine] || {};
     synthesisText = applyGenericProsodyText(text, prosodyEnvelope, {
       phrasing: String(providerEnvelope.phrasing || prosodyEnvelope?.phrasing || "balanced"),
@@ -1598,7 +1601,7 @@ async function generateCloudSpeechAudio({ personality, text, voiceProfile, speec
       instructions: [
         `Speak as ${personality.name}.`,
         personality.speechStyle || "Maintain the saved character tone.",
-        buildEmotionalVoiceInstruction(mood),
+        buildEmotionalVoiceInstruction(mood, personality),
         voiceProfile.cloudInstructions || "",
         speechHint || "",
         personality.researchSummary || "",
@@ -2098,6 +2101,26 @@ function isElevenLabsConfigured() {
   return Boolean(getElevenLabsConfig().apiKey);
 }
 
+export function buildElevenLabsVoiceSettings(voiceProfile = {}, model = "") {
+  const normalizedModel = String(model || "").trim().toLowerCase();
+  const supportsStyle = !/(?:^|[_-])v4(?:$|[_-])/.test(normalizedModel);
+  const supportsSpeed = !/(?:^|[_-])v[34](?:$|[_-])/.test(normalizedModel);
+  const settings = {
+    stability: Math.min(1, Math.max(0, Number(voiceProfile?.stability ?? 0.5))),
+    similarity_boost: Math.min(1, Math.max(0, Number(voiceProfile?.similarityBoost ?? 0.75))),
+    use_speaker_boost: true,
+  };
+
+  if (supportsStyle) {
+    settings.style = Math.min(1, Math.max(0, Number(voiceProfile?.style ?? 0.5)));
+  }
+  if (supportsSpeed) {
+    settings.speed = Math.min(1.2, Math.max(0.7, Number(voiceProfile?.rate) || 1));
+  }
+
+  return settings;
+}
+
 async function generateElevenLabsSpeechAudio({ text, voiceProfile, signal = null }) {
   const config = getElevenLabsConfig();
   const voiceId = String(voiceProfile?.elevenLabsVoiceId || config.voiceId).trim();
@@ -2110,10 +2133,7 @@ async function generateElevenLabsSpeechAudio({ text, voiceProfile, signal = null
     throw error;
   }
 
-  const stability = Math.min(1, Math.max(0, Number(voiceProfile?.stability ?? 0.5)));
-  const similarityBoost = Math.min(1, Math.max(0, Number(voiceProfile?.similarityBoost ?? 0.75)));
-  const style = Math.min(1, Math.max(0, Number(voiceProfile?.style ?? 0.5)));
-
+  const voiceSettings = buildElevenLabsVoiceSettings(voiceProfile, model);
   let response;
   try {
     response = await fetchWithTimeoutRetry(
@@ -2128,12 +2148,7 @@ async function generateElevenLabsSpeechAudio({ text, voiceProfile, signal = null
         body: JSON.stringify({
           text,
           model_id: model,
-          voice_settings: {
-            stability,
-            similarity_boost: similarityBoost,
-            style,
-            use_speaker_boost: true,
-          },
+          voice_settings: voiceSettings,
         }),
         signal,
       },
@@ -2436,6 +2451,9 @@ function buildSpeechAliasCacheKey({ personality, text, engine, voiceId, model })
     engine: String(engine || "").trim().toLowerCase(),
     voiceId: String(voiceId || ""),
     model: String(model || ""),
+    prosodyTemplate: personality?.prosodyTemplate ?? null,
+    voiceSampleAnalysis: personality?.voiceSampleAnalysis ?? null,
+    prosodyUpdatedAt: personality?.prosodyUpdatedAt ?? null,
     text: String(text || "").trim(),
   });
 }

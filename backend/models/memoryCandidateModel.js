@@ -14,9 +14,13 @@ export function buildMemoryCandidateDuplicateHash({ targetType, targetId, memory
 
 export function getMemoryCandidate(candidateId, database = db) {
   if (typeof candidateId !== "string" || !candidateId.trim()) return null;
-  return database.prepare(`
+  const row = database.prepare(`
     SELECT * FROM memory_candidates WHERE candidateId = ?
   `).get(candidateId) || null;
+  if (!row) return null;
+  let affectSnapshot = null;
+  try { affectSnapshot = row.affectSnapshotJson ? JSON.parse(row.affectSnapshotJson) : null; } catch { affectSnapshot = null; }
+  return { ...row, affectSnapshot };
 }
 
 export function findMemoryCandidateDuplicate(candidate, database = db) {
@@ -46,9 +50,9 @@ export function insertMemoryCandidate(input, database = db) {
     INSERT INTO memory_candidates (
       candidateId, targetType, targetId, content, normalizedContent, memoryType,
       importance, sourceModality, sourceTurnId, extractorName, extractorVersion,
-      confidence, provenanceClass, evidenceSummary, lifecycleStatus,
+      confidence, provenanceClass, evidenceSummary, affectSnapshotJson, lifecycleStatus,
       promotedMemoryId, retryCount, lastError, createdAt, resolvedAt, duplicateHash
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `).run(
     candidate.candidateId,
     candidate.targetType,
@@ -64,6 +68,7 @@ export function insertMemoryCandidate(input, database = db) {
     candidate.confidence,
     candidate.provenanceClass,
     candidate.evidenceSummary,
+    candidate.affectSnapshot ? JSON.stringify(candidate.affectSnapshot) : "",
     candidate.lifecycleStatus,
     candidate.promotedMemoryId,
     candidate.retryCount,

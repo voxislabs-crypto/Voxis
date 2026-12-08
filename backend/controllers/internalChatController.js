@@ -8,7 +8,7 @@ import {
 } from "../models/chatModel.js";
 import { getPersonalityById } from "../models/personalityModel.js";
 import { getUserById } from "../models/userModel.js";
-import { getRelevantPersonalityMemory } from "../models/memoryModel.js";
+import { getRelevantPersonalityMemory, recordPersonalityMemoryRetrievalAudit } from "../models/memoryModel.js";
 import { getRelevantUserMemory } from "../models/userMemoryModel.js";
 import {
   buildPersonaPromptPackage,
@@ -401,6 +401,14 @@ export async function prepareInternalChatTurn(req) {
       })
       : Promise.resolve([]),
   ]);
+  recordPersonalityMemoryRetrievalAudit({
+    personalityId,
+    userId: moodUserId,
+    turnId,
+    source: req.isVoiceTurn === true ? "voice" : "text",
+    queryText,
+    memories: memoryFacts,
+  });
   if (!moodUserId) {
     turnPerformance.record("userMemoryRetrieval", 0, { invocationCount: 0 });
   }
@@ -514,7 +522,10 @@ export async function prepareInternalChatTurn(req) {
   const llmMessages = buildInternalChatMessages({
     prompt: promptPackage.prompt,
     extraContext,
-    moodFragment: moodToPromptFragment(moodState, moodBaseline),
+    moodFragment: moodToPromptFragment(moodState, moodBaseline, undefined, {
+      personality,
+      message: queryText,
+    }),
     userMemorySection: buildUserMemoryPromptSection(userMemoryFacts),
     visualMemorySection: [
       buildVisualMemoryPromptSection(visualObservations),
@@ -681,6 +692,10 @@ export function persistAdvancedChatTurn(prepared, text) {
 }
 
 export function finishAdvancedChatTurn(prepared, reply, userMessageId, assistantMessageId) {
+  // Delivery may complete in a later ACK request. Resolve immutable turn identity
+  // and affect from persisted fields; never consult mutable current mood here.
+  const sourceTurnId = prepared?.sourceTurnId || prepared?.canonicalTurn?.turn?.turnId || prepared?.turnId || null;
+  const affectSnapshot = prepared?.affectSnapshot || prepared?.moodState || prepared?.canonicalTurn?.context?.affect?.mood || null;
   setImmediate(() => {
     embedChatMessageAsync(userMessageId, prepared.queryText).catch((err) => {
       console.warn("[InternalChat] message embedding failed (non-fatal)", {
@@ -703,7 +718,7 @@ export function finishAdvancedChatTurn(prepared, reply, userMessageId, assistant
           userId: prepared.moodUserId,
           message: prepared.queryText,
           sourceModality: "voice",
-          sourceTurnId: prepared.canonicalTurn?.turn?.turnId || null,
+          sourceTurnId,
         });
       } catch (error) {
         console.warn("[InternalChat] user memory extraction failed (non-fatal)", {
@@ -722,7 +737,8 @@ export function finishAdvancedChatTurn(prepared, reply, userMessageId, assistant
         assistantReply: reply,
         existingFacts: prepared.memoryFacts,
         sourceModality: "voice",
-        sourceTurnId: prepared.canonicalTurn?.turn?.turnId || null,
+        sourceTurnId,
+        affectSnapshot,
       }).catch((error) => {
         console.warn("[internal-chat] memory extraction failed (non-fatal)", {
           personalityId: prepared.personalityId,

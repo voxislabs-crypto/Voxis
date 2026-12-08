@@ -1,3 +1,5 @@
+import { interpretPersonaEmotion } from "./personaEmotionInterpretation.js";
+
 function clamp(value, min, max) {
   return Math.max(min, Math.min(max, value));
 }
@@ -76,11 +78,12 @@ const EMOTION_FAMILY_MAP = {
   "softened playfulness": "Speak with playful lightness. Warm and a little mischievous.",
 };
 
-export function buildEmotionalVoiceInstruction(mood = {}) {
+export function buildEmotionalVoiceInstruction(mood = {}, personality = {}) {
   const state = mood?.emotionalState;
   if (!state?.active || Number(state?.intensity || 0) < 1) return "";
 
-  const family  = String(state.emotionFamily || "").toLowerCase();
+  const interpreted = interpretPersonaEmotion({ mood, personality });
+  const family  = String(state.emotionFamily || interpreted.emotion || "").toLowerCase();
   const signal  = String(state.signal || "").toLowerCase();
   const intensity = Number(state.intensity || 0);
 

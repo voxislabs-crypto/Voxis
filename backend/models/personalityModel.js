@@ -144,6 +144,7 @@ function normalizeRow(row) {
         frequency: Number(raw.frequency ?? 0.15),
         items: Array.isArray(raw.items) ? raw.items : [],
         sfxTags: Array.isArray(raw.sfxTags) ? raw.sfxTags : [],
+        sfxMode: raw.sfxMode === "contextual" ? "contextual" : "random",
         sfxFrequency: Number.isFinite(Number(raw.sfxFrequency)) ? Number(raw.sfxFrequency) : 0.25,
         sfxPlacement: raw.sfxPlacement || "random",
         sfxEarlyOffset: Number.isFinite(Number(raw.sfxEarlyOffset)) ? Number(raw.sfxEarlyOffset) : 0.2,

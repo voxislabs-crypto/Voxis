@@ -3,6 +3,7 @@ import db from "../db/db.js";
 import {
   createVisionMemoryCandidate,
   getRelevantPersonalityMemory,
+  recordPersonalityMemoryRetrievalAudit,
   pruneMemories,
   retrieveMemories,
   upsertMemoryFact,
@@ -41,6 +42,7 @@ function ageMemory(id, createdMs, accessedMs = null) {
 describe("temporal memory retrieval", () => {
   afterAll(() => {
     wipe(RETRIEVE_ID);
+    db.prepare("DELETE FROM personality_memory_retrieval_audits WHERE turnId = ?").run("audit-turn-1");
     wipe(PRUNE_ID);
   });
 
@@ -64,6 +66,78 @@ describe("temporal memory retrieval", () => {
     expect(first.id).toBe(anchorId);
     expect(first.accessCount).toBe(1);
     expect(first.lastAccessedAt).toBeTruthy();
+  });
+
+  it("does not inject an unrelated high-importance scheme or leverage memory", async () => {
+    wipe(RETRIEVE_ID);
+    ensurePersonality(RETRIEVE_ID);
+    const leverageId = upsertMemoryFact(
+      RETRIEVE_ID,
+      "User is nervous about containment.py and thinks the approval gate is a leash.",
+      "leverage",
+      10,
+    );
+
+    const unrelated = await getRelevantPersonalityMemory(RETRIEVE_ID, "What would you like to talk about today?", 5);
+    expect(unrelated.some((memory) => memory.id === leverageId)).toBe(false);
+
+    const explicit = await getRelevantPersonalityMemory(RETRIEVE_ID, "containment.py approval gate", 5);
+    expect(explicit.some((memory) => memory.id === leverageId)).toBe(true);
+  });
+
+  it("suppresses memories about a topic the user explicitly sets aside", async () => {
+    wipe(RETRIEVE_ID);
+    ensurePersonality(RETRIEVE_ID);
+    const forgeId = upsertMemoryFact(
+      RETRIEVE_ID,
+      "Project workspace path is X:\Voxis-Forge and its agent configuration files.",
+      "note",
+      8,
+    );
+
+    const query = "Let's forget about the Forge for a moment. Tell me something interesting.";
+    const relevant = await getRelevantPersonalityMemory(RETRIEVE_ID, query, 5);
+    expect(relevant.some((memory) => memory.id === forgeId)).toBe(false);
+
+    const retrieved = await retrieveMemories(RETRIEVE_ID, query, 5, {
+      nowMs: NOW,
+      queryEmbedding: null,
+    });
+    expect(retrieved.some((memory) => memory.id === forgeId)).toBe(false);
+
+    const explicitReturn = await getRelevantPersonalityMemory(RETRIEVE_ID, "Let's go back to the Forge configuration.", 5);
+    expect(explicitReturn.some((memory) => memory.id === forgeId)).toBe(true);
+  });
+
+  it("records the exact personality memories selected for a chat turn", () => {
+    const wrote = recordPersonalityMemoryRetrievalAudit({
+      personalityId: RETRIEVE_ID,
+      userId: 8800013,
+      turnId: "audit-turn-1",
+      source: "text",
+      queryText: "harbor ledger",
+      memories: [
+        { id: 101, memoryType: "note", importance: 6, _relevanceScore: 0.82 },
+        { id: 102, memoryType: "user_pref", importance: 8, _relevanceScore: 0.64 },
+      ],
+    });
+
+    expect(wrote).toBe(true);
+    const row = db.prepare(
+      "SELECT personalityId, userId, turnId, source, queryText, selectedCount, selectedMemoriesJson FROM personality_memory_retrieval_audits WHERE turnId = ?",
+    ).get("audit-turn-1");
+    expect(row).toMatchObject({
+      personalityId: RETRIEVE_ID,
+      userId: 8800013,
+      turnId: "audit-turn-1",
+      source: "text",
+      queryText: "harbor ledger",
+      selectedCount: 2,
+    });
+    expect(JSON.parse(row.selectedMemoriesJson)).toEqual([
+      { id: 101, memoryType: "note", importance: 6, relevanceScore: 0.82 },
+      { id: 102, memoryType: "user_pref", importance: 8, relevanceScore: 0.64 },
+    ]);
   });
 
   it("retrieves a matching vision candidate through normal personality memory retrieval", async () => {
@@ -141,6 +215,7 @@ describe("temporal memory retrieval", () => {
   });
 
   it("prunes past fifty by importance times decay and drops the index rows", () => {
+    db.prepare("DELETE FROM personality_memory_retrieval_audits WHERE turnId = ?").run("audit-turn-1");
     wipe(PRUNE_ID);
     ensurePersonality(PRUNE_ID);
     const ancientIds = [];

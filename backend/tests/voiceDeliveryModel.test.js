@@ -25,6 +25,8 @@ const delivery = { turnId: "turn-1", ownerId: 7 };
 const prepared = {
   personality: { id: 1 }, personalityId: 1, queryText: "Hello",
   memoryFacts: [], moodUserId: 7, advanceMood: true,
+  canonicalTurn: { turn: { turnId: "turn-1" } },
+  moodState: { valence: 0.2, arousal: 0.3, dominance: 0.4, affectUpdatedAt: "2026-12-07T06:00:00.000Z" },
 };
 const messages = () => db.prepare("SELECT role, content, deliveryStatus FROM chat_messages ORDER BY id").all();
 const turnStatus = () => db.prepare("SELECT turnStatus, prepared, generatedText FROM voice_delivery_turns WHERE turnId = 'turn-1'").get();
@@ -35,6 +37,24 @@ beforeEach(() => {
 });
 
 describe("voice delivery history", () => {
+  it("retains canonical turn identity and the VAD snapshot through delivery persistence", () => {
+    const persisted = JSON.parse(turnStatus().prepared);
+    expect(persisted.canonicalTurn.turn.turnId).toBe("turn-1");
+    expect(persisted.sourceTurnId).toBe("turn-1");
+    expect(persisted.affectSnapshot).toMatchObject({ valence: 0.2, arousal: 0.3, dominance: 0.4 });
+    expect(persisted.moodState).toMatchObject({ valence: 0.2, arousal: 0.3, dominance: 0.4 });
+  });
+
+  it("returns the retained turn identity and affect after acknowledged delivery completes", () => {
+    store.addSegment({ ...delivery, index: 0, text: "Done." });
+    store.acknowledge({ ...delivery, index: 0 });
+    const completed = store.generationComplete({ ...delivery, text: "Done." });
+    expect(completed.prepared.canonicalTurn.turn.turnId).toBe("turn-1");
+    expect(completed.prepared.sourceTurnId).toBe("turn-1");
+    expect(completed.prepared.affectSnapshot).toMatchObject({ valence: 0.2, arousal: 0.3, dominance: 0.4 });
+    expect(completed.prepared.moodState).toMatchObject({ valence: 0.2, arousal: 0.3, dominance: 0.4 });
+  });
+
   it("writes a complete reply only after all segments are acknowledged", () => {
     store.addSegment({ ...delivery, index: 0, text: "First sentence." });
     store.addSegment({ ...delivery, index: 1, text: "Second sentence." });

@@ -18,3 +18,10 @@ export function sfxPauseBeforeMs(event) {
   if (!Number.isFinite(duration)) return 0;
   return Math.min(2000, Math.max(0, Math.round(duration)));
 }
+
+// Inline, throughout, and leading cues pause the voice so the effect is not
+// mixed on top of the words. A cue marked after the line waits until speech ends.
+export function shouldInterruptSpeechForSfx(event) {
+  const position = String(event?.position || "inline").trim().toLowerCase();
+  return position !== "after";
+}

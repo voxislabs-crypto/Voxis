@@ -31,6 +31,8 @@ function job(id) {
   return {
     personalityId: id,
     seatId: "gpt",
+    roundId: `round-${id}`,
+    topic: "batch topic",
     councilText: `Council on "batch": outcome ${id}`,
     notes: id === 1 ? ["extra note"] : [],
     nextMood: id === 1 ? { valence: 0.2, arousal: 0, dominance: 0 } : null,
@@ -94,6 +96,16 @@ describe("round write queue", () => {
 
     expect(transaction).toHaveBeenCalledTimes(1);
     expect(upsertMemoryFact).toHaveBeenCalledTimes(4);
+    expect(upsertMemoryFact.mock.calls[0][4]).toEqual(expect.objectContaining({
+      sourceType: "council_round",
+      sourceRef: "round-1",
+      metadata: expect.objectContaining({
+        origin: "council_generated",
+        provenanceClass: "inferred",
+        artifactType: "council_outcome",
+      }),
+    }));
+    expect(upsertMemoryFact.mock.calls[1][4].metadata.artifactType).toBe("council_note");
     expect(updateMoodState).toHaveBeenCalledTimes(1);
     expect(getLastRoundFlush()).toEqual({ count: 3, transaction: true });
   });

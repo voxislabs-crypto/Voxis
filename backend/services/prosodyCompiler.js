@@ -10,7 +10,7 @@ function asNumber(value, fallback = 0) {
   return Number.isFinite(parsed) ? parsed : fallback;
 }
 
-function detectPhrasing({ cadenceLabel, arousal, speechHint }) {
+function detectPhrasing({ cadenceLabel, contourLabel, arousal, speechHint }) {
   const hint = String(speechHint || "").toLowerCase();
   if (/(staccato|chop|rapid|hype|aggressive)/.test(hint)) {
     return "bursty";
@@ -18,21 +18,48 @@ function detectPhrasing({ cadenceLabel, arousal, speechHint }) {
   if (/(calm|slow|deliberate|grave|cinematic)/.test(hint)) {
     return "measured";
   }
-  if (cadenceLabel === "rapid" || arousal >= 0.55) {
+  if (cadenceLabel === "rapid" || ["spiky", "variable"].includes(contourLabel) || arousal >= 0.55) {
     return "bursty";
   }
-  if (cadenceLabel === "deliberate" || arousal <= -0.35) {
+  if (cadenceLabel === "deliberate" || ["elongated", "falling"].includes(contourLabel) || arousal <= -0.35) {
     return "measured";
   }
   return "balanced";
 }
 
-function estimateConfidence({ hasTemplate, hasSamples, hasMood }) {
+function estimateConfidence({ hasTemplate, hasSamples, hasMood, hasAcoustic }) {
   let confidence = 0.2;
   if (hasTemplate) confidence += 0.35;
   if (hasSamples) confidence += 0.25;
   if (hasMood) confidence += 0.2;
+  if (hasAcoustic) confidence += 0.2;
   return clamp(confidence, 0, 1);
+}
+
+// Persona-derived baseline for profiles without reference audio. These are
+// authored delivery estimates, never reported as measured acoustic values.
+export function deriveSynthesizedProsodyBaseline(personality = {}) {
+  const profile = getSpeechProfile(personality);
+  const pacing = String(profile?.pacing || "balanced").toLowerCase();
+  const energy = String(profile?.energy || "medium").toLowerCase();
+  const pauseIntensity = clamp(asNumber(profile?.pauseIntensity, 0.35), 0, 1);
+  const tension = clamp(asNumber(profile?.tension, 0.2), 0, 1);
+  const cadenceLabel = ["fast", "rapid", "irregular"].includes(pacing)
+    ? "rapid"
+    : ["slow", "controlled", "deliberate"].includes(pacing) ? "deliberate" : "balanced";
+  const speechDensity = clamp(0.88 - pauseIntensity * 0.48, 0.35, 0.9);
+  const rhythmLabel = speechDensity > 0.72 ? "dense" : speechDensity < 0.56 ? "spaced" : "balanced";
+  const contour = pacing === "irregular" ? "variable" : pacing === "controlled" ? "falling" : pacing === "slow" ? "level" : "balanced";
+  const intensity = ["high", "energetic", "intense"].includes(energy) || tension >= 0.65
+    ? "high"
+    : ["low", "soft", "quiet"].includes(energy) || tension <= 0.12 ? "low" : "medium";
+  return {
+    origin: "synthesized",
+    cadence: { label: cadenceLabel, avgPauseSeconds: Number((0.16 + pauseIntensity * 0.48).toFixed(3)) },
+    rhythm: { label: rhythmLabel, speechDensity: Number(speechDensity.toFixed(3)) },
+    prosody: { contour, intensity },
+    confidence: 0.45,
+  };
 }
 
 function tokenizeLower(text) {
@@ -143,14 +170,30 @@ export function compileProsodyEnvelope({
   const template = personality?.prosodyTemplate && typeof personality.prosodyTemplate === "object"
     ? personality.prosodyTemplate
     : {};
+  const hasTemplate = Object.keys(template).length > 0;
+  const synthesizedBaseline = deriveSynthesizedProsodyBaseline(personality);
   const sampleAnalysis = personality?.voiceSampleAnalysis?.analysis && typeof personality.voiceSampleAnalysis.analysis === "object"
     ? personality.voiceSampleAnalysis.analysis
     : {};
 
-  const cadenceLabel = String(template?.cadence?.label || "balanced").toLowerCase();
-  const rhythmLabel = String(template?.rhythm?.label || "balanced").toLowerCase();
-  const avgPauseSeconds = asNumber(template?.cadence?.avgPauseSeconds, 0.28);
-  const speechDensity = asNumber(template?.rhythm?.speechDensity, asNumber(sampleAnalysis?.averageDensity, 0.64));
+  const acoustic = template?.acoustic && typeof template.acoustic === "object"
+    ? template.acoustic
+    : sampleAnalysis?.acoustic && typeof sampleAnalysis.acoustic === "object"
+      ? sampleAnalysis.acoustic
+      : {};
+  const hasAcoustic = acoustic.available === true;
+  const estimatedSpeechRate = asNumber(acoustic.estimatedSyllablesPerSecond, 0);
+  const pitchRangeSemitones = asNumber(acoustic.pitchRangeSemitones, 0);
+  const energyRangeDb = asNumber(acoustic.energyRangeDb, 0);
+  const measuredDensity = asNumber(sampleAnalysis?.averageDensity, NaN);
+  const cadenceValue = String(template?.cadence?.label || "").trim().toLowerCase();
+  const cadenceLabel = cadenceValue || (estimatedSpeechRate >= 6.2 ? "rapid" : estimatedSpeechRate > 0 && estimatedSpeechRate <= 3.2 ? "deliberate" : synthesizedBaseline.cadence.label);
+  const rhythmValue = String(template?.rhythm?.label || "").trim().toLowerCase();
+  const rhythmLabel = rhythmValue || (Number.isFinite(measuredDensity) ? measuredDensity > 0.78 ? "dense" : measuredDensity < 0.56 ? "spaced" : "balanced" : synthesizedBaseline.rhythm.label);
+  const contourLabel = String((hasAcoustic ? acoustic.pitchContour : "") || template?.prosody?.contour || synthesizedBaseline.prosody.contour).toLowerCase();
+  const extractedIntensity = String(template?.prosody?.intensity || synthesizedBaseline.prosody.intensity).toLowerCase();
+  const avgPauseSeconds = asNumber(template?.cadence?.avgPauseSeconds, synthesizedBaseline.cadence.avgPauseSeconds);
+  const speechDensity = asNumber(template?.rhythm?.speechDensity, Number.isFinite(measuredDensity) ? measuredDensity : synthesizedBaseline.rhythm.speechDensity);
   const arousal = asNumber(mood?.arousal, 0);
   const dominance = asNumber(mood?.dominance, 0);
   const styleMode = String(speechContext?.styleMode || "performance").toLowerCase();
@@ -161,6 +204,9 @@ export function compileProsodyEnvelope({
   if (cadenceLabel === "deliberate") rateMultiplier -= 0.08;
   if (rhythmLabel === "dense") rateMultiplier += 0.04;
   if (rhythmLabel === "spaced") rateMultiplier -= 0.04;
+  if (hasAcoustic && estimatedSpeechRate > 0) {
+    rateMultiplier += clamp((estimatedSpeechRate - 4.5) * 0.02, -0.08, 0.08);
+  }
   if (arousal >= 0.55) rateMultiplier += 0.07;
   if (arousal <= -0.35) rateMultiplier -= 0.07;
   if (precisionMode) {
@@ -177,8 +223,16 @@ export function compileProsodyEnvelope({
   const baseRate = asNumber(voiceProfile?.rate, 1);
   const targetRate = clamp(baseRate * rateMultiplier, 0.6, 1.6);
 
-  const phrasing = detectPhrasing({ cadenceLabel, arousal, speechHint });
-  const intensityBase = clamp(0.45 + (Math.abs(arousal) * 0.35) + (Math.max(0, dominance) * 0.2), 0, 1);
+  const phrasing = detectPhrasing({ cadenceLabel, contourLabel, arousal, speechHint });
+  const moodIntensity = clamp(0.45 + (Math.abs(arousal) * 0.35) + (Math.max(0, dominance) * 0.2), 0, 1);
+  const templateIntensity = extractedIntensity === "high" ? 0.68 : extractedIntensity === "low" ? 0.32 : 0.5;
+  // The extracted voice is the persona baseline; live mood remains the stronger turn-level signal.
+  const acousticIntensity = hasAcoustic
+    ? clamp((pitchRangeSemitones / 8) * 0.45 + (energyRangeDb / 24) * 0.55, 0, 1)
+    : templateIntensity;
+  const intensityBase = hasAcoustic
+    ? clamp((templateIntensity * 0.25) + (moodIntensity * 0.6) + (acousticIntensity * 0.15), 0, 1)
+    : clamp((templateIntensity * 0.3) + (moodIntensity * 0.7), 0, 1);
   const intensity = precisionMode ? dampenForPrecision(intensityBase, 0.5, 0.35) : intensityBase;
   const emphasisWords = precisionMode ? [] : collectEmphasisCandidates(personality, directedText);
 
@@ -210,11 +264,14 @@ export function compileProsodyEnvelope({
       : phrasing === "measured"
         ? "Deliver with deliberate pacing and clear pause boundaries."
         : "Deliver with natural cadence and light expressive emphasis.";
+  const acousticInstruction = hasAcoustic
+    ? `Mirror the source voice's ${contourLabel} intonation, approximately ${estimatedSpeechRate.toFixed(1)} syllables per second, and measured energy dynamics.`
+    : "";
   const cloud = {
     speed: Number(targetRate.toFixed(3)),
     phrasing,
     preserveLiteralContent: precisionMode,
-    instructions: [cloudBaseInstruction, vadProsody.styleInstruction].filter(Boolean).join(" "),
+    instructions: [cloudBaseInstruction, vadProsody.styleInstruction, acousticInstruction].filter(Boolean).join(" "),
   };
 
   const cartesia = {
@@ -233,14 +290,25 @@ export function compileProsodyEnvelope({
     emphasisMode: precisionMode ? "commas" : phrasing === "bursty" ? "ellipses" : "commas",
   };
 
+  const fish = {
+    targetRate: Number(targetRate.toFixed(3)),
+    phrasing,
+    pauseSeconds: Number(scaledPauseSeconds.toFixed(3)),
+    // Uppercase-only emphasis avoids adding punctuation pauses to Fish transcripts.
+    emphasisMode: precisionMode ? "commas" : "uppercase",
+  };
+
   const confidence = estimateConfidence({
-    hasTemplate: Boolean(Object.keys(template).length),
+    hasTemplate,
     hasSamples: Boolean(Object.keys(sampleAnalysis).length),
     hasMood: Number.isFinite(Number(mood?.arousal)) || Number.isFinite(Number(mood?.dominance)),
+    hasAcoustic,
   });
 
   return {
     version: 1,
+    acoustic: hasAcoustic ? acoustic : null,
+    profileOrigin: String(template?.origin || template?.profileOrigin || (hasTemplate ? (cadenceValue || rhythmValue || template?.prosody?.contour || hasAcoustic ? "extracted" : "hybrid") : "synthesized")).toLowerCase(),
     targetRate: Number(targetRate.toFixed(3)),
     rateMultiplier: Number(rateMultiplier.toFixed(3)),
     cadenceLabel,
@@ -261,10 +329,12 @@ export function compileProsodyEnvelope({
       cloud,
       cartesia,
       piper,
+      fish,
     },
     source: {
-      hasTemplate: Boolean(Object.keys(template).length),
+      hasTemplate,
       hasVoiceSamples: Boolean(Object.keys(sampleAnalysis).length),
+      hasAcoustic,
       textLength: String(directedText || "").length,
       speechHint: String(speechHint || "").trim(),
       styleMode,

@@ -87,6 +87,45 @@ describe("per-user mood persistence", () => {
     clearUserMood();
   });
 
+  it("records appraisal metadata alongside VAD history for calibration audits", () => {
+    const [point] = appendMoodHistory([], {
+      valence: -0.3,
+      arousal: 0.4,
+      dominance: 0.2,
+      emotionalState: {
+        signal: "neutral",
+        emotionFamily: "cooling restraint",
+        intensity: 2,
+        carryoverTurnsRemaining: 1,
+        appraisal: {
+          cue: "neutral",
+          cueStrength: "tentative",
+          personaRead: "cooling restraint",
+          continuity: "carried",
+          counterSignal: false,
+        },
+        appraisalSource: "rule_based",
+        adjudicationInvoked: false,
+        adjudicationConfidence: 0,
+      },
+    });
+
+    expect(point).toMatchObject({
+      signal: "neutral",
+      emotionFamily: "cooling restraint",
+      intensity: 2,
+      carryoverTurnsRemaining: 1,
+      appraisalCue: "neutral",
+      cueStrength: "tentative",
+      appraisalPersonaRead: "cooling restraint",
+      appraisalContinuity: "carried",
+      appraisalCounterSignal: false,
+      appraisalSource: "rule_based",
+      adjudicationInvoked: false,
+      adjudicationConfidence: 0,
+    });
+  });
+
   it("persists appraisal within the existing per-user mood state", () => {
     ensurePersonality();
     clearUserMood();

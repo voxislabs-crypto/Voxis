@@ -271,6 +271,54 @@ describe("evidence and candidate selection", () => {
     expect(qualified.map((item) => item.id)).toEqual([1]);
   });
 
+  it("excludes legacy memories without source type and source reference from automatic review", () => {
+    const legacyWithStrongEvidence = memory({
+      id: 90,
+      sourceType: "",
+      sourceRef: "",
+    });
+    expect(selectMemoryCandidates([legacyWithStrongEvidence], NOW)).toEqual([]);
+
+    const attributable = Array.from({ length: 11 }, (_, index) => memory({
+      id: index + 100,
+      evidence: {
+        recurrenceCount: 0,
+        explicitCorrections: 0,
+        explicitFeedback: 0,
+        utilityEvents: 0,
+        provenanceCounts: {},
+      },
+    }));
+    const legacyVolumeRow = memory({
+      id: 999,
+      sourceType: "",
+      sourceRef: "",
+      evidence: {
+        recurrenceCount: 0,
+        explicitCorrections: 0,
+        explicitFeedback: 0,
+        utilityEvents: 0,
+        provenanceCounts: {},
+      },
+    });
+
+    // An untraceable legacy row cannot push an attributable set over the
+    // volume threshold, nor can it be selected by the fallback itself.
+    expect(selectMemoryCandidates([...attributable, legacyVolumeRow], NOW)).toEqual([]);
+    expect(selectMemoryCandidates(Array.from({ length: 12 }, (_, index) => memory({
+      id: index + 200,
+      sourceType: "",
+      sourceRef: "",
+      evidence: {
+        recurrenceCount: 0,
+        explicitCorrections: 0,
+        explicitFeedback: 0,
+        utilityEvents: 0,
+        provenanceCounts: {},
+      },
+    })), NOW)).toEqual([]);
+  });
+
   it("does not schedule another review when a row is promoted", () => {
     const store = createMemoryStore([memory()]);
     const promoted = applyMemoryDecision(store, {

@@ -32,7 +32,7 @@ describe("writeExtractedPersonalityMemories", () => {
 
   it("writes extracted facts and prunes when any were saved", async () => {
     extractMemoryFacts.mockResolvedValue([
-      { content: "likes rain", memoryType: "user_pref", importance: 6 },
+      { content: "likes rain", memoryType: "user_pref", importance: 6, evidence: "I like rain" },
     ]);
 
     const facts = await writeExtractedPersonalityMemories({
@@ -41,6 +41,13 @@ describe("writeExtractedPersonalityMemories", () => {
       userMessage: "I like rain",
       assistantReply: "Noted.",
       existingFacts: [],
+      affectSnapshot: {
+        valence: 0.2,
+        arousal: 0.3,
+        dominance: 0.4,
+        affectUpdatedAt: "2026-12-07T06:00:00.000Z",
+        emotionalState: { emotionFamily: "focused", intensity: 2 },
+      },
     });
 
     expect(extractMemoryFacts).toHaveBeenCalledWith({
@@ -57,7 +64,10 @@ describe("writeExtractedPersonalityMemories", () => {
       content: "likes rain",
       memoryType: "user_pref",
       importance: 6,
+      provenanceClass: "explicit",
+      evidenceSummary: 'Exact user-stated evidence: "I like rain"',
       sourceModality: "text",
+      affectSnapshot: expect.objectContaining({ valence: 0.2, arousal: 0.3, dominance: 0.4, turnId: null }),
     }));
     expect(pruneMemory).toHaveBeenCalledWith(7, 50);
     expect(facts).toHaveLength(1);

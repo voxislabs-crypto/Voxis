@@ -1093,7 +1093,7 @@ const TTS_DEBUG_PROVIDER_LOCK = String(import.meta.env.VITE_TTS_DEBUG_PROVIDER_L
 const TTS_DISABLE_KOKORO = String(import.meta.env.VITE_TTS_DISABLE_KOKORO ?? "false").trim().toLowerCase() === "true";
 const PROSODY_PROGRESS_STEPS = [
   "Scraping source audio",
-  "Analyzing cadence and rhythm",
+  "Measuring pitch, intonation, energy, and speech rate",
   "Detecting representative voices",
   "Preparing voice previews",
 ];
@@ -1185,7 +1185,7 @@ export default function VoiceLab({
     cartesiaModel: "sonic-3",
     fishReferenceId: "",
     fishModel: "",
-    sfxVolume: 0.85,
+    sfxVolume: 1.0,
     realismEnabled: false,
     realismPreset: "conversational",
   });
@@ -1199,6 +1199,7 @@ export default function VoiceLab({
     "provider-auth": "engine",
     "pitch-rate": "synthesis",
     "sfx-volume": "synthesis",
+    "vocal-behavior": "synthesis",
     realism: "synthesis",
     "voice-toggle": "flags",
     "autoplay-flag": "flags",
@@ -1211,6 +1212,8 @@ export default function VoiceLab({
 
   // New tree navigation state for the requested split UI
   const [selectedVoiceSection, setSelectedVoiceSection] = useState("engine-main");
+  const [selectedVoiceGroup, setSelectedVoiceGroup] = useState("engine");
+  const [voiceNavQuery, setVoiceNavQuery] = useState("");
   const [voicePaneScrollToken, setVoicePaneScrollToken] = useState(0);
   const [expandedVoiceSections, setExpandedVoiceSections] = useState(() => new Set(["engine", "synthesis", "flags"]));
 
@@ -1218,51 +1221,87 @@ export default function VoiceLab({
   const voiceTree = [
     {
       id: "engine",
-      label: "ENGINE CONFIG",
+      label: "VOICE ENGINE",
       children: [
-        { id: "engine-main", label: "Engine Selection" },
-        { id: "provider-voices", label: "Provider Voices" },
-        { id: "models", label: "Models" },
-        { id: "provider-auth", label: "Provider Credentials" },
+        { id: "engine-main", label: "Engine & Output" },
+        { id: "provider-voices", label: "Voice Selection" },
+        { id: "models", label: "Models & Provider" },
+        { id: "provider-auth", label: "Provider Access" },
       ],
     },
     {
       id: "synthesis",
-      label: "SYNTHESIS PARAMETERS",
+      label: "VOICE & EFFECTS",
       children: [
-        { id: "pitch-rate", label: "Pitch & Rate" },
-        { id: "sfx-volume", label: "SFX Volume" },
-        { id: "realism", label: "Realism Post-Processing" },
+        { id: "pitch-rate", label: "Pitch & Speed" },
+        { id: "sfx-volume", label: "Sound Effect Volume" },
+        { id: "vocal-behavior", label: "Vocal Behavior & SFX" },
+        { id: "realism", label: "Audio Finishing" },
       ],
     },
     {
       id: "flags",
-      label: "VOICE FLAGS",
+      label: "PLAYBACK",
       children: [
-        { id: "voice-toggle", label: "Voice Enable" },
-        { id: "autoplay-flag", label: "Autoplay" },
+        { id: "voice-toggle", label: "Voice Playback" },
+        { id: "autoplay-flag", label: "Automatic Playback" },
       ],
     },
     {
       id: "testing",
-      label: "TESTING & PROSODY",
+      label: "VOICE ANALYSIS",
       children: [
-        { id: "signal-tester", label: "Signal Tester" },
-        { id: "waveform", label: "Waveform Monitor" },
-        { id: "sample-preview", label: "Sample Preview" },
+        { id: "signal-tester", label: "Prosody Analysis" },
+        { id: "waveform", label: "Audio Waveform" },
+        { id: "sample-preview", label: "Test Speech" },
       ],
     },
     {
       id: "profiles",
-      label: "SAVED PROFILES",
+      label: "SAVED SETUPS",
       children: [
-        { id: "voice-maps", label: "Voice Maps" },
-        { id: "save-apply", label: "Save & Apply" },
+        { id: "voice-maps", label: "Saved Voice Profiles" },
+        { id: "save-apply", label: "Save & Test" },
       ],
     },
   ];
+  const voiceSectionHelp = {
+    "engine-main": { title: "Engine & Output", description: "Choose which speech engine generates this persona's voice and configure its primary output." },
+    "provider-voices": { title: "Voice Selection", description: "Choose or preview the voice identity exposed by the selected provider." },
+    models: { title: "Models & Provider", description: "Select the synthesis model. Provider credentials and global routing are managed in Settings." },
+    "provider-auth": { title: "Provider Access", description: "Review where provider keys and runtime access are configured; secrets are intentionally kept out of this panel." },
+    "pitch-rate": { title: "Pitch & Speed", description: "Adjust the baseline pitch and speaking rate. Live mood and extracted prosody can further shape each turn." },
+    "sfx-volume": { title: "Sound Effect Volume", description: "Set the loudness of non-verbal sounds relative to the persona's speech." },
+    "vocal-behavior": { title: "Vocal Behavior & SFX", description: "Choose this persona's sound vocabulary and how often or under what conditions those sounds may occur." },
+    realism: { title: "Audio Finishing", description: "Apply optional post-processing after synthesis to smooth loudness and tonal balance." },
+    "voice-toggle": { title: "Voice Playback", description: "Enable or disable generated speech for this persona." },
+    "autoplay-flag": { title: "Automatic Playback", description: "Choose whether generated replies start playing automatically." },
+    "signal-tester": { title: "Prosody Analysis", description: "Extract a voice's pitch, intonation, energy, speech rate, and pause profile from source audio." },
+    waveform: { title: "Audio Waveform", description: "Inspect the generated audio signal while testing this persona's voice." },
+    "sample-preview": { title: "Test Speech", description: "Generate a sample through the same speech-director and synthesis pipeline used in chat." },
+    "voice-maps": { title: "Saved Voice Profiles", description: "Save and reuse synthesis configurations without changing the persona's personality traits." },
+    "save-apply": { title: "Save & Test", description: "Save the current voice profile, apply a saved map, generate a test, or prefetch configured sound effects." },
+  };
+  const normalizedVoiceNavQuery = voiceNavQuery.trim().toLowerCase();
+  const filteredVoiceTree = voiceTree
+    .map((parent) => ({
+      ...parent,
+      children: parent.children.filter((child) => {
+        if (!normalizedVoiceNavQuery) return true;
+        const help = voiceSectionHelp[child.id];
+        return `${parent.label} ${child.label} ${help?.description || ""}`.toLowerCase().includes(normalizedVoiceNavQuery);
+      }),
+    }))
+    .filter((parent) => parent.children.length > 0);
+  const selectedVoiceHelp = voiceSectionHelp[selectedVoiceSection] || voiceSectionHelp["engine-main"];
 
   function toggleVoiceParent(parentId) {
+    const parent = voiceTree.find((entry) => entry.id === parentId);
+    setSelectedVoiceGroup(parentId);
+    if (parent?.children?.[0]) {
+      setSelectedVoiceSection(parent.children[0].id);
+      setVoicePaneScrollToken((token) => token + 1);
+    }
     setExpandedVoiceSections((prev) => {
       const next = new Set(prev);
       if (next.has(parentId)) {
@@ -1276,6 +1315,7 @@ export default function VoiceLab({
 
   function selectVoiceSection(sectionId, parentId) {
     setSelectedVoiceSection(sectionId);
+    if (parentId) setSelectedVoiceGroup(parentId);
     setVoicePaneScrollToken((token) => token + 1);
     if (parentId && !expandedVoiceSections.has(parentId)) {
       setExpandedVoiceSections((prev) => new Set(prev).add(parentId));
@@ -1302,13 +1342,28 @@ export default function VoiceLab({
     if (top < 0 || top > 80) {
       shell.scrollIntoView({ block: "start", behavior: "smooth" });
     }
-  }, [selectedVoiceSection, vlabTab, voicePaneScrollToken]);
+  }, [selectedVoiceSection, selectedVoiceGroup, vlabTab, voicePaneScrollToken]);
 
+  const [vocalMannerisms, setVocalMannerisms] = useState({
+    items: [],
+    frequency: 0.15,
+    sfxTags: [],
+    sfxMode: "random",
+    sfxFrequency: 0.25,
+    sfxPlacement: "random",
+    sfxEarlyOffset: 0.2,
+  });
+  const [sfxTagsText, setSfxTagsText] = useState("");
+  const [isSavingVocalBehavior, setIsSavingVocalBehavior] = useState(false);
   const [sampleText, setSampleText] = useState("");
   const [prosodyUrl, setProsodyUrl] = useState("");
   const [prosodyFile, setProsodyFile] = useState(null);
   const [isExtractingProsody, setIsExtractingProsody] = useState(false);
-  const [voiceSamples, setVoiceSamples] = useState(null);
+  const [voiceSamples, setVoiceSamples] = useState(personality?.voiceSampleAnalysis || null);
+
+  useEffect(() => {
+    setVoiceSamples(personality?.voiceSampleAnalysis || null);
+  }, [personality?.id, personality?.voiceSampleAnalysis]);
   const [isProsodyModalOpen, setIsProsodyModalOpen] = useState(false);
   const [prosodyProgressIndex, setProsodyProgressIndex] = useState(0);
   const [prosodyModalError, setProsodyModalError] = useState("");
@@ -1570,12 +1625,25 @@ export default function VoiceLab({
       cartesiaModel: personality.voiceProfile?.cartesiaModel || "sonic-3",
       fishReferenceId: String(personality.voiceProfile?.fishReferenceId || "").trim(),
       fishModel: String(personality.voiceProfile?.fishModel || "").trim(),
-      sfxVolume: Number(personality.voiceProfile?.sfxVolume ?? 0.85),
+      sfxVolume: Number(personality.voiceProfile?.sfxVolume ?? 1.0),
       realismEnabled: Boolean(personality.voiceProfile?.realismEnabled),
       realismPreset: String(personality.voiceProfile?.realismPreset || "conversational"),
     });
     setProsodyUrl(personality.prosodySourceUrl || "");
     setVoiceSamples(personality.voiceSampleAnalysis || null);
+    const nextMannerisms = personality.vocalMannerisms && typeof personality.vocalMannerisms === "object"
+      ? personality.vocalMannerisms
+      : {};
+    setVocalMannerisms({
+      items: Array.isArray(nextMannerisms.items) ? nextMannerisms.items : [],
+      frequency: Number(nextMannerisms.frequency ?? 0.15),
+      sfxTags: Array.isArray(nextMannerisms.sfxTags) ? nextMannerisms.sfxTags : [],
+      sfxMode: nextMannerisms.sfxMode === "contextual" ? "contextual" : "random",
+      sfxFrequency: Number(nextMannerisms.sfxFrequency ?? 0.25),
+      sfxPlacement: nextMannerisms.sfxPlacement || "random",
+      sfxEarlyOffset: Number(nextMannerisms.sfxEarlyOffset ?? 0.2),
+    });
+    setSfxTagsText((Array.isArray(nextMannerisms.sfxTags) ? nextMannerisms.sfxTags : []).join(", "));
     setVoiceMapName((current) => current || `${personality.name} Voice`);
   }, [personality]);
 
@@ -2063,7 +2131,7 @@ export default function VoiceLab({
     const effectiveVoiceProfile = voiceOverride ? { ...voiceProfile, ...voiceOverride } : voiceProfile;
 
     try {
-      const cachedEntry = readReusableTtsClip(personality.id, text, effectiveVoiceProfile);
+      const cachedEntry = readReusableTtsClip(personality.id, text, effectiveVoiceProfile, personality);
       if (cachedEntry?.blob instanceof Blob) {
         const next = URL.createObjectURL(await playableAudioBlob(cachedEntry.blob));
         if (audioUrl) URL.revokeObjectURL(audioUrl);
@@ -2201,7 +2269,7 @@ export default function VoiceLab({
         blob,
         telemetry: telemetryForCache,
         sfxTimeline: ttsSfx,
-      });
+      }, { prosodyProfile: personality });
       const next = URL.createObjectURL(blob);
       if (audioUrl) URL.revokeObjectURL(audioUrl);
       setAudioUrl(next);
@@ -2241,7 +2309,7 @@ export default function VoiceLab({
         cartesiaModel: voiceProfile.cartesiaModel,
         fishReferenceId: String(voiceProfile.fishReferenceId || "").trim(),
         fishModel: String(voiceProfile.fishModel || "").trim(),
-        sfxVolume: Number(voiceProfile.sfxVolume ?? 0.85),
+        sfxVolume: Number(voiceProfile.sfxVolume ?? 1.0),
         realismEnabled: Boolean(voiceProfile.realismEnabled),
         realismPreset: String(voiceProfile.realismPreset || "conversational"),
       });
@@ -2268,6 +2336,50 @@ export default function VoiceLab({
       }
     } finally {
       setIsSavingVoice(false);
+    }
+  }
+
+  async function handleSaveVocalBehavior() {
+    if (!personality?.id) return;
+
+    const tags = Array.from(new Set(
+      String(sfxTagsText || "")
+        .split(/[,\s]+/)
+        .map((tag) => tag.trim())
+        .filter(Boolean),
+    )).slice(0, 8);
+    const nextMannerisms = {
+      ...vocalMannerisms,
+      sfxTags: tags,
+      sfxMode: vocalMannerisms.sfxMode === "contextual" ? "contextual" : "random",
+      sfxFrequency: Math.max(0, Math.min(1, Number(vocalMannerisms.sfxFrequency) || 0)),
+      sfxPlacement: ["start", "end", "random", "throughout"].includes(vocalMannerisms.sfxPlacement)
+        ? vocalMannerisms.sfxPlacement
+        : "random",
+      sfxEarlyOffset: Math.max(0, Math.min(1, Number(vocalMannerisms.sfxEarlyOffset) || 0)),
+    };
+
+    setIsSavingVocalBehavior(true);
+    try {
+      const response = await authFetch(`/personality/${personality.id}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ...personality, vocalMannerisms: nextMannerisms }),
+      });
+      const payload = await readApiResponsePayload(response);
+      if (!response.ok) {
+        throw new Error(getApiErrorMessage(response, payload, "Failed to save vocal behavior."));
+      }
+
+      const savedMannerisms = payload?.vocalMannerisms || nextMannerisms;
+      setVocalMannerisms(savedMannerisms);
+      setSfxTagsText((Array.isArray(savedMannerisms.sfxTags) ? savedMannerisms.sfxTags : []).join(", "));
+      onPersonalityUpdated?.(payload);
+      onStatus?.({ type: "success", message: `Saved vocal behavior for ${payload?.name || personality.name}.` });
+    } catch (error) {
+      onStatus?.({ type: "error", message: error.message || "Failed to save vocal behavior." });
+    } finally {
+      setIsSavingVocalBehavior(false);
     }
   }
 
@@ -2594,12 +2706,21 @@ export default function VoiceLab({
             {/* LEFT: Tree navigation */}
             <div className="house-tree">
               <div className="house-tree-root">VOICE LAB</div>
+              <div className="house-tree-search-wrap">
+                <label className="house-tree-search-label" htmlFor="vlab-nav-search">Find a setting</label>
+                <input
+                  id="vlab-nav-search"
+                  className="house-tree-search"
+                  type="search"
+                  value={voiceNavQuery}
+                  onChange={(event) => setVoiceNavQuery(event.target.value)}
+                  placeholder="Search voice controls…"
+                />
+              </div>
 
-              {voiceTree.map((parent) => {
-                const isExpanded = expandedVoiceSections.has(parent.id);
-                const isActiveParent = voiceTree
-                  .find((p) => p.children?.some((c) => c.id === selectedVoiceSection))
-                  ?.id === parent.id;
+              {filteredVoiceTree.length ? filteredVoiceTree.map((parent) => {
+                const isExpanded = Boolean(normalizedVoiceNavQuery) || expandedVoiceSections.has(parent.id);
+                const isActiveParent = selectedVoiceGroup === parent.id;
 
                 return (
                   <div key={parent.id}>
@@ -2607,6 +2728,8 @@ export default function VoiceLab({
                       type="button"
                       className={`house-tree-parent ${isExpanded ? "expanded" : ""} ${isActiveParent ? "active-parent" : ""}`}
                       onClick={() => toggleVoiceParent(parent.id)}
+                      aria-expanded={isExpanded}
+                      title={`Show ${parent.label.toLowerCase()} controls`}
                     >
                       <span className="chev">▶</span>
                       {parent.label}
@@ -2616,12 +2739,15 @@ export default function VoiceLab({
                       <div className="house-tree-children">
                         {parent.children.map((child) => {
                           const isSelected = selectedVoiceSection === child.id;
+                          const help = voiceSectionHelp[child.id];
                           return (
                             <button
                               key={child.id}
                               type="button"
                               className={`house-tree-child ${isSelected ? "selected" : ""}`}
                               onClick={() => selectVoiceSection(child.id, parent.id)}
+                              title={help?.description || child.label}
+                              aria-current={isSelected ? "page" : undefined}
                             >
                               {child.label}
                             </button>
@@ -2631,10 +2757,17 @@ export default function VoiceLab({
                     )}
                   </div>
                 );
-              })}
+              }) : (
+                <div className="house-tree-empty">No settings match that search.</div>
+              )}
             </div>
 
-            <div className="house-content" ref={voicePaneRef}>
+            <div className="house-content" ref={voicePaneRef} data-active-group={selectedVoiceGroup}>
+              <div className="house-content-guide">
+                <div className="house-content-guide-kicker">{voiceTree.find((group) => group.id === selectedVoiceGroup)?.label || "VOICE LAB"}</div>
+                <div className="house-content-guide-title">{selectedVoiceHelp.title}</div>
+                <p>{selectedVoiceHelp.description}</p>
+              </div>
         <div className="vlab-body">
 
           {/* ── Engine Config ── */}
@@ -3453,7 +3586,7 @@ export default function VoiceLab({
                 </div>
               </div>
               <div className="vlab-field" data-voice-anchor="sfx-volume">
-                <label htmlFor="vlab-sfx-volume">SFX Volume</label>
+                <label htmlFor="vlab-sfx-volume" title="Playback loudness only. This does not control whether an effect is triggered or where it lands.">Sound Effect Volume</label>
                 <div className="vlab-slider-row">
                   <input
                     id="vlab-sfx-volume"
@@ -3461,15 +3594,103 @@ export default function VoiceLab({
                     type="range"
                     className="vlab-slider"
                     min="0" max="1" step="0.05"
-                    value={Number(voiceProfile.sfxVolume ?? 0.85)}
+                    value={Number(voiceProfile.sfxVolume ?? 1.0)}
                     onChange={(e) => updateVoiceField("sfxVolume", Number(e.target.value))}
-                    style={sliderStyle(Number(voiceProfile.sfxVolume ?? 0.85), 0, 1)}
+                    style={sliderStyle(Number(voiceProfile.sfxVolume ?? 1.0), 0, 1)}
                   />
-                  <span className="vlab-slider-readout">{Math.round(Number(voiceProfile.sfxVolume ?? 0.85) * 100)}%</span>
+                  <span className="vlab-slider-readout">{Math.round(Number(voiceProfile.sfxVolume ?? 1.0) * 100)}%</span>
                 </div>
                 <small className="vlab-small">
-                  Controls non-verbal persona effects (burp / braap / urrrp variants, giggle, evil chuckle, fart, etc.) for this persona.
+                  Playback gain for this persona's non-verbal sounds. Use Vocal Behavior &amp; SFX below to configure sound vocabulary and trigger policy. Save this level with Save Profile under Saved Setups.
                 </small>
+              </div>
+              <div className="vlab-callout" data-voice-anchor="vocal-behavior">
+                <div className="vlab-callout-head">
+                  <div>
+                    <p className="vlab-callout-title">Persona Vocal Behavior</p>
+                    <p className="vlab-callout-copy">
+                      Configure which non-verbal sounds this persona can use and how they are selected. These are persona-level settings; the shared SFX director will own precise timing as that system is introduced.
+                    </p>
+                  </div>
+                </div>
+                <div className="vlab-grid">
+                  <div className="vlab-field">
+                    <label htmlFor="vlab-sfx-tags" title="Comma-separated sound tags this persona is allowed to use. The server validates and limits the list.">Available SFX</label>
+                    <input
+                      id="vlab-sfx-tags"
+                      className="vlab-input"
+                      value={sfxTagsText}
+                      onChange={(event) => setSfxTagsText(event.target.value)}
+                      placeholder="low_sultry_laugh, giggle, burp"
+                    />
+                    <small className="vlab-small">Up to 8 sound tags. Examples: low_sultry_laugh, chuckle, sigh, burp.</small>
+                  </div>
+                  <div className="vlab-field">
+                    <label htmlFor="vlab-sfx-mode" title="Contextual mode waits for the model to emit a relevant cue. Random mode allows frequency-based automatic injection.">Trigger policy</label>
+                    <select
+                      id="vlab-sfx-mode"
+                      className="vlab-select"
+                      value={vocalMannerisms.sfxMode || "random"}
+                      onChange={(event) => setVocalMannerisms((current) => ({ ...current, sfxMode: event.target.value }))}
+                    >
+                      <option value="contextual">Contextual — dialogue-led</option>
+                      <option value="random">Random — frequency-based</option>
+                    </select>
+                    <small className="vlab-small">Contextual is recommended for expressive sounds such as laughter.</small>
+                  </div>
+                  <div className="vlab-field">
+                    <label htmlFor="vlab-sfx-frequency" title="Chance of an automatic SFX injection on an eligible reply. Applies only in Random mode.">Random trigger frequency</label>
+                    <div className="vlab-slider-row">
+                      <input
+                        id="vlab-sfx-frequency"
+                        type="range"
+                        className="vlab-slider"
+                        min="0" max="1" step="0.05"
+                        value={Number(vocalMannerisms.sfxFrequency ?? 0.25)}
+                        onChange={(event) => setVocalMannerisms((current) => ({ ...current, sfxFrequency: Number(event.target.value) }))}
+                        style={sliderStyle(Number(vocalMannerisms.sfxFrequency ?? 0.25), 0, 1)}
+                        disabled={vocalMannerisms.sfxMode === "contextual"}
+                      />
+                      <span className="vlab-slider-readout">{Math.round(Number(vocalMannerisms.sfxFrequency ?? 0.25) * 100)}%</span>
+                    </div>
+                  </div>
+                  <div className="vlab-field">
+                    <label htmlFor="vlab-sfx-placement" title="Placement hint used by automatic Random mode. Contextual cues follow the location of the model's marker.">Random placement</label>
+                    <select
+                      id="vlab-sfx-placement"
+                      className="vlab-select"
+                      value={vocalMannerisms.sfxPlacement || "random"}
+                      onChange={(event) => setVocalMannerisms((current) => ({ ...current, sfxPlacement: event.target.value }))}
+                      disabled={vocalMannerisms.sfxMode === "contextual"}
+                    >
+                      <option value="start">Beginning</option>
+                      <option value="end">End</option>
+                      <option value="random">Beginning or end</option>
+                      <option value="throughout">Across sentences</option>
+                    </select>
+                  </div>
+                  <div className="vlab-field">
+                    <label htmlFor="vlab-sfx-offset" title="Minimum delay from the start of speech before an SFX is allowed to play.">Minimum playback offset</label>
+                    <div className="vlab-slider-row">
+                      <input
+                        id="vlab-sfx-offset"
+                        type="range"
+                        className="vlab-slider"
+                        min="0" max="1" step="0.05"
+                        value={Number(vocalMannerisms.sfxEarlyOffset ?? 0.2)}
+                        onChange={(event) => setVocalMannerisms((current) => ({ ...current, sfxEarlyOffset: Number(event.target.value) }))}
+                        style={sliderStyle(Number(vocalMannerisms.sfxEarlyOffset ?? 0.2), 0, 1)}
+                      />
+                      <span className="vlab-slider-readout">{Number(vocalMannerisms.sfxEarlyOffset ?? 0.2).toFixed(2)}s</span>
+                    </div>
+                  </div>
+                </div>
+                <div className="vlab-actions">
+                  <button type="button" className="vlab-btn" onClick={() => void handleSaveVocalBehavior()} disabled={isSavingVocalBehavior}>
+                    {isSavingVocalBehavior ? "SAVING…" : "SAVE VOCAL BEHAVIOR"}
+                  </button>
+                  <small className="vlab-small">Saving updates this persona and refreshes its configured SFX cache.</small>
+                </div>
               </div>
               <div className="vlab-field" data-voice-anchor="realism">
                 <label htmlFor="vlab-realism-enabled">Realism Post-Processing</label>
@@ -3591,7 +3812,27 @@ export default function VoiceLab({
                 ) : null}
               </div>
               <div className="vlab-small">
-                Downloads source audio, extracts cadence/rhythm template, attaches it to this persona, and removes temp audio.
+                Analyzes source audio for fundamental frequency, intonation contour, energy dynamics, syllabic rate, and pause structure; stores the resulting profile on this persona.
+              </div>
+              {voiceSamples?.analysis?.acoustic?.available ? (
+                <div className="vlab-small" style={{ marginTop: 8 }}>
+                  <strong>Measured acoustic profile:</strong>{" "}
+                  F0 {Number(voiceSamples.analysis.acoustic.medianF0Hz || 0).toFixed(0)} Hz |{" "}
+                  Intonation {String(voiceSamples.analysis.acoustic.pitchContour || "unknown")} |{" "}
+                  Pitch range {Number(voiceSamples.analysis.acoustic.pitchRangeSemitones || 0).toFixed(1)} st |{" "}
+                  Energy range {Number(voiceSamples.analysis.acoustic.energyRangeDb || 0).toFixed(1)} dB |{" "}
+                  Speech rate {Number(voiceSamples.analysis.acoustic.estimatedSyllablesPerSecond || 0).toFixed(1)} syll/s |{" "}
+                  Confidence {Number(voiceSamples.analysis.acoustic.confidence || 0).toFixed(2)}
+                </div>
+              ) : null}
+              {personality?.prosodyTemplate?.cadence ? (
+                <div className="vlab-small" style={{ marginTop: 6 }}>
+                  <strong>Extracted cadence:</strong> {String(personality.prosodyTemplate.cadence.label || "balanced")} | Average pause {Number(personality.prosodyTemplate.cadence.avgPauseSeconds || 0).toFixed(2)}s | Pause events {Number(personality.prosodyTemplate.cadence.pauseCount || 0)}
+                  {personality?.prosodyTemplate?.rhythm?.label ? " | Rhythm: " + personality.prosodyTemplate.rhythm.label : ""}
+                </div>
+              ) : null}
+              <div className="vlab-small" style={{ marginTop: 8 }}>
+                <strong>Quick guide:</strong> F0 is median pitch; pitch range and contour describe intonation; energy range describes dynamic contrast; syllables/second estimates speaking pace; cadence and pause ratio describe spacing. This is the source-voice baseline — live mood still shapes each reply.
               </div>
               {prosodyFile ? (
                 <div className="vlab-small">

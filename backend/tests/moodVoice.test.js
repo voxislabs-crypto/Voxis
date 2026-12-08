@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { applyMoodToVoice } from "../services/moodVoice.js";
+import { applyMoodToVoice, buildEmotionalVoiceInstruction } from "../services/moodVoice.js";
 
 describe("moodVoice applyMoodToVoice", () => {
   it("increases rate at high arousal", () => {

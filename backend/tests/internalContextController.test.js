@@ -109,6 +109,7 @@ describe("internal context routes", () => {
     await internalRoundHandler({
       body: {
         topic: "harbor vote",
+        roundId: "round-test-1",
         outcome: "Delay the vote until the budget is explicit.",
         seats: [{ seatId: "gpt", moodDelta: { valence: 2, arousal: 0, dominance: 0 } }],
       },
@@ -128,6 +129,19 @@ describe("internal context routes", () => {
       expect.stringContaining("Delay the vote"),
       "council",
       6,
+      expect.objectContaining({
+        sourceType: "council_round",
+        sourceRef: "round-test-1",
+        evidence: expect.objectContaining({
+          roundId: "round-test-1",
+          topic: "harbor vote",
+          artifactType: "council_outcome",
+        }),
+        metadata: expect.objectContaining({
+          origin: "council_generated",
+          provenanceClass: "inferred",
+        }),
+      }),
     );
     expect(mockUpdateMoodState).toHaveBeenCalledWith(13, expect.objectContaining({
       valence: 0.5,

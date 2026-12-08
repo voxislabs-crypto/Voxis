@@ -1,0 +1,39 @@
+{
+  "version": 1,
+  "assets": {
+    "low_sultry_laugh": {
+      "tag": "low_sultry_laugh",
+      "provider": "freesound",
+      "soundId": 719168,
+      "name": "\"Seductive Laugh\" Female Voice Sound Effect For Content Creators (Free Sound Effect)",
+      "creator": "magicalmysticva",
+      "sourceUrl": "https://freesound.org/people/magicalmysticva/sounds/719168/",
+      "license": "https://creativecommons.org/licenses/by/4.0/",
+      "duration": 1.62249,
+      "rating": 4.487179487179487,
+      "ratingCount": 39,
+      "tags": [
+        "Female",
+        "Female-Laugh",
+        "Female-Laughing-Sound-Effect",
+        "Female-Voice",
+        "Giggle",
+        "Girl-Laughing",
+        "Hot-Voice",
+        "Laugh",
+        "Laughing",
+        "Mature-Laugh",
+        "Mystic",
+        "NSFW-Voice-Actress",
+        "Seductive",
+        "Seductive-Laugh",
+        "Seductive-Woman",
+        "Sexy-Laugh",
+        "Sexy-Woman",
+        "Voice-Actress",
+        "Woman-Laughing"
+      ],
+      "cachedAt": "2026-12-07T13:14:17.248Z"
+    }
+  }
+}

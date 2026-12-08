@@ -36,9 +36,9 @@ echo "→ Installing dependencies..."
 npm install
 
 echo "→ Ensuring prosody tools are installed..."
-if ! command -v yt-dlp >/dev/null 2>&1 || ! command -v ffmpeg >/dev/null 2>&1 || ! command -v ffprobe >/dev/null 2>&1; then
+if ! command -v yt-dlp >/dev/null 2>&1 || ! command -v ffmpeg >/dev/null 2>&1 || ! command -v ffprobe >/dev/null 2>&1 || ! command -v python3 >/dev/null 2>&1; then
 	sudo apt-get update -y
-	sudo apt-get install -y yt-dlp ffmpeg
+	sudo apt-get install -y yt-dlp ffmpeg python3
 fi
 
 echo "→ Building frontend..."

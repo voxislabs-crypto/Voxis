@@ -126,6 +126,7 @@ export async function voiceTurnHandler(req, res, next) {
       personalityId: req.body?.personalityId,
       messages: messagesForTurn(req.body, normalized.transcript),
       timeZone: req.body?.timeZone,
+      turnId: req.body?.turnId,
       visionFrames: req.body?.visionFrames,
       interactionMode: req.body?.interactionMode,
     };

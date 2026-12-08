@@ -93,6 +93,11 @@ describe("sanitizeVoiceProfile engine allow list", () => {
     });
   });
 
+  it("defaults SFX gain to full speech playback level while preserving explicit persona gain", () => {
+    expect(sanitizeVoiceProfile({}).sfxVolume).toBe(1);
+    expect(sanitizeVoiceProfile({ sfxVolume: 0.6 }).sfxVolume).toBe(0.6);
+  });
+
   it("rewrites kokoro to auto while kokoro is disabled", () => {
     withEnv({ TTS_DEBUG_PROVIDER_LOCK: "false", TTS_DISABLE_KOKORO: "true" }, () => {
       expect(sanitizeVoiceProfile({ engine: "kokoro" }).engine).toBe("auto");
