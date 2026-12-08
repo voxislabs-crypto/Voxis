@@ -1525,6 +1525,16 @@ export default function VoiceLab({
               ? "Cloud Voice"
               : "Cloud/Fallback Voice";
   const hasProsodyFile = Boolean(prosodyFile && typeof prosodyFile.name === "string" && prosodyFile.name.trim());
+  const prosodyProfileOrigin = (() => {
+    const template = personality?.prosodyTemplate && typeof personality.prosodyTemplate === "object"
+      ? personality.prosodyTemplate
+      : {};
+    const explicitOrigin = String(template.origin || template.profileOrigin || "").trim().toLowerCase();
+    if (["extracted", "hybrid", "synthesized"].includes(explicitOrigin)) return explicitOrigin;
+    if (String(personality?.prosodySourceUrl || "").trim() || template?.acoustic?.available === true
+      || personality?.voiceSampleAnalysis?.analysis?.acoustic?.available === true) return "extracted";
+    return Object.keys(template).length ? "hybrid" : "synthesized";
+  })();
 
   const recommendedVoiceMapId = useMemo(() => {
     if (!savedVoiceMaps.length) {
@@ -3604,18 +3614,18 @@ export default function VoiceLab({
                   Playback gain for this persona's non-verbal sounds. Use Vocal Behavior &amp; SFX below to configure sound vocabulary and trigger policy. Save this level with Save Profile under Saved Setups.
                 </small>
               </div>
-              <div className="vlab-callout" data-voice-anchor="vocal-behavior">
+              <div className="vlab-callout vlab-sfx-workspace" data-voice-anchor="vocal-behavior">
                 <div className="vlab-callout-head">
                   <div>
-                    <p className="vlab-callout-title">Persona Vocal Behavior</p>
+                    <p className="vlab-callout-title">Vocal Behavior &amp; Sound Effects</p>
                     <p className="vlab-callout-copy">
-                      Configure which non-verbal sounds this persona can use and how they are selected. These are persona-level settings; the shared SFX director will own precise timing as that system is introduced.
+                      Shape this persona&apos;s non-verbal vocabulary and trigger policy. These controls configure the persona; they do not yet provide phoneme-aligned placement or per-event mixing.
                     </p>
                   </div>
                 </div>
-                <div className="vlab-grid">
+                <div className="vlab-sfx-grid">
                   <div className="vlab-field">
-                    <label htmlFor="vlab-sfx-tags" title="Comma-separated sound tags this persona is allowed to use. The server validates and limits the list.">Available SFX</label>
+                    <label htmlFor="vlab-sfx-tags" title="Comma-separated sound tags this persona is allowed to use. The server validates and limits the list.">01 · Sound vocabulary</label>
                     <input
                       id="vlab-sfx-tags"
                       className="vlab-input"
@@ -3626,7 +3636,7 @@ export default function VoiceLab({
                     <small className="vlab-small">Up to 8 sound tags. Examples: low_sultry_laugh, chuckle, sigh, burp.</small>
                   </div>
                   <div className="vlab-field">
-                    <label htmlFor="vlab-sfx-mode" title="Contextual mode waits for the model to emit a relevant cue. Random mode allows frequency-based automatic injection.">Trigger policy</label>
+                    <label htmlFor="vlab-sfx-mode" title="Contextual mode waits for the model to emit a relevant cue. Random mode allows frequency-based automatic injection.">02 · Trigger policy</label>
                     <select
                       id="vlab-sfx-mode"
                       className="vlab-select"
@@ -3639,7 +3649,7 @@ export default function VoiceLab({
                     <small className="vlab-small">Contextual is recommended for expressive sounds such as laughter.</small>
                   </div>
                   <div className="vlab-field">
-                    <label htmlFor="vlab-sfx-frequency" title="Chance of an automatic SFX injection on an eligible reply. Applies only in Random mode.">Random trigger frequency</label>
+                    <label htmlFor="vlab-sfx-frequency" title="Chance of an automatic SFX injection on an eligible reply. Applies only in Random mode.">03 · Random frequency</label>
                     <div className="vlab-slider-row">
                       <input
                         id="vlab-sfx-frequency"
@@ -3655,7 +3665,7 @@ export default function VoiceLab({
                     </div>
                   </div>
                   <div className="vlab-field">
-                    <label htmlFor="vlab-sfx-placement" title="Placement hint used by automatic Random mode. Contextual cues follow the location of the model's marker.">Random placement</label>
+                    <label htmlFor="vlab-sfx-placement" title="Placement hint used by automatic Random mode. Contextual cues follow the location of the model's marker.">04 · Placement hint</label>
                     <select
                       id="vlab-sfx-placement"
                       className="vlab-select"
@@ -3670,7 +3680,7 @@ export default function VoiceLab({
                     </select>
                   </div>
                   <div className="vlab-field">
-                    <label htmlFor="vlab-sfx-offset" title="Minimum delay from the start of speech before an SFX is allowed to play.">Minimum playback offset</label>
+                    <label htmlFor="vlab-sfx-offset" title="Minimum delay from the start of speech before an SFX is allowed to play.">05 · Minimum playback offset</label>
                     <div className="vlab-slider-row">
                       <input
                         id="vlab-sfx-offset"
@@ -3689,7 +3699,7 @@ export default function VoiceLab({
                   <button type="button" className="vlab-btn" onClick={() => void handleSaveVocalBehavior()} disabled={isSavingVocalBehavior}>
                     {isSavingVocalBehavior ? "SAVING…" : "SAVE VOCAL BEHAVIOR"}
                   </button>
-                  <small className="vlab-small">Saving updates this persona and refreshes its configured SFX cache.</small>
+                  <small className="vlab-small">Changes apply to {personality?.name || "the selected persona"}. Saving also refreshes its configured SFX cache.</small>
                 </div>
               </div>
               <div className="vlab-field" data-voice-anchor="realism">
@@ -3813,6 +3823,16 @@ export default function VoiceLab({
               </div>
               <div className="vlab-small">
                 Analyzes source audio for fundamental frequency, intonation contour, energy dynamics, syllabic rate, and pause structure; stores the resulting profile on this persona.
+              </div>
+              <div className="vlab-small" style={{ marginTop: 8 }}>
+                <strong>Active prosody profile: {prosodyProfileOrigin === "extracted" ? "Reference-extracted" : prosodyProfileOrigin === "hybrid" ? "Hybrid" : "Synthesized baseline"}.</strong>{" "}
+                {prosodyProfileOrigin === "extracted"
+                  ? "Measured source characteristics establish this persona's vocal baseline; live mood and turn context still shape each reply."
+                  : prosodyProfileOrigin === "hybrid"
+                    ? "Saved profile characteristics are combined with persona-derived estimates wherever reference measurements are missing."
+                    : "No reference recording is required. The shared compiler derives a baseline from this persona's speech style, pacing, energy, and behavior rules. These are synthesized estimates, not measured acoustics."}
+              </div>
+              <div className="vlab-small">
               </div>
               {voiceSamples?.analysis?.acoustic?.available ? (
                 <div className="vlab-small" style={{ marginTop: 8 }}>

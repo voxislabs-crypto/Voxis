@@ -298,9 +298,23 @@ export function compileProsodyEnvelope({
     emphasisMode: precisionMode ? "commas" : "uppercase",
   };
 
+  const hasVoiceSamples = Boolean(Object.keys(sampleAnalysis).length);
+  const hasReferenceSource = Boolean(String(personality?.prosodySourceUrl || "").trim());
+  const explicitOrigin = String(template?.origin || template?.profileOrigin || "").trim().toLowerCase();
+  const profileOrigin = ["extracted", "hybrid", "synthesized"].includes(explicitOrigin)
+    ? explicitOrigin
+    : hasReferenceSource || hasAcoustic
+      ? "extracted"
+      : hasTemplate || hasVoiceSamples
+        ? "hybrid"
+        : "synthesized";
+  const synthesizedFallback = profileOrigin !== "extracted"
+    || !cadenceValue
+    || !rhythmValue
+    || !template?.prosody?.contour;
   const confidence = estimateConfidence({
     hasTemplate,
-    hasSamples: Boolean(Object.keys(sampleAnalysis).length),
+    hasSamples: hasVoiceSamples,
     hasMood: Number.isFinite(Number(mood?.arousal)) || Number.isFinite(Number(mood?.dominance)),
     hasAcoustic,
   });
@@ -308,7 +322,9 @@ export function compileProsodyEnvelope({
   return {
     version: 1,
     acoustic: hasAcoustic ? acoustic : null,
-    profileOrigin: String(template?.origin || template?.profileOrigin || (hasTemplate ? (cadenceValue || rhythmValue || template?.prosody?.contour || hasAcoustic ? "extracted" : "hybrid") : "synthesized")).toLowerCase(),
+    profileOrigin,
+    profileConfidence: Number((hasAcoustic ? asNumber(acoustic.confidence, confidence) : hasTemplate || hasVoiceSamples ? confidence : synthesizedBaseline.confidence).toFixed(3)),
+    synthesizedFallback,
     targetRate: Number(targetRate.toFixed(3)),
     rateMultiplier: Number(rateMultiplier.toFixed(3)),
     cadenceLabel,

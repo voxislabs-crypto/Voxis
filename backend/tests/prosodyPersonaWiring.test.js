@@ -29,7 +29,27 @@ describe("persona prosody extraction wiring", () => {
     expect(deliberateEnvelope.cadenceLabel).toBe("deliberate");
     expect(energeticEnvelope.targetRate).toBeGreaterThan(deliberateEnvelope.targetRate);
     expect(energeticEnvelope.profileOrigin).toBe("synthesized");
+    expect(energeticEnvelope.profileConfidence).toBe(0.45);
+    expect(energeticEnvelope.synthesizedFallback).toBe(true);
     expect(energeticEnvelope.acoustic).toBeNull();
+  });
+
+  it("preserves extracted provenance for legacy templates with a stored source URL", () => {
+    const envelope = compileProsodyEnvelope({
+      personality: {
+        prosodySourceUrl: "uploaded:reference.wav",
+        prosodyTemplate: {
+          cadence: { label: "balanced", avgPauseSeconds: 0.3 },
+          rhythm: { label: "balanced", speechDensity: 0.64 },
+          prosody: { contour: "balanced", intensity: "medium" },
+        },
+      },
+      mood: { arousal: 0, dominance: 0 },
+      voiceProfile: { rate: 1 },
+    });
+
+    expect(envelope.profileOrigin).toBe("extracted");
+    expect(envelope.synthesizedFallback).toBe(false);
   });
 
   it("does not infer rapid cadence when no pause events were measured", () => {

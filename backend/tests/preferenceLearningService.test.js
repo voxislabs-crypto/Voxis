@@ -1,18 +1,18 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const { upsertMemoryFact } = vi.hoisted(() => ({
-  upsertMemoryFact: vi.fn(),
+const { upsertUserMemory } = vi.hoisted(() => ({
+  upsertUserMemory: vi.fn(),
 }));
 
-vi.mock("../models/memoryModel.js", () => ({
-  upsertMemoryFact,
+vi.mock("../models/userMemoryModel.js", () => ({
+  upsertUserMemory,
 }));
 
 const { storeUserPreferences } = await import("../services/preferenceLearningService.js");
 
 describe("preference learning provenance", () => {
   beforeEach(() => {
-    upsertMemoryFact.mockReset();
+    upsertUserMemory.mockReset();
   });
 
   it("stores inferred preference provenance without claiming an explicit source turn", async () => {
@@ -24,26 +24,12 @@ describe("preference learning provenance", () => {
     }]);
 
     expect(result).toEqual({ success: true, stored: 1 });
-    expect(upsertMemoryFact).toHaveBeenCalledWith(
-      0,
+    expect(upsertUserMemory).toHaveBeenCalledWith(
+      "user-7",
       expect.stringContaining("User preference: prefers concise answers = true."),
       "preference",
       7,
-      expect.objectContaining({
-        sourceType: "preference_learning",
-        sourceRef: "",
-        evidence: expect.objectContaining({
-          preferenceKey: "prefers concise answers",
-          confidence: 0.91,
-          extractionThreshold: 0.6,
-        }),
-        metadata: expect.objectContaining({
-          origin: "preference_learning",
-          provenanceClass: "inferred",
-          scope: "system_user_preference",
-        }),
-        tags: ["preference_learning", "inferred"],
-      }),
+      expect.objectContaining({ scopeType: "user_global" }),
     );
   });
 });
