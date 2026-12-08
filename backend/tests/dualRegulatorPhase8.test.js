@@ -5,6 +5,14 @@ vi.mock("../models/memoryModel.js", () => ({
   pruneMemory: vi.fn(),
 }));
 
+vi.mock("../services/memoryCandidateService.js", () => ({
+  stageMemoryCandidate: vi.fn(() => ({
+    ok: true,
+    lifecycleStatus: "compatibility_bypassed",
+    promotedMemoryId: 90,
+  })),
+}));
+
 vi.mock("../services/llmService.js", () => ({
   extractMemoryFacts: vi.fn(async () => [
     { content: "User prefers short replies.", memoryType: "preference", importance: 4 },

@@ -1331,6 +1331,8 @@ export async function chatHandler(req, res, next) {
       }));
     }
     const sharedTurnContext = await prepareSharedTurnContext({
+      turnId: canonicalTurnId,
+      source: "text",
       personality,
       personalityId: visionPersonalityId || personalityId,
       userId: policy.userId,

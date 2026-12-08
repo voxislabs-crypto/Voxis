@@ -29,12 +29,12 @@ const DEFAULT_MOOD_RUNTIME = {
   responsiveness: 0.5,
   perTurnDeltaCap: 0.65,
   recoveryCurves: {
-    default: 0.20,
-    stoic: 0.25,
-    volatile: 0.15,
-    bratty: 0.18,
-    villainous: 0.12,
-    kind: 0.22,
+    default: 0.03,
+    stoic: 0.06,
+    volatile: 0.02,
+    bratty: 0.025,
+    villainous: 0.015,
+    kind: 0.05,
   },
 };
 

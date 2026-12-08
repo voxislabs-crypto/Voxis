@@ -37,8 +37,8 @@ describe("visualIdentityStore", () => {
     });
   });
 
-  it("fails closed when the local image directory is not configured", async () => {
-    delete process.env.VOXIS_VISION_PHOTOS_DIR;
+  it("fails closed when the local image directory is invalid", async () => {
+    process.env.VOXIS_VISION_PHOTOS_DIR = "relative/photos";
     await expect(saveSelfReferenceImage("data:image/jpeg;base64,/9gBAv/Z"))
       .rejects.toMatchObject({ statusCode: 503 });
   });

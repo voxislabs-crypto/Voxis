@@ -601,14 +601,49 @@ export async function retrieveMemories(personalityId, query, limit = 5, options 
   });
 }
 
+export function recordPersonalityMemoryRetrievalAudit({
+  personalityId,
+  userId = null,
+  turnId = "",
+  source = "internal_chat",
+  queryText = "",
+  memories = [],
+} = {}) {
+  const normalizedPersonalityId = Number(personalityId);
+  if (!Number.isInteger(normalizedPersonalityId) || normalizedPersonalityId <= 0) return null;
+  const selected = (Array.isArray(memories) ? memories : [])
+    .filter((memory) => Number.isInteger(Number(memory?.id)) && Number(memory.id) > 0)
+    .map((memory) => ({
+      id: Number(memory.id),
+      relevanceScore: Number.isFinite(Number(memory._relevanceScore))
+        ? Number(memory._relevanceScore)
+        : null,
+    }));
+  const result = db.prepare(`
+    INSERT INTO personality_memory_retrieval_audits (
+      personalityId, userId, turnId, source, queryText, selectedCount, selectedMemoriesJson
+    ) VALUES (?, ?, ?, ?, ?, ?, ?)
+  `).run(
+    normalizedPersonalityId,
+    Number.isInteger(Number(userId)) && Number(userId) > 0 ? Number(userId) : null,
+    String(turnId || "").slice(0, 160),
+    String(source || "internal_chat").slice(0, 40),
+    String(queryText || "").slice(0, 2000),
+    selected.length,
+    JSON.stringify(selected),
+  );
+  return Number(result.lastInsertRowid);
+}
+
 export function pruneMemories(personalityId, maxEntries = PRUNE_KEEP, options = {}) {
+  const database = options.database || db;
   const nowMs = Number.isFinite(options.nowMs) ? options.nowMs : Date.now();
   const keep = Math.max(0, Number(maxEntries) || 0);
-  const rows = db
+  const rows = database
     .prepare(
       `SELECT id, importance, createdAt, lastAccessedAt
        FROM personality_memory
-       WHERE personalityId = ?`,
+       WHERE personalityId = ? AND COALESCE(layer, 'working') = 'working'`,
     )
     .all(personalityId);
 
@@ -623,9 +658,9 @@ export function pruneMemories(personalityId, maxEntries = PRUNE_KEEP, options = 
     .slice(keep)
     .map((row) => row.id);
 
-  const dropMemory = db.prepare(`DELETE FROM personality_memory WHERE id = ?`);
-  const dropKeywords = db.prepare(`DELETE FROM memory_keyword_index WHERE memoryId = ?`);
-  db.transaction((ids) => {
+  const dropMemory = database.prepare(`DELETE FROM personality_memory WHERE id = ?`);
+  const dropKeywords = database.prepare(`DELETE FROM memory_keyword_index WHERE memoryId = ?`);
+  database.transaction((ids) => {
     for (const id of ids) {
       dropKeywords.run(id);
       dropMemory.run(id);
@@ -839,23 +874,23 @@ export async function upsertMemoryFactWithEmbedding(
   return memoryId;
 }
 
-export function pruneMemory(personalityId, maxEntries = 50) {
-  const { count } = db
-    .prepare(`SELECT COUNT(*) AS count FROM personality_memory WHERE personalityId = ?`)
+export function pruneMemory(personalityId, maxEntries = 50, database = db) {
+  const { count } = database
+    .prepare(`SELECT COUNT(*) AS count FROM personality_memory WHERE personalityId = ? AND COALESCE(layer, 'working') = 'working' AND importance < 9`)
     .get(personalityId);
 
   if (count > maxEntries) {
     // Anchor facts (importance >= 9) are never pruned — only regular facts compete for slots.
-    db.prepare(
+    database.prepare(
       `DELETE FROM personality_memory
-       WHERE personalityId = ? AND importance < 9 AND id NOT IN (
+       WHERE personalityId = ? AND COALESCE(layer, 'working') = 'working' AND importance < 9 AND id NOT IN (
          SELECT id FROM personality_memory
-         WHERE personalityId = ? AND importance < 9
+         WHERE personalityId = ? AND COALESCE(layer, 'working') = 'working' AND importance < 9
          ORDER BY importance DESC, id DESC
          LIMIT ?
        )`,
     ).run(personalityId, personalityId, maxEntries);
-    deleteOrphanKeywords(personalityId);
+    database.prepare('DELETE FROM memory_keyword_index WHERE personalityId = ? AND memoryId NOT IN (SELECT id FROM personality_memory WHERE personalityId = ?)').run(personalityId, personalityId);
   }
 }
 
@@ -970,9 +1005,9 @@ export async function backfillAllMissingMemoryEmbeddings(limitPerPersonality = 1
   };
 }
 
-export function deleteMemoryFact(id) {
-  deleteMemoryKeywords(id);
-  db.prepare(`DELETE FROM personality_memory WHERE id = ?`).run(id);
+export function deleteMemoryFact(id, database = db) {
+  database.prepare(`DELETE FROM memory_keyword_index WHERE memoryId = ?`).run(id);
+  database.prepare(`DELETE FROM personality_memory WHERE id = ?`).run(id);
 }
 
 // Fetch all facts for a personality (no limit — for journal view)
@@ -980,7 +1015,7 @@ export function getAllPersonalityMemory(personalityId) {
   return listPersonalityMemoryRows(personalityId, { includeAll: true }).map(stripEmbedding);
 }
 
-export function clearPersonalityMemory(personalityId) {
-  deletePersonalityKeywords(personalityId);
-  db.prepare(`DELETE FROM personality_memory WHERE personalityId = ?`).run(personalityId);
+export function clearPersonalityMemory(personalityId, database = db) {
+  database.prepare(`DELETE FROM memory_keyword_index WHERE personalityId = ?`).run(personalityId);
+  database.prepare(`DELETE FROM personality_memory WHERE personalityId = ?`).run(personalityId);
 }

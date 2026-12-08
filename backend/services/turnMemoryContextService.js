@@ -1,4 +1,4 @@
-import { getRelevantPersonalityMemory } from "../models/memoryModel.js";
+import * as memoryModel from "../models/memoryModel.js";
 import { getRelevantUserMemory } from "../models/userMemoryModel.js";
 import { getPersonaPreferences } from "../models/preferencesModel.js";
 import { searchRawChatHistory } from "../models/chatModel.js";
@@ -59,7 +59,7 @@ export async function retrieveTurnMemoryContext({
   measure,
 }) {
   const [personaMemoryFacts, userMemoryFacts] = await Promise.all([
-    retrieveTurnMemorySafely("personaMemoryRetrieval", measure, () => getRelevantPersonalityMemory(
+    retrieveTurnMemorySafely("personaMemoryRetrieval", measure, () => memoryModel.getRelevantPersonalityMemory(
       personalityId,
       query,
       personaLimit,
@@ -105,6 +105,8 @@ export function buildSharedMemoryPromptMessages(sections = {}) {
 }
 
 export async function prepareSharedTurnContext({
+  turnId = "",
+  source = "",
   personality,
   personalityId,
   userId,
@@ -165,6 +167,17 @@ export async function prepareSharedTurnContext({
   }
 
   const { personaMemoryFacts } = memory;
+  const memoryModelExports = Object.keys(memoryModel);
+  if (memoryModelExports.includes("recordPersonalityMemoryRetrievalAudit")) {
+    memoryModel.recordPersonalityMemoryRetrievalAudit({
+      personalityId,
+      userId: hasUserScope ? Number(userId) : null,
+      turnId: turnId || turnPerformance?.turnId || "",
+      source: source || turnPerformance?.channel || "internal_chat",
+      queryText: query,
+      memories: personaMemoryFacts,
+    });
+  }
   const identity = resolveTurnUserIdentity({
     currentMessage: query,
     profileDisplayName,

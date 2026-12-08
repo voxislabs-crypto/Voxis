@@ -2,6 +2,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   getRelevantPersonalityMemory: vi.fn(),
+  recordPersonalityMemoryRetrievalAudit: vi.fn(),
+  recordPersonalityMemoryRetrievalAudit: vi.fn(),
   getRelevantUserMemory: vi.fn(),
   getPersonaPreferences: vi.fn(() => [{ prefType: "loves", content: "astronomy" }]),
   searchRawChatHistory: vi.fn(),
@@ -18,6 +20,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("../models/memoryModel.js", () => ({
   getRelevantPersonalityMemory: mocks.getRelevantPersonalityMemory,
+  recordPersonalityMemoryRetrievalAudit: mocks.recordPersonalityMemoryRetrievalAudit,
 }));
 vi.mock("../models/userMemoryModel.js", () => ({
   getRelevantUserMemory: mocks.getRelevantUserMemory,

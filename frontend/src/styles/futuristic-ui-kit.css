@@ -1449,3 +1449,363 @@
 @media (max-width: 700px) {
   .vlab-shell .vlab-sfx-grid { grid-template-columns: minmax(0, 1fr); }
 }
+
+
+/* ── Global Voxis control-deck shell ───────────────────────────────── */
+.voxis-global-shell {
+  width: min(1880px, calc(100vw - 28px));
+  max-width: 1880px;
+  padding: 12px 0 20px;
+}
+.voxis-global-shell > .hero { display: none !important; }
+.voxis-topbar {
+  position: relative;
+  z-index: 30;
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  min-height: 66px;
+  padding: 9px 14px;
+  border: 1px solid rgba(0, 205, 235, 0.25);
+  border-radius: 17px;
+  background: linear-gradient(110deg, rgba(4, 12, 26, 0.97), rgba(10, 13, 31, 0.96));
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.28), inset 0 1px 0 rgba(220, 250, 255, 0.05);
+}
+.voxis-brand-lockup {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  flex: 0 0 auto;
+  min-width: 206px;
+}
+.voxis-brand-glyph {
+  color: #f04de6;
+  font-size: 2rem;
+  line-height: 1;
+  text-shadow: 0 0 16px rgba(240, 77, 230, 0.65);
+}
+.voxis-brand-name {
+  color: #e8faff;
+  font-family: "Space Grotesk", Inter, sans-serif;
+  font-size: 1.48rem;
+  font-weight: 800;
+  letter-spacing: 0.13em;
+}
+.voxis-brand-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-left: 3px;
+  color: #74b9c8;
+  font: 700 0.52rem/1.2 "JetBrains Mono", monospace;
+  letter-spacing: 0.07em;
+  white-space: nowrap;
+}
+.voxis-brand-status i,
+.voxis-version i {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #3ee8a1;
+  box-shadow: 0 0 10px rgba(62, 232, 161, 0.75);
+}
+.voxis-primary-nav {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: 1 1 auto;
+  gap: 8px;
+  min-width: 0;
+}
+.voxis-nav-tab,
+.voxis-more-trigger {
+  min-height: 40px;
+  padding: 0 15px;
+  border: 1px solid rgba(96, 160, 194, 0.2);
+  border-radius: 11px;
+  background: linear-gradient(180deg, rgba(18, 34, 53, 0.8), rgba(6, 15, 29, 0.86));
+  color: #b7d2df;
+  font: 700 0.68rem/1 Inter, sans-serif;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  transition: border-color 160ms ease, color 160ms ease, background 160ms ease, box-shadow 160ms ease, transform 160ms ease;
+}
+.voxis-nav-tab:hover,
+.voxis-more-trigger:hover {
+  transform: translateY(-1px);
+  border-color: rgba(0, 220, 255, 0.55);
+  color: #f0fcff;
+}
+.voxis-nav-tab.active {
+  border-color: rgba(199, 91, 255, 0.85);
+  background: linear-gradient(135deg, rgba(126, 44, 190, 0.42), rgba(29, 38, 84, 0.92));
+  color: #fff;
+  box-shadow: 0 0 0 1px rgba(196, 83, 255, 0.16), 0 0 22px rgba(165, 63, 255, 0.22), inset 0 1px 0 rgba(255,255,255,0.08);
+}
+.voxis-topbar-tools {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex: 0 0 auto;
+}
+.voxis-more-wrap { position: relative; }
+.voxis-more-trigger { text-transform: none; letter-spacing: 0.03em; }
+.voxis-more-trigger.active { border-color: rgba(0, 220, 255, 0.55); color: #eaffff; }
+.voxis-more-trigger span { margin-left: 6px; color: #75d7ed; }
+.voxis-more-menu {
+  position: absolute;
+  top: calc(100% + 9px);
+  right: 0;
+  z-index: 80;
+  display: grid;
+  gap: 5px;
+  width: 238px;
+  padding: 8px;
+  border: 1px solid rgba(0, 205, 235, 0.35);
+  border-radius: 13px;
+  background: rgba(4, 13, 27, 0.98);
+  box-shadow: 0 18px 42px rgba(0,0,0,0.5), 0 0 24px rgba(0, 190, 230, 0.1);
+}
+.voxis-more-menu button {
+  display: grid;
+  gap: 4px;
+  padding: 10px 11px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: #e1f7ff;
+  text-align: left;
+  font-weight: 700;
+}
+.voxis-more-menu button:hover,
+.voxis-more-menu button.active { border-color: rgba(0, 205, 235, 0.3); background: rgba(0, 185, 220, 0.1); }
+.voxis-more-menu small { color: #83a6b8; font-size: 0.67rem; font-weight: 400; }
+.voxis-version {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: #90b1c0;
+  font: 600 0.62rem "JetBrains Mono", monospace;
+  white-space: nowrap;
+}
+.voxis-context-bar {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-height: 34px;
+  padding: 5px 8px 9px;
+  color: #7697aa;
+  font-size: 0.64rem;
+}
+.voxis-context-bar label { color: #7799ad; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; }
+.voxis-context-bar .profile-select {
+  min-width: 92px;
+  padding: 5px 9px;
+  border-radius: 7px;
+  border-color: rgba(75, 145, 180, 0.23);
+  background: rgba(4, 13, 27, 0.88);
+  font-size: 0.68rem;
+}
+.voxis-context-user { color: #b9d7e2; font-weight: 700; }
+.voxis-context-persona { margin-left: auto; color: #b7d5e2; font-weight: 700; }
+.voxis-global-shell > .workspace {
+  display: grid;
+  grid-template-columns: 322px minmax(0, 1fr);
+  gap: 12px;
+  align-items: stretch;
+  min-height: calc(100vh - 122px);
+}
+.voxis-global-shell .sidebar {
+  min-width: 0;
+  min-height: 0;
+  max-height: calc(100vh - 122px);
+  overflow: auto;
+  padding: 12px;
+  border-radius: 17px;
+  border-color: rgba(0, 205, 235, 0.25);
+  background: linear-gradient(180deg, rgba(4, 13, 27, 0.97), rgba(6, 11, 23, 0.97));
+}
+.voxis-global-shell .sidebar-toggle { width: 100%; margin-bottom: 10px; padding: 8px 12px; font-size: 0.64rem; }
+.voxis-global-shell .main-panel {
+  position: relative;
+  min-width: 0;
+  min-height: calc(100vh - 122px);
+  overflow: hidden;
+  border-radius: 17px;
+  border-color: rgba(0, 205, 235, 0.25);
+  background: linear-gradient(145deg, rgba(5, 14, 29, 0.96), rgba(6, 10, 23, 0.96));
+}
+.voxis-global-shell .main-panel > .tabs { display: none !important; }
+.voxis-global-shell .voxis-module-rail {
+  position: absolute;
+  inset: 0 auto 0 0;
+  z-index: 4;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  width: 224px;
+  padding: 17px 11px;
+  border-right: 1px solid rgba(0, 205, 235, 0.2);
+  background: linear-gradient(180deg, rgba(4, 14, 28, 0.98), rgba(6, 10, 23, 0.98));
+}
+.voxis-rail-heading {
+  padding: 4px 9px 12px;
+  color: #55d8ee;
+  font: 800 0.66rem "Space Grotesk", Inter, sans-serif;
+  letter-spacing: 0.14em;
+}
+.voxis-rail-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 11px 10px;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  background: transparent;
+  color: #b4cbd8;
+  text-align: left;
+  font-size: 0.76rem;
+  font-weight: 700;
+}
+.voxis-rail-item:hover { border-color: rgba(0, 205, 235, 0.28); background: rgba(0, 185, 220, 0.07); }
+.voxis-rail-item.active {
+  border-color: rgba(0, 210, 245, 0.65);
+  background: linear-gradient(100deg, rgba(0, 190, 225, 0.19), rgba(80, 51, 145, 0.16));
+  color: #effcff;
+  box-shadow: 0 0 18px rgba(0, 195, 235, 0.1), inset 0 1px 0 rgba(255,255,255,0.04);
+}
+.voxis-rail-icon { display: grid; place-items: center; width: 25px; flex: 0 0 25px; color: #73dff2; font-size: 1.05rem; }
+.voxis-rail-item small { display: block; margin-top: 4px; color: #789bad; font-size: 0.62rem; font-weight: 400; line-height: 1.35; }
+.voxis-rail-context {
+  display: grid;
+  gap: 6px;
+  margin: 0 5px;
+  padding: 13px;
+  border: 1px solid rgba(75, 150, 180, 0.2);
+  border-radius: 10px;
+  background: rgba(3, 14, 28, 0.7);
+}
+.voxis-rail-context strong { color: #d9f5ff; font-size: 0.76rem; }
+.voxis-rail-context span { color: #7799ac; font-size: 0.66rem; line-height: 1.45; }
+.voxis-global-shell .main-content {
+  min-width: 0;
+  margin-left: 224px;
+  padding: 18px 20px 20px;
+}
+.voxis-global-shell .main-panel.native-section-view .voxis-module-rail { display: none; }
+.voxis-global-shell .main-panel.native-section-view .main-content { margin-left: 0; }
+.voxis-global-shell .main-content > .section-heading:first-child { margin-top: 2px; }
+.voxis-global-shell .main-content .panel,
+.voxis-global-shell .main-content .glass-panel {
+  border-radius: 13px;
+}
+.voxis-global-shell .main-content .section-copy { max-width: 82ch; }
+@media (max-width: 1180px) {
+  .voxis-topbar { flex-wrap: wrap; }
+  .voxis-brand-lockup { min-width: auto; }
+  .voxis-primary-nav { order: 3; flex-basis: 100%; justify-content: flex-start; overflow-x: auto; padding-bottom: 2px; }
+  .voxis-topbar-tools { margin-left: auto; }
+}
+@media (max-width: 860px) {
+  .voxis-global-shell { width: calc(100vw - 16px); padding-top: 8px; }
+  .voxis-global-shell > .workspace { grid-template-columns: minmax(0, 1fr); min-height: 0; }
+  .voxis-global-shell .sidebar { max-height: 250px; }
+  .voxis-global-shell .main-panel { min-height: 70vh; }
+  .voxis-global-shell .voxis-module-rail { position: static; width: auto; border-right: 0; border-bottom: 1px solid rgba(0, 205, 235, 0.2); padding: 10px; }
+  .voxis-global-shell .main-content { margin-left: 0; padding: 14px; }
+  .voxis-global-shell .main-panel.native-section-view .main-content { margin-left: 0; }
+}
+@media (max-width: 620px) {
+  .voxis-brand-status, .voxis-version { display: none; }
+  .voxis-primary-nav { gap: 5px; }
+  .voxis-nav-tab { min-height: 36px; padding: 0 10px; font-size: 0.59rem; }
+  .voxis-context-bar { flex-wrap: wrap; }
+  .voxis-context-persona { flex-basis: 100%; margin-left: 0; }
+}
+
+
+/* Shared box rhythm: one strong shell, quieter nested cards, compact persona rows. */
+.voxis-global-shell .sidebar .list-header {
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 8px;
+}
+.voxis-global-shell .sidebar .list-header h2 {
+  margin: 3px 0;
+  color: #dff8ff;
+  font: 700 0.92rem "Space Grotesk", Inter, sans-serif;
+}
+.voxis-global-shell .sidebar .list-header-actions {
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.voxis-global-shell .sidebar .list-header-actions button,
+.voxis-global-shell .sidebar .list-header-actions select {
+  min-height: 29px;
+  padding: 5px 8px;
+  border-radius: 7px;
+  font-size: 0.62rem;
+}
+.voxis-global-shell .sidebar .list-copy {
+  margin: 7px 0 12px;
+  color: #819eaf;
+  font-size: 0.68rem;
+  line-height: 1.45;
+}
+.voxis-global-shell .sidebar .personality-stack { display: grid; gap: 8px; }
+.voxis-global-shell .sidebar .personality-card {
+  padding: 8px 10px !important;
+  border-radius: 13px !important;
+  background: linear-gradient(145deg, rgba(8, 22, 39, 0.92), rgba(5, 12, 25, 0.94)) !important;
+}
+.voxis-global-shell .sidebar .personality-card.active {
+  border-color: rgba(0, 215, 245, 0.72) !important;
+  box-shadow: 0 0 0 1px rgba(0, 215, 245, 0.14), 0 0 22px rgba(0, 190, 235, 0.12) !important;
+}
+.voxis-global-shell .sidebar .personality-avatar { width: 48px; height: 48px; }
+.voxis-global-shell .sidebar .personality-card h3 { font-size: 0.86rem; }
+.voxis-global-shell .sidebar .personality-expand {
+  padding: 5px 8px;
+  border-radius: 7px;
+  font-size: 0.62rem;
+  box-shadow: none;
+}
+.voxis-global-shell .main-content .panel {
+  border-color: rgba(80, 160, 194, 0.2);
+  background: linear-gradient(150deg, rgba(11, 24, 42, 0.84), rgba(5, 12, 26, 0.9));
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.18), inset 0 1px 0 rgba(220, 250, 255, 0.035);
+}
+.voxis-global-shell .main-content .section-heading {
+  color: #e5f9ff;
+  font-family: "Space Grotesk", Inter, sans-serif;
+}
+.voxis-global-shell button:focus-visible,
+.voxis-global-shell input:focus-visible,
+.voxis-global-shell select:focus-visible,
+.voxis-global-shell textarea:focus-visible {
+  outline: 2px solid rgba(80, 220, 255, 0.82);
+  outline-offset: 2px;
+}
+
+
+/* Keep the three-column workspace aligned to the viewport like the reference layout. */
+.voxis-global-shell > .workspace {
+  height: calc(100vh - 124px);
+  min-height: 560px;
+}
+.voxis-global-shell .sidebar,
+.voxis-global-shell .main-panel { height: 100%; }
+.voxis-global-shell .main-content {
+  height: 100%;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+@media (max-width: 860px) {
+  .voxis-global-shell > .workspace { height: auto; min-height: 0; }
+  .voxis-global-shell .sidebar,
+  .voxis-global-shell .main-panel { height: auto; }
+  .voxis-global-shell .main-content { height: auto; overflow: visible; }
+}

@@ -349,6 +349,7 @@ describe("phase 9 pilot isolation", () => {
       writeExtractedPersonalityMemories({
         personality: { id: PILOT_ID, name: "Rick Sanchez" },
         personalityId: PILOT_ID,
+        userId: 7,
         userMessage: "Keep it short.",
         assistantReply: "Yes.",
         existingFacts: [],

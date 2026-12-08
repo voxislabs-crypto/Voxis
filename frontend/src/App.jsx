@@ -848,7 +848,7 @@ const appStyles = `
     background: #0a1323;
   }
 
-  .main-content button:not(.tab):not(.sidebar-toggle):not(.debug-toggle):not(.context-meter-summary):not(.popup-close-btn):not(.house-tree-child):not(.house-tree-parent):not(.vlab-tab-btn) {
+  .main-content button:not(.tab):not(.sidebar-toggle):not(.debug-toggle):not(.context-meter-summary):not(.popup-close-btn):not(.house-tree-child):not(.house-tree-parent):not(.persona-tree-row):not(.vlab-tab-btn) {
     border-radius: 12px;
     border: 1px solid rgba(0, 245, 255, 0.3);
     background:
@@ -865,7 +865,7 @@ const appStyles = `
     transition: transform 180ms ease, box-shadow 180ms ease, border-color 180ms ease;
   }
 
-  .main-content button:not(.tab):not(.sidebar-toggle):not(.debug-toggle):not(.context-meter-summary):not(.popup-close-btn):not(.house-tree-child):not(.house-tree-parent):not(.vlab-tab-btn):hover {
+  .main-content button:not(.tab):not(.sidebar-toggle):not(.debug-toggle):not(.context-meter-summary):not(.popup-close-btn):not(.house-tree-child):not(.house-tree-parent):not(.persona-tree-row):not(.vlab-tab-btn):hover {
     transform: translateY(-2px);
     border-color: rgba(170, 245, 255, 0.68);
     box-shadow:
@@ -874,7 +874,7 @@ const appStyles = `
       0 0 20px rgba(0, 245, 255, 0.24);
   }
 
-  .main-content button:not(.tab):not(.sidebar-toggle):not(.debug-toggle):not(.context-meter-summary):not(.popup-close-btn):not(.house-tree-child):not(.house-tree-parent):not(.vlab-tab-btn):active {
+  .main-content button:not(.tab):not(.sidebar-toggle):not(.debug-toggle):not(.context-meter-summary):not(.popup-close-btn):not(.house-tree-child):not(.house-tree-parent):not(.persona-tree-row):not(.vlab-tab-btn):active {
     transform: translateY(1px) scale(0.992);
   }
 
@@ -1023,6 +1023,7 @@ export default function App() {
     storedLastPersonaId != null ? Number(storedLastPersonaId) : null,
   );
   const [activeView, setActiveView] = useState("chat");
+  const [isMoreModulesOpen, setIsMoreModulesOpen] = useState(false);
   const [settingsTreeSelection, setSettingsTreeSelection] = useState("visual");
   const [settingsScrollToken, setSettingsScrollToken] = useState(0);
   const settingsPaneRef = useRef(null);
@@ -1043,7 +1044,7 @@ export default function App() {
   const [backgroundVideoReady, setBackgroundVideoReady] = useState(false);
   const [backgroundVideoPlaying, setBackgroundVideoPlaying] = useState(false);
   const [backgroundVideoError, setBackgroundVideoError] = useState(false);
-  const [isSidebarOpen, setIsSidebarOpen] = useState(storedSidebarOpen != null ? storedSidebarOpen === "1" : false);
+  const [isSidebarOpen, setIsSidebarOpen] = useState(storedSidebarOpen != null ? storedSidebarOpen === "1" : true);
   const [backgroundFxIntensity, setBackgroundFxIntensity] = useState(
     storedBackgroundFx === "off" || storedBackgroundFx === "low" || storedBackgroundFx === "full"
       ? storedBackgroundFx
@@ -1371,6 +1372,9 @@ export default function App() {
   }, [selectedPersonality]);
 
   const activePhase = selectedId ? liveChatState[selectedId]?.phase || "" : "";
+  const isGuideView = activeView === "voxis" || activeView === "builder";
+  const isPersonaWorkspaceView = activeView === "persona-editor" || activeView === "journal" || activeView === "eval";
+  const hasNativeSectionRail = activeView === "voice" || activeView === "settings";
   const initialPersonaSection = useMemo(() => {
     const category = personaEditorTarget?.category;
     if (category === "memory") {
@@ -2884,7 +2888,46 @@ export default function App() {
         setEditorTarget={setPersonaEditorTarget}
       >
       <div className="voxis-futuristic-root app-shell">
-        <section className="hero glass-panel holographic-border">
+        <header className="voxis-topbar">
+          <div className="voxis-brand-lockup">
+            <span className="voxis-brand-glyph" aria-hidden="true">◇</span>
+            <span className="voxis-brand-name">VOXIS</span>
+            <span className="voxis-brand-status"><i /> NEURAL LINK: STABLE</span>
+          </div>
+          <nav className="voxis-primary-nav" aria-label="Primary workspace">
+            <button type="button" className={`voxis-nav-tab ${isGuideView ? "active" : ""}`} aria-current={isGuideView ? "page" : undefined} onClick={() => { setActiveView("voxis"); setIsMoreModulesOpen(false); }}>AI Guide</button>
+            <button type="button" className={`voxis-nav-tab ${activeView === "chat" ? "active" : ""}`} aria-current={activeView === "chat" ? "page" : undefined} onClick={() => { setActiveView("chat"); setIsMoreModulesOpen(false); }}>Character Chat</button>
+            <button type="button" className={`voxis-nav-tab ${isPersonaWorkspaceView ? "active" : ""}`} aria-current={isPersonaWorkspaceView ? "page" : undefined} onClick={() => { setActiveView("persona-editor"); setIsMoreModulesOpen(false); }}>Persona Editor</button>
+            <button type="button" className={`voxis-nav-tab ${activeView === "voice" ? "active" : ""}`} aria-current={activeView === "voice" ? "page" : undefined} onClick={() => { setActiveView("voice"); setIsMoreModulesOpen(false); }}>Voice Lab</button>
+            <button type="button" className={`voxis-nav-tab ${activeView === "settings" ? "active" : ""}`} aria-current={activeView === "settings" ? "page" : undefined} onClick={() => { setActiveView("settings"); setIsMoreModulesOpen(false); }}>Settings</button>
+          </nav>
+          <div className="voxis-topbar-tools">
+            <div className="voxis-more-wrap">
+              <button type="button" className={`voxis-more-trigger ${activeView === "brain" || activeView === "browser" ? "active" : ""}`} aria-expanded={isMoreModulesOpen} onClick={() => setIsMoreModulesOpen((open) => !open)}>More <span>⌄</span></button>
+              {isMoreModulesOpen ? (
+                <div className="voxis-more-menu">
+                  <button type="button" className={activeView === "brain" ? "active" : ""} onClick={() => { setActiveView("brain"); setIsMoreModulesOpen(false); }}>Brain Core <small>Neural activity and cognition</small></button>
+                  <button type="button" className={activeView === "browser" ? "active" : ""} onClick={() => { setActiveView("browser"); setIsMoreModulesOpen(false); }}>3D Browser <small>Spatial persona navigation</small></button>
+                </div>
+              ) : null}
+            </div>
+            <span className="voxis-version">Voxis v2.3.0 <i /></span>
+            <UserButton afterSignOutUrl="/" />
+          </div>
+        </header>
+        <div className="voxis-context-bar">
+          {selectedUser && <span className="voxis-context-user">{selectedUser.displayName}</span>}
+          <label htmlFor="mode-select">Mode</label>
+          <select id="mode-select" className="profile-select" value={selectedMode} onChange={(event) => setSelectedMode(event.target.value)}>
+            {allowedModes.map((mode) => <option key={mode} value={mode}>{mode}</option>)}
+          </select>
+          <label htmlFor="background-fx-quick">Background FX</label>
+          <select id="background-fx-quick" className="profile-select" value={backgroundFxIntensity} onChange={(event) => setBackgroundFxIntensity(event.target.value)}>
+            <option value="off">Off</option><option value="low">Low</option><option value="full">Full</option>
+          </select>
+          <span className="voxis-context-persona">{selectedPersonality?.name || "No active persona"}</span>
+        </div>
+        <section hidden aria-hidden="true" className="hero glass-panel holographic-border">
           <div className="hero-grid">
             <div>
               <span className="eyebrow">Voxis Synaptic OS</span>
@@ -2973,7 +3016,38 @@ export default function App() {
             )}
           </aside>
 
-          <main className="panel main-panel glass-panel holographic-border">
+          <main className={`panel main-panel glass-panel holographic-border ${hasNativeSectionRail ? "native-section-view" : ""}`}>
+            <aside className="voxis-module-rail" aria-label="Workspace sections">
+              {isGuideView ? (
+                <>
+                  <div className="voxis-rail-heading">AI GUIDE</div>
+                  <button type="button" className={`voxis-rail-item ${activeView === "voxis" ? "active" : ""}`} onClick={() => setActiveView("voxis")}><span className="voxis-rail-icon">✧</span><span>AI Guide<small>Talk to your orchestration layer</small></span></button>
+                  <button type="button" className={`voxis-rail-item ${activeView === "builder" ? "active" : ""}`} onClick={() => setActiveView("builder")}><span className="voxis-rail-icon">＋</span><span>Character Request<small>Research and create a persona</small></span></button>
+                </>
+              ) : isPersonaWorkspaceView ? (
+                <>
+                  <div className="voxis-rail-heading">PERSONA EDITOR</div>
+                  <button type="button" className={`voxis-rail-item ${activeView === "persona-editor" ? "active" : ""}`} onClick={() => setActiveView("persona-editor")}><span className="voxis-rail-icon">◈</span><span>Persona Editor<small>Identity, behavior, neural settings</small></span></button>
+                  <button type="button" className={`voxis-rail-item ${activeView === "journal" ? "active" : ""}`} onClick={() => setActiveView("journal")}><span className="voxis-rail-icon">▤</span><span>Memory Journal<small>Review and curate memories</small></span></button>
+                  <button type="button" className={`voxis-rail-item ${activeView === "eval" ? "active" : ""}`} onClick={() => setActiveView("eval")}><span className="voxis-rail-icon">⌁</span><span>Adversarial Eval<small>Pressure-test this persona</small></span></button>
+                </>
+              ) : activeView === "chat" ? (
+                <>
+                  <div className="voxis-rail-heading">CHARACTER CHAT</div>
+                  <div className="voxis-rail-context"><strong>{selectedPersonality?.name || "No persona selected"}</strong><span>Live conversation workspace</span></div>
+                </>
+              ) : activeView === "brain" ? (
+                <>
+                  <div className="voxis-rail-heading">BRAIN CORE</div>
+                  <div className="voxis-rail-context"><strong>Neural activity</strong><span>Independent cognition workspace</span></div>
+                </>
+              ) : activeView === "browser" ? (
+                <>
+                  <div className="voxis-rail-heading">3D BROWSER</div>
+                  <div className="voxis-rail-context"><strong>Spatial navigation</strong><span>Independent persona exploration</span></div>
+                </>
+              ) : null}
+            </aside>
             <div className="tabs">
               <button
                 type="button"

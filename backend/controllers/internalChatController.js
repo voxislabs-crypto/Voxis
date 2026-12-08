@@ -342,6 +342,8 @@ export async function prepareInternalChatTurn(req) {
     ? String(getUserById(moodUserId)?.displayName || "").trim()
     : "";
   const sharedTurnContext = await prepareSharedTurnContext({
+    turnId,
+    source: req.isVoiceTurn === true ? "voice" : "internal_chat",
     personality,
     personalityId,
     userId: moodUserId,
@@ -437,7 +439,10 @@ export async function prepareInternalChatTurn(req) {
   const llmMessages = buildInternalChatMessages({
     prompt: promptPackage.prompt,
     extraContext,
-    moodFragment: moodToPromptFragment(moodState, moodBaseline),
+    moodFragment: moodToPromptFragment(moodState, moodBaseline, undefined, {
+      personality,
+      message: queryText,
+    }),
     sharedMemoryMessages: sharedMemoryPromptMessages,
     rawHistorySection: rawHistoryPromptSection,
     messages,

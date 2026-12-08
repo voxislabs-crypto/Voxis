@@ -775,7 +775,7 @@ describe("signal-aware mood scaling", () => {
     });
 
     for (const step of [neutral, praise, warmth, easing]) {
-      expect(step.diagnostics.decayRate).toBeCloseTo(0.25, 5);
+      expect(step.diagnostics.decayRate).toBeCloseTo(0.13, 5);
     }
     expect(insult.diagnostics.decayRate).toBeLessThan(0.22);
   });
