@@ -5,6 +5,16 @@ import path from "node:path";
 import { execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
+// This suite performs destructive fixture resets. Select an isolated database
+// before any database-backed modules are evaluated; never fall back to the
+// application's backend/voxis.sqlite file.
+const TEST_DATABASE_PATH = vi.hoisted(() => {
+  const tempRoot = process.env.TEMP || process.env.TMP || ".";
+  const file = `${tempRoot.replace(/[\\/]$/, "")}/voxis-memory-candidate-${process.pid}-${Date.now()}.sqlite`;
+  process.env.VOXIS_SQLITE_PATH = file;
+  return file;
+});
+
 import db from "../db/db.js";
 import {
   approveMemoryCandidate,
@@ -19,6 +29,11 @@ import { getRelevantUserMemory } from "../models/userMemoryModel.js";
 const execFileAsync = promisify(execFile);
 
 function resetCandidateFixtures() {
+  const mainDatabase = db.prepare("PRAGMA database_list").all()
+    .find((entry) => entry.name === "main")?.file;
+  if (!mainDatabase || path.resolve(mainDatabase) !== path.resolve(TEST_DATABASE_PATH)) {
+    throw new Error(`Refusing destructive fixture reset against non-test database: ${mainDatabase || "unknown"}`);
+  }
   db.pragma("foreign_keys = OFF");
   db.prepare("DELETE FROM memory_candidates").run();
   db.prepare("DELETE FROM personality_memory").run();
@@ -187,6 +202,10 @@ describe("memory candidate service", () => {
   });
 
   afterAll(() => {
+    db.close();
+    for (const suffix of ["", "-wal", "-shm"]) {
+      fs.rmSync(`${TEST_DATABASE_PATH}${suffix}`, { force: true });
+    }
     vi.unstubAllEnvs();
   });
 
