@@ -41,6 +41,8 @@ function normalizeRow(row) {
     content: row.content,
     importance: row.importance,
     source: row.source,
+    scopeType: row.scopeType || "legacy_unscoped",
+    scopeUserId: row.scopeUserId ?? null,
     triggerCount: Number(row.triggerCount || 0),
     lastTriggeredAt: row.lastTriggeredAt || "",
     updatedAt: row.updatedAt || row.createdAt,
@@ -80,27 +82,45 @@ function isConflictingTypePair(a, b) {
 // Read
 // ---------------------------------------------------------------------------
 
-export function getPersonaPreferences(personalityId) {
+function getVisiblePreferenceScope(userId, includeQuarantined = false) {
+  if (includeQuarantined) return null;
+  const parsedUserId = Number(userId);
+  if (!Number.isInteger(parsedUserId) || parsedUserId <= 0) {
+    return { sql: "scopeType = 'persona_global'", params: [] };
+  }
+  return {
+    sql: "(scopeType = 'persona_global' OR (scopeType = 'persona_user' AND scopeUserId = ?))",
+    params: [parsedUserId],
+  };
+}
+
+export function getPersonaPreferences(personalityId, { userId, includeQuarantined = false } = {}) {
+  const scope = getVisiblePreferenceScope(userId, includeQuarantined);
+  const scopeClause = scope ? `AND ${scope.sql}` : "";
   return db
     .prepare(
-      `SELECT id, personalityId, prefType, content, importance, source, createdAt, updatedAt, lastTriggeredAt, triggerCount
+      `SELECT id, personalityId, prefType, content, importance, source, scopeType, scopeUserId, createdAt, updatedAt, lastTriggeredAt, triggerCount
        FROM persona_preferences
        WHERE personalityId = ?
+       ${scopeClause}
        ORDER BY importance DESC, id DESC`,
     )
-    .all(personalityId)
+    .all(personalityId, ...(scope?.params || []))
     .map(normalizeRow);
 }
 
-export function getPersonaPreferencesByType(personalityId, prefType) {
+export function getPersonaPreferencesByType(personalityId, prefType, { userId, includeQuarantined = false } = {}) {
+  const scope = getVisiblePreferenceScope(userId, includeQuarantined);
+  const scopeClause = scope ? `AND ${scope.sql}` : "";
   return db
     .prepare(
-      `SELECT id, personalityId, prefType, content, importance, source, createdAt, updatedAt, lastTriggeredAt, triggerCount
+      `SELECT id, personalityId, prefType, content, importance, source, scopeType, scopeUserId, createdAt, updatedAt, lastTriggeredAt, triggerCount
        FROM persona_preferences
        WHERE personalityId = ? AND prefType = ?
+       ${scopeClause}
        ORDER BY importance DESC, id DESC`,
     )
-    .all(personalityId, prefType)
+    .all(personalityId, prefType, ...(scope?.params || []))
     .map(normalizeRow);
 }
 
@@ -115,20 +135,27 @@ export function upsertPersonaPreference(
   content,
   importance = 7,
   source = "learned",
+  { userId } = {},
 ) {
   const normalizedContent = String(content || "").trim().slice(0, 300);
   if (!normalizedContent) return null;
 
   const safePrefType = PREF_TYPES.has(prefType) ? prefType : "likes";
   const safeImportance = Math.min(10, Math.max(1, Number(importance) || 7));
+  const safeSource = source === "explicit" ? "explicit" : "learned";
+  const scopeType = safeSource === "explicit" ? "persona_global" : "persona_user";
+  const scopeUserId = safeSource === "explicit" ? null : Number(userId);
+  if (scopeType === "persona_user" && (!Number.isInteger(scopeUserId) || scopeUserId <= 0)) {
+    throw new Error("A user ID is required for interaction-learned persona preferences");
+  }
 
   const existing = db
     .prepare(
       `SELECT id, importance, prefType
        FROM persona_preferences
-       WHERE personalityId = ? AND content = ?`,
+       WHERE personalityId = ? AND content = ? AND scopeType = ? AND scopeUserId IS ?`,
     )
-    .get(personalityId, normalizedContent);
+    .get(personalityId, normalizedContent, scopeType, scopeUserId);
 
   if (existing) {
     // Update prefType + importance if either changed to something higher-priority.
@@ -156,10 +183,10 @@ export function upsertPersonaPreference(
     .prepare(
       `SELECT id, prefType, importance, content
        FROM persona_preferences
-       WHERE personalityId = ?
+       WHERE personalityId = ? AND scopeType = ? AND scopeUserId IS ?
        ORDER BY importance DESC, id DESC`,
     )
-    .all(personalityId)
+    .all(personalityId, scopeType, scopeUserId)
     .map((row) => ({ ...row, score: lexicalOverlapScore(row.content, normalizedContent) }))
     .filter((row) => row.score >= 0.62)
     .sort((left, right) => right.score - left.score || right.importance - left.importance);
@@ -194,10 +221,10 @@ export function upsertPersonaPreference(
 
   const result = db
     .prepare(
-      `INSERT INTO persona_preferences (personalityId, prefType, content, importance, source, triggerCount, lastTriggeredAt, updatedAt)
-       VALUES (?, ?, ?, ?, ?, 0, '', CURRENT_TIMESTAMP)`,
+      `INSERT INTO persona_preferences (personalityId, prefType, content, importance, source, scopeType, scopeUserId, triggerCount, lastTriggeredAt, updatedAt)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 0, '', CURRENT_TIMESTAMP)`,
     )
-    .run(personalityId, safePrefType, normalizedContent, safeImportance, source || "learned");
+    .run(personalityId, safePrefType, normalizedContent, safeImportance, safeSource, scopeType, scopeUserId);
 
   return result.lastInsertRowid;
 }
@@ -206,66 +233,87 @@ export function upsertPersonaPreference(
 // Prune — keep only the top-N most important preferences per persona.
 // ---------------------------------------------------------------------------
 
-export function prunePersonaPreferences(personalityId, max = PREFS_MAX) {
+export function prunePersonaPreferences(personalityId, max = PREFS_MAX, { userId } = {}) {
+  const parsedUserId = Number(userId);
+  if (!Number.isInteger(parsedUserId) || parsedUserId <= 0) return 0;
+  const scopeClause = "AND scopeType = 'persona_user' AND scopeUserId = ?";
+  const scopeParams = [parsedUserId];
   const ids = db
     .prepare(
       `SELECT id FROM persona_preferences
        WHERE personalityId = ?
+       ${scopeClause}
        ORDER BY importance DESC, id DESC
        LIMIT -1 OFFSET ?`,
     )
-    .all(personalityId, max)
+    .all(personalityId, ...scopeParams, max)
     .map((row) => row.id);
 
-  if (ids.length === 0) return;
+  if (ids.length === 0) return 0;
 
   const placeholders = ids.map(() => "?").join(",");
   db.prepare(
     `DELETE FROM persona_preferences WHERE id IN (${placeholders})`,
   ).run(...ids);
+  return ids.length;
 }
 
-export function reinforcePersonaPreferences(preferenceIds = [], step = 1) {
+export function reinforcePersonaPreferences(preferenceIds = [], step = 1, { userId } = {}) {
   const ids = Array.isArray(preferenceIds)
     ? [...new Set(preferenceIds.map((id) => Number(id)).filter((id) => Number.isInteger(id) && id > 0))]
     : [];
   if (!ids.length) return 0;
+  const parsedUserId = Number(userId);
+  if (!Number.isInteger(parsedUserId) || parsedUserId <= 0) return 0;
 
   const placeholders = ids.map(() => "?").join(",");
   const safeStep = Math.max(1, Math.min(2, Number(step) || 1));
-  const result = db.prepare(
+  const scopedResult = db.prepare(
     `UPDATE persona_preferences
      SET importance = MIN(10, importance + ?),
          triggerCount = COALESCE(triggerCount, 0) + 1,
          lastTriggeredAt = CURRENT_TIMESTAMP,
          updatedAt = CURRENT_TIMESTAMP
-     WHERE id IN (${placeholders})`,
-  ).run(safeStep, ...ids);
-  return Number(result.changes || 0);
+     WHERE id IN (${placeholders})
+       AND scopeType = 'persona_user' AND scopeUserId = ?`,
+  ).run(safeStep, ...ids, parsedUserId);
+  return Number(scopedResult.changes || 0);
 }
 
 export function decayPersonaPreferences(personalityId, {
   idleDays = 14,
   minImportance = 4,
   decayStep = 1,
+  userId,
 } = {}) {
   const safeDays = Math.max(3, Math.min(90, Number(idleDays) || 14));
   const safeMin = Math.max(1, Math.min(9, Number(minImportance) || 4));
   const safeStep = Math.max(1, Math.min(2, Number(decayStep) || 1));
   const cutoff = `-${safeDays} days`;
+  const parsedUserId = Number(userId);
+  if (!Number.isInteger(parsedUserId) || parsedUserId <= 0) return 0;
 
   const result = db.prepare(
     `UPDATE persona_preferences
      SET importance = MAX(?, importance - ?),
          updatedAt = CURRENT_TIMESTAMP
      WHERE personalityId = ?
+       AND scopeType = 'persona_user' AND scopeUserId = ?
        AND importance > ?
        AND (
          (lastTriggeredAt IS NOT NULL AND lastTriggeredAt != '' AND datetime(lastTriggeredAt) <= datetime('now', ?))
          OR
          ((lastTriggeredAt IS NULL OR lastTriggeredAt = '') AND datetime(createdAt) <= datetime('now', ?))
        )`,
-  ).run(safeMin, safeStep, personalityId, safeMin, cutoff, cutoff);
+  ).run(
+    safeMin,
+    safeStep,
+    personalityId,
+    parsedUserId,
+    safeMin,
+    cutoff,
+    cutoff,
+  );
 
   return Number(result.changes || 0);
 }
@@ -305,7 +353,7 @@ export function updatePersonaPreference(id, { prefType, content, importance }) {
   ).run(...params);
 
   return db
-    .prepare(`SELECT id, personalityId, prefType, content, importance, source, createdAt, updatedAt, lastTriggeredAt, triggerCount FROM persona_preferences WHERE id = ?`)
+    .prepare(`SELECT id, personalityId, prefType, content, importance, source, scopeType, scopeUserId, createdAt, updatedAt, lastTriggeredAt, triggerCount FROM persona_preferences WHERE id = ?`)
     .get(id);
 }
 
@@ -314,7 +362,7 @@ export function getPersonaPreferenceById(id) {
   if (!Number.isInteger(preferenceId) || preferenceId <= 0) return null;
   return normalizeRow(
     db.prepare(
-      `SELECT id, personalityId, prefType, content, importance, source, createdAt, updatedAt, lastTriggeredAt, triggerCount
+      `SELECT id, personalityId, prefType, content, importance, source, scopeType, scopeUserId, createdAt, updatedAt, lastTriggeredAt, triggerCount
        FROM persona_preferences WHERE id = ?`,
     ).get(preferenceId),
   );

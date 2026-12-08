@@ -4,6 +4,7 @@ import { BRIEF_SAFETY_CEILING } from "../services/responseStrategy.js";
 
 const mockGetPersonalityById = vi.fn();
 const mockGetUserById = vi.fn();
+const mockGetPersonaPreferences = vi.fn();
 const mockGetRelevantPersonalityMemory = vi.fn();
 const mockRecordPersonalityMemoryRetrievalAudit = vi.fn();
 const mockGetRelevantUserMemory = vi.fn();
@@ -39,6 +40,10 @@ vi.mock("../models/userModel.js", () => ({
   getUserProfile: () => ({ defaultMode: "normal", performanceTier: "balanced" }),
 }));
 
+vi.mock("../models/preferencesModel.js", () => ({
+  getPersonaPreferences: (...args) => mockGetPersonaPreferences(...args),
+}));
+
 vi.mock("../models/chatModel.js", () => ({
   createChatMessage: (...args) => mockCreateChatMessage(...args),
   embedChatMessageAsync: (...args) => mockEmbedChatMessageAsync(...args),
@@ -61,6 +66,17 @@ vi.mock("../services/userMemoryService.js", () => ({
   buildUserMemoryPromptSection: (...args) => mockBuildUserMemoryPromptSection(...args),
   extractUserMemoriesFromMessage: (...args) => mockExtractUserMemoriesFromMessage(...args),
   stageExtractedUserMemoryCandidates: (...args) => mockStageExtractedUserMemoryCandidates(...args),
+}));
+
+vi.mock("../services/preferencesService.js", () => ({
+  buildPersonaPreferencesPromptSection: (preferences) => (
+    preferences?.length ? "== EMOTIONAL PREFERENCES ==\nAra loves astronomy." : ""
+  ),
+  buildUserEmotionalProfileSection: (memories) => (
+    memories?.some((memory) => memory.memoryType === "user_likes")
+      ? "== WHAT I KNOW ABOUT THIS USER ==\nKai responds positively to astronomy."
+      : ""
+  ),
 }));
 
 vi.mock("../services/llmService.js", () => ({
@@ -132,6 +148,7 @@ describe("internalChatHandler", () => {
     mockWriteExtractedPersonalityMemories.mockResolvedValue([]);
     mockGetPersonalityById.mockReturnValue(personality());
     mockGetUserById.mockReturnValue({ id: 7, displayName: "Kai", ageBand: "adult" });
+    mockGetPersonaPreferences.mockReturnValue([]);
     mockGetRelevantPersonalityMemory.mockResolvedValue([{ content: "likes rain", importance: 5 }]);
     mockGetRelevantUserMemory.mockResolvedValue([
       { content: "The user is currently at home.", memoryType: "context" },
@@ -299,12 +316,14 @@ describe("internalChatHandler", () => {
 
     expect(res.statusCode).toBe(200);
     await new Promise((resolve) => setImmediate(resolve));
-    expect(mockStageExtractedUserMemoryCandidates).toHaveBeenCalledWith({
+    expect(mockStageExtractedUserMemoryCandidates).toHaveBeenCalledWith(expect.objectContaining({
       userId: 7,
+      personalityId: 7,
       message: "Do you remember how I like replies?",
       sourceModality: "voice",
       sourceTurnId: expect.any(String),
-    });
+      sourceOccurredAt: expect.any(String),
+    }));
     expect(mockSearchRawChatHistory).toHaveBeenCalledWith(7, 7, "Do you remember how I like replies?", 3);
     const [llmMessages] = mockGenerateChatCompletionWithMeta.mock.calls[0];
     expect(llmMessages.some((message) => String(message.content).includes("RECALLED PAST CONVERSATION MOMENTS"))).toBe(true);
@@ -334,7 +353,12 @@ describe("internalChatHandler", () => {
       usage: { total_tokens: 42 },
     });
 
-    expect(mockGetRelevantPersonalityMemory).toHaveBeenCalledWith(7, "Critique the harbor plan.", 5);
+    expect(mockGetRelevantPersonalityMemory).toHaveBeenCalledWith(
+      7,
+      "Critique the harbor plan.",
+      5,
+      { userId: null },
+    );
     expect(mockAdvanceTurnMood).toHaveBeenCalledWith({
       personality: expect.objectContaining({ id: 7 }),
       userId: null,
@@ -485,6 +509,12 @@ describe("internalChatHandler", () => {
 
   it("injects only user-scoped memory and visual observations for an authenticated live turn", async () => {
     const frame = "data:image/jpeg;base64,AAAA";
+    mockGetPersonaPreferences.mockReturnValue([
+      { prefType: "loves", content: "astronomy" },
+    ]);
+    mockGetRelevantUserMemory.mockResolvedValue([
+      { content: "Kai responds positively to astronomy.", memoryType: "user_likes" },
+    ]);
     mockRetrieveVisualObservations.mockReturnValue([{ content: "A saved room observation." }]);
     const res = mockRes();
 
@@ -499,7 +529,12 @@ describe("internalChatHandler", () => {
     }, res, vi.fn());
 
     expect(res.statusCode).toBe(200);
-    expect(mockGetRelevantUserMemory).toHaveBeenCalledWith(7, "Where am I?", 4);
+    expect(mockGetRelevantUserMemory).toHaveBeenCalledWith(
+      7,
+      "Where am I?",
+      4,
+      { personalityId: 7 },
+    );
     expect(mockRetrieveVisualObservations).toHaveBeenCalledWith(7, 7, "Where am I?", 3);
     expect(mockBuildPersonaPromptPackage).toHaveBeenCalledWith(
       expect.anything(),
@@ -515,6 +550,14 @@ describe("internalChatHandler", () => {
     expect(llmMessages).toContainEqual(expect.objectContaining({
       role: "system",
       content: expect.stringContaining("A saved room observation."),
+    }));
+    expect(llmMessages).toContainEqual(expect.objectContaining({
+      role: "system",
+      content: expect.stringContaining("Ara loves astronomy."),
+    }));
+    expect(llmMessages).toContainEqual(expect.objectContaining({
+      role: "system",
+      content: expect.stringContaining("Kai responds positively to astronomy."),
     }));
     expect(llmMessages.at(-1).content).toEqual(expect.arrayContaining([
       { type: "image_url", image_url: { url: frame } },
@@ -582,12 +625,14 @@ describe("internalChatHandler", () => {
     persistAdvancedChatTurn(prepared, "Got it, Kai.");
     await new Promise((resolve) => setImmediate(resolve));
 
-    expect(mockStageExtractedUserMemoryCandidates).toHaveBeenCalledWith({
+    expect(mockStageExtractedUserMemoryCandidates).toHaveBeenCalledWith(expect.objectContaining({
       userId: 7,
+      personalityId: 7,
       message: "My name is Kai.",
       sourceModality: "voice",
       sourceTurnId: "visual-name-turn",
-    });
+      sourceOccurredAt: undefined,
+    }));
     expect(mockWriteExtractedPersonalityMemories).not.toHaveBeenCalled();
   });
 

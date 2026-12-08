@@ -10,8 +10,9 @@ export const MEMORY_CANDIDATE_STATUSES = Object.freeze([
 ]);
 
 export const MEMORY_CANDIDATE_TARGET_TYPES = Object.freeze(["personality", "user"]);
-export const MEMORY_CANDIDATE_MODALITIES = Object.freeze(["text", "voice"]);
+export const MEMORY_CANDIDATE_MODALITIES = Object.freeze(["text", "voice", "vision"]);
 export const MEMORY_CANDIDATE_PROVENANCE = Object.freeze(["explicit", "inferred", "unknown"]);
+export const MEMORY_SCOPE_TYPES = Object.freeze(["persona_user", "user_global", "legacy_unscoped"]);
 
 function freezeClone(value) {
   return Object.freeze(structuredClone(value));
@@ -33,6 +34,10 @@ export function createMemoryCandidate({
   importance = 5,
   sourceModality,
   sourceTurnId = null,
+  scopeType = "legacy_unscoped",
+  scopePersonalityId = null,
+  scopeUserId = null,
+  sourceOccurredAt = null,
   extractorName,
   extractorVersion = "1",
   confidence = null,
@@ -63,6 +68,37 @@ export function createMemoryCandidate({
   }
   if (sourceTurnId !== null && (typeof sourceTurnId !== "string" || !sourceTurnId.trim())) {
     throw new TypeError("Memory candidate sourceTurnId must be a turn ID or null.");
+  }
+  if (!MEMORY_SCOPE_TYPES.includes(scopeType)) {
+    throw new TypeError("Memory candidate requires a supported scope type.");
+  }
+  const scopedPersonalityId = scopePersonalityId == null ? null : Number(scopePersonalityId);
+  const scopedUserId = scopeUserId == null ? null : Number(scopeUserId);
+  if (scopeType === "persona_user") {
+    if (!Number.isInteger(scopedPersonalityId) || scopedPersonalityId <= 0
+      || !Number.isInteger(scopedUserId) || scopedUserId <= 0) {
+      throw new TypeError("Persona-user memory candidates require both scope identity ids.");
+    }
+    if (targetType === "personality" && scopedPersonalityId !== targetId) {
+      throw new TypeError("Personality memory candidate scope must match its target personality.");
+    }
+    if (targetType === "user" && scopedUserId !== targetId) {
+      throw new TypeError("User memory candidate scope must match its target user.");
+    }
+  } else if (scopeType === "user_global") {
+    if (targetType !== "user" || scopedPersonalityId !== null || scopedUserId !== targetId) {
+      throw new TypeError("User-global memory candidates require only their target user as scope.");
+    }
+  } else if (scopedPersonalityId !== null || scopedUserId !== null) {
+    throw new TypeError("Legacy-unscoped candidates cannot carry partial scope identity.");
+  }
+  let normalizedSourceOccurredAt = null;
+  if (sourceOccurredAt !== null) {
+    const sourceTime = Date.parse(sourceOccurredAt);
+    if (!Number.isFinite(sourceTime)) {
+      throw new TypeError("Memory candidate sourceOccurredAt must be a valid timestamp or null.");
+    }
+    normalizedSourceOccurredAt = new Date(sourceTime).toISOString();
   }
   if (typeof extractorName !== "string" || !extractorName.trim()) {
     throw new TypeError("Memory candidate requires an extractorName.");
@@ -102,6 +138,10 @@ export function createMemoryCandidate({
     importance: numericImportance,
     sourceModality,
     sourceTurnId: sourceTurnId ?? null,
+    scopeType,
+    scopePersonalityId: scopedPersonalityId,
+    scopeUserId: scopedUserId,
+    sourceOccurredAt: normalizedSourceOccurredAt,
     extractorName,
     extractorVersion: String(extractorVersion || "1").trim().slice(0, 40) || "1",
     confidence: confidence === null ? null : Number(confidence),

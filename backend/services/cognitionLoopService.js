@@ -234,9 +234,10 @@ function classifySentiment(text) {
  * For each un-scored `reach_out_delivery` entry, check whether the user replied
  * after delivery. If so, write a `reach_out_feedback` memory and mark the delivery scored.
  */
-async function scorePendingFeedback(personalityId, messages) {
+async function scorePendingFeedback(personalityId, userId, messages) {
   const deliveryRows = getPersonalityMemoryByType(personalityId, "reach_out_delivery", 20, {
     enabledOnly: false,
+    userId,
   });
 
   for (const row of deliveryRows) {
@@ -263,10 +264,8 @@ async function scorePendingFeedback(personalityId, messages) {
     );
 
     let feedback;
-    let sourceTurnId = null;
     if (userReplies.length > 0) {
       const firstReply = userReplies[0];
-      sourceTurnId = firstReply.id || firstReply.turnId || null;
       const responseTimeMs = (parseTimestampMs(firstReply.createdAt) || deliveredAtMs) - deliveredAtMs;
       const sentiment = classifySentiment(firstReply.content);
       feedback = {
@@ -302,25 +301,7 @@ async function scorePendingFeedback(personalityId, messages) {
       feedbackContent,
       "reach_out_feedback",
       feedback.responded ? (feedback.sentiment === "positive" ? 8 : 6) : 4,
-      {
-        sourceType: "cognition_feedback",
-        sourceRef: String(row.id),
-        evidence: {
-          deliveryMemoryId: row.id,
-          sourceTurnId,
-          feedback,
-          evidenceSummary: feedback.responded
-            ? "Feedback derived from a delivery and subsequent user reply."
-            : "Ignored status inferred from absence of a reply after the four-hour threshold.",
-        },
-        metadata: {
-          origin: "cognition_feedback",
-          provenanceClass: "inferred",
-          basis: feedback.responded ? "delivery_and_user_reply" : "delivery_and_no_reply_after_threshold",
-          sourceTurnId,
-        },
-        tags: ["cognition_feedback", "inferred"],
-      },
+      { userId },
     );
 
     // Mark delivery row as scored
@@ -358,7 +339,7 @@ function buildFeedbackSnapshot(feedbackRows) {
 
 // --- Autonomous decision helpers ---
 
-async function savePrivateThought(personalityId, thoughtText) {
+async function savePrivateThought(personalityId, thoughtText, userId, sourceOccurredAt) {
   if (!thoughtText || typeof thoughtText !== 'string') return;
   
   const cleanThought = thoughtText.trim();
@@ -368,7 +349,8 @@ async function savePrivateThought(personalityId, thoughtText) {
     personalityId,
     cleanThought,
     "private_thought",
-    7
+    7,
+    { userId, sourceOccurredAt },
   );
 }
 
@@ -378,7 +360,7 @@ function resolveUserName(userId, personalityId) {
   }
 
   try {
-    const userMemories = getAllUserMemory(userId);
+    const userMemories = getAllUserMemory(userId, personalityId);
     for (const memory of userMemories) {
       const content = String(memory.content || "").toLowerCase();
       const nameMatch = content.match(/(?:name|called|call me|i am|i'm|i am called|my name is)\s+([a-z][a-z\s-]{1,20})/i);
@@ -604,7 +586,7 @@ function sanitizeReflectionOutput(raw) {
   };
 }
 
-async function evaluateDeliveryPolicy({ personalityId, config, inactivityHours, messages }) {
+async function evaluateDeliveryPolicy({ personalityId, userId, config, inactivityHours, messages }) {
   if (!config.deliveryEnabled) {
     return { delivered: false, reason: "delivery_disabled" };
   }
@@ -636,6 +618,7 @@ async function evaluateDeliveryPolicy({ personalityId, config, inactivityHours, 
 
   const candidateRows = getPersonalityMemoryByType(personalityId, "reach_out_candidate", 80, {
     enabledOnly: true,
+    userId,
   });
 
   const candidates = candidateRows
@@ -664,6 +647,7 @@ async function evaluateDeliveryPolicy({ personalityId, config, inactivityHours, 
 
   const deliveryRows = getPersonalityMemoryByType(personalityId, "reach_out_delivery", 120, {
     enabledOnly: true,
+    userId,
   });
 
   const deliveryTimes = deliveryRows
@@ -699,6 +683,7 @@ async function evaluateDeliveryPolicy({ personalityId, config, inactivityHours, 
     JSON.stringify(deliveryPayload),
     "reach_out_delivery",
     Math.round(5 + candidate.priority * 4),
+    { userId, sourceOccurredAt: deliveredAt },
   );
 
   await updateMemoryFact(selectedRow.id, {
@@ -724,15 +709,15 @@ async function evaluateDeliveryPolicy({ personalityId, config, inactivityHours, 
   };
 }
 
-async function persistReflection({ personality, reflection, config, inactivityHours }) {
+async function persistReflection({ personality, userId, sourceOccurredAt, reflection, config, inactivityHours }) {
   let memoryWrites = 0;
   let goalsAdded = 0;
   let stagedReachOut = false;
 
   // Save private thoughts so they can appear in normal conversations later
   for (const thought of reflection.privateThoughts) {
-    await savePrivateThought(personality.id, thought);
-    await upsertMemoryFactWithEmbedding(personality.id, thought, "reflection", 6);
+    await savePrivateThought(personality.id, thought, userId, sourceOccurredAt);
+    await upsertMemoryFactWithEmbedding(personality.id, thought, "reflection", 6, { userId, sourceOccurredAt });
     memoryWrites += 1;
   }
 
@@ -740,7 +725,7 @@ async function persistReflection({ personality, reflection, config, inactivityHo
     const urgency = clampNumber(loop.urgency, 0, 1, 0.5);
     const importance = Math.round(4 + urgency * 5);
     const content = `[urgency:${urgency.toFixed(2)}] ${loop.content}`;
-    await upsertMemoryFactWithEmbedding(personality.id, content, "open_loop", importance);
+    await upsertMemoryFactWithEmbedding(personality.id, content, "open_loop", importance, { userId, sourceOccurredAt });
     memoryWrites += 1;
   }
 
@@ -751,6 +736,7 @@ async function persistReflection({ personality, reflection, config, inactivityHo
       JSON.stringify(candidate),
       "reach_out_candidate",
       Math.round(4 + candidate.priority * 5),
+      { userId, sourceOccurredAt },
     );
     memoryWrites += 1;
     stagedReachOut = true;
@@ -798,6 +784,7 @@ async function runForPersonalityScope(personality, userId, config) {
     personality.id,
     memoryQuery,
     config.memoryContextLimit,
+    { userId },
   );
 
   // Autonomous decision: SILENT/THINK/REACH_OUT
@@ -831,10 +818,11 @@ async function runForPersonalityScope(personality, userId, config) {
   }
 
   // Score any pending delivery feedback before building the reflection prompt
-  await scorePendingFeedback(personality.id, messages);
+  await scorePendingFeedback(personality.id, userId, messages);
 
   const feedbackRows = getPersonalityMemoryByType(personality.id, "reach_out_feedback", 6, {
     enabledOnly: false,
+    userId,
   });
   const feedbackSnapshot = buildFeedbackSnapshot(feedbackRows);
 
@@ -850,6 +838,8 @@ async function runForPersonalityScope(personality, userId, config) {
 
   const persist = await persistReflection({
     personality,
+    userId,
+    sourceOccurredAt: lastUserMessage?.createdAt || null,
     reflection,
     config,
     inactivityHours,
@@ -862,6 +852,7 @@ async function runForPersonalityScope(personality, userId, config) {
 
   const delivery = await evaluateDeliveryPolicy({
     personalityId: personality.id,
+    userId,
     config,
     inactivityHours,
     messages,

@@ -204,11 +204,18 @@ ensureColumn("personality_memory", "enabled", "INTEGER NOT NULL DEFAULT 1");
 // columns does not throw on ALTER TABLE.
 ensureColumn("personality_memory", "lastAccessedAt", "TEXT");
 ensureColumn("personality_memory", "accessCount", "INTEGER NOT NULL DEFAULT 0");
+ensureColumn("personality_memory", "scopeType", "TEXT NOT NULL DEFAULT 'legacy_unscoped'");
+ensureColumn("personality_memory", "scopeUserId", "INTEGER");
+ensureColumn("personality_memory", "sourceOccurredAt", "TEXT");
 applyDualRegulatorSchema(db);
 
 db.exec(`
   CREATE INDEX IF NOT EXISTS idx_personality_memory_personality_id
   ON personality_memory (personalityId, importance DESC, id DESC)
+`);
+db.exec(`
+  CREATE INDEX IF NOT EXISTS idx_personality_memory_user_scope
+  ON personality_memory (personalityId, scopeType, scopeUserId, enabled, importance DESC, id DESC)
 `);
 
 db.exec(`
@@ -291,10 +298,17 @@ db.exec(`
     FOREIGN KEY (userId) REFERENCES users(id)
   )
 `);
+ensureColumn("user_memory", "scopeType", "TEXT NOT NULL DEFAULT 'legacy_unscoped'");
+ensureColumn("user_memory", "scopePersonalityId", "INTEGER");
+ensureColumn("user_memory", "sourceOccurredAt", "TEXT");
 
 db.exec(`
   CREATE INDEX IF NOT EXISTS idx_user_memory_user_id
   ON user_memory (userId, importance DESC, id DESC)
+`);
+db.exec(`
+  CREATE INDEX IF NOT EXISTS idx_user_memory_persona_scope
+  ON user_memory (userId, scopeType, scopePersonalityId, importance DESC, id DESC)
 `);
 
 db.exec(`
@@ -324,6 +338,10 @@ db.exec(`
   )
 `);
 
+ensureColumn("memory_candidates", "scopeType", "TEXT NOT NULL DEFAULT 'legacy_unscoped'");
+ensureColumn("memory_candidates", "scopePersonalityId", "INTEGER");
+ensureColumn("memory_candidates", "scopeUserId", "INTEGER");
+ensureColumn("memory_candidates", "sourceOccurredAt", "TEXT");
 ensureColumn("memory_candidates", "resolvedAt", "TEXT");
 ensureColumn("memory_candidates", "duplicateHash", "TEXT NOT NULL DEFAULT ''");
 ensureColumn("memory_candidates", "promotedMemoryId", "INTEGER");
@@ -338,8 +356,11 @@ db.exec(`
 `);
 
 db.exec(`
-  CREATE INDEX IF NOT EXISTS idx_memory_candidates_duplicate
-  ON memory_candidates (targetType, targetId, memoryType, duplicateHash)
+  CREATE INDEX IF NOT EXISTS idx_memory_candidates_scoped_duplicate
+  ON memory_candidates (
+    targetType, targetId, scopeType, scopePersonalityId, scopeUserId,
+    memoryType, duplicateHash
+  )
 `);
 
 db.exec(`
@@ -474,6 +495,8 @@ db.exec(`
     content TEXT NOT NULL,
     importance INTEGER NOT NULL DEFAULT 7,
     source TEXT NOT NULL DEFAULT 'learned',
+    scopeType TEXT NOT NULL DEFAULT 'legacy_unscoped',
+    scopeUserId INTEGER,
     triggerCount INTEGER NOT NULL DEFAULT 0,
     lastTriggeredAt TEXT NOT NULL DEFAULT '',
     updatedAt TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -485,10 +508,22 @@ db.exec(`
 ensureColumn("persona_preferences", "triggerCount", "INTEGER NOT NULL DEFAULT 0");
 ensureColumn("persona_preferences", "lastTriggeredAt", "TEXT NOT NULL DEFAULT ''");
 ensureColumn("persona_preferences", "updatedAt", "TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP");
+ensureColumn("persona_preferences", "scopeType", "TEXT NOT NULL DEFAULT 'legacy_unscoped'");
+ensureColumn("persona_preferences", "scopeUserId", "INTEGER");
+
+db.prepare(`
+  UPDATE persona_preferences
+  SET scopeType = 'persona_global', scopeUserId = NULL
+  WHERE scopeType = 'legacy_unscoped' AND LOWER(source) = 'explicit'
+`).run();
 
 db.exec(`
   CREATE INDEX IF NOT EXISTS idx_persona_preferences_personality_id
   ON persona_preferences (personalityId, importance DESC, id DESC)
+`);
+db.exec(`
+  CREATE INDEX IF NOT EXISTS idx_persona_preferences_scope
+  ON persona_preferences (personalityId, scopeType, scopeUserId, importance DESC, id DESC)
 `);
 
 db.exec(`

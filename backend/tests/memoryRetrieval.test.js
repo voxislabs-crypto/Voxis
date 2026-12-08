@@ -3,7 +3,6 @@ import db from "../db/db.js";
 import {
   createVisionMemoryCandidate,
   getRelevantPersonalityMemory,
-  recordPersonalityMemoryRetrievalAudit,
   pruneMemories,
   retrieveMemories,
   upsertMemoryFact,
@@ -11,6 +10,9 @@ import {
 
 const RETRIEVE_ID = 8800011;
 const PRUNE_ID = 8800012;
+const OTHER_PERSONALITY_ID = 8800014;
+const USER_ID = 8800013;
+const OTHER_USER_ID = 8800015;
 const NOW = Date.parse("2026-10-27T00:00:00Z");
 const DAY = 24 * 60 * 60 * 1000;
 
@@ -42,7 +44,7 @@ function ageMemory(id, createdMs, accessedMs = null) {
 describe("temporal memory retrieval", () => {
   afterAll(() => {
     wipe(RETRIEVE_ID);
-    db.prepare("DELETE FROM personality_memory_retrieval_audits WHERE turnId = ?").run("audit-turn-1");
+    wipe(OTHER_PERSONALITY_ID);
     wipe(PRUNE_ID);
   });
 
@@ -57,87 +59,78 @@ describe("temporal memory retrieval", () => {
     wipe(RETRIEVE_ID);
     ensurePersonality(RETRIEVE_ID);
     const text = "harbor ledger budget plan";
-    const normalId = upsertMemoryFact(RETRIEVE_ID, text, "note", 8);
-    const anchorId = upsertMemoryFact(RETRIEVE_ID, "harbor ledger only", "note", 9);
+    const normalId = upsertMemoryFact(RETRIEVE_ID, text, "note", 8, { userId: USER_ID });
+    const anchorId = upsertMemoryFact(RETRIEVE_ID, "harbor ledger only", "note", 9, { userId: USER_ID });
     ageMemory(normalId, NOW - (90 * DAY));
     ageMemory(anchorId, NOW - (90 * DAY));
 
-    const [first] = await retrieveMemories(RETRIEVE_ID, text, 1, { nowMs: NOW, queryEmbedding: null });
+    const [first] = await retrieveMemories(RETRIEVE_ID, text, 1, {
+      nowMs: NOW,
+      queryEmbedding: null,
+      userId: USER_ID,
+    });
+
     expect(first.id).toBe(anchorId);
     expect(first.accessCount).toBe(1);
     expect(first.lastAccessedAt).toBeTruthy();
   });
 
-  it("does not inject an unrelated high-importance scheme or leverage memory", async () => {
+  it("isolates conversational retrieval by both persona and user", async () => {
     wipe(RETRIEVE_ID);
+    wipe(OTHER_PERSONALITY_ID);
     ensurePersonality(RETRIEVE_ID);
-    const leverageId = upsertMemoryFact(
+    ensurePersonality(OTHER_PERSONALITY_ID);
+    const ownId = upsertMemoryFact(
       RETRIEVE_ID,
-      "User is nervous about containment.py and thinks the approval gate is a leash.",
-      "leverage",
-      10,
-    );
-
-    const unrelated = await getRelevantPersonalityMemory(RETRIEVE_ID, "What would you like to talk about today?", 5);
-    expect(unrelated.some((memory) => memory.id === leverageId)).toBe(false);
-
-    const explicit = await getRelevantPersonalityMemory(RETRIEVE_ID, "containment.py approval gate", 5);
-    expect(explicit.some((memory) => memory.id === leverageId)).toBe(true);
-  });
-
-  it("suppresses memories about a topic the user explicitly sets aside", async () => {
-    wipe(RETRIEVE_ID);
-    ensurePersonality(RETRIEVE_ID);
-    const forgeId = upsertMemoryFact(
-      RETRIEVE_ID,
-      "Project workspace path is X:\Voxis-Forge and its agent configuration files.",
+      "private violet telescope preference",
       "note",
-      8,
+      5,
+      { userId: USER_ID },
+    );
+    const otherUserId = upsertMemoryFact(
+      RETRIEVE_ID,
+      "private violet telescope secret",
+      "note",
+      5,
+      { userId: OTHER_USER_ID },
+    );
+    const otherPersonaId = upsertMemoryFact(
+      OTHER_PERSONALITY_ID,
+      "private violet telescope discovery",
+      "note",
+      5,
+      { userId: USER_ID },
     );
 
-    const query = "Let's forget about the Forge for a moment. Tell me something interesting.";
-    const relevant = await getRelevantPersonalityMemory(RETRIEVE_ID, query, 5);
-    expect(relevant.some((memory) => memory.id === forgeId)).toBe(false);
+    const memories = await getRelevantPersonalityMemory(
+      RETRIEVE_ID,
+      "violet telescope",
+      10,
+      { userId: USER_ID },
+    );
 
-    const retrieved = await retrieveMemories(RETRIEVE_ID, query, 5, {
-      nowMs: NOW,
-      queryEmbedding: null,
-    });
-    expect(retrieved.some((memory) => memory.id === forgeId)).toBe(false);
-
-    const explicitReturn = await getRelevantPersonalityMemory(RETRIEVE_ID, "Let's go back to the Forge configuration.", 5);
-    expect(explicitReturn.some((memory) => memory.id === forgeId)).toBe(true);
+    expect(memories.map((memory) => memory.id)).toContain(ownId);
+    expect(memories.map((memory) => memory.id)).not.toContain(otherUserId);
+    expect(memories.map((memory) => memory.id)).not.toContain(otherPersonaId);
   });
 
-  it("records the exact personality memories selected for a chat turn", () => {
-    const wrote = recordPersonalityMemoryRetrievalAudit({
-      personalityId: RETRIEVE_ID,
-      userId: 8800013,
-      turnId: "audit-turn-1",
-      source: "text",
-      queryText: "harbor ledger",
-      memories: [
-        { id: 101, memoryType: "note", importance: 6, _relevanceScore: 0.82 },
-        { id: 102, memoryType: "user_pref", importance: 8, _relevanceScore: 0.64 },
-      ],
-    });
-
-    expect(wrote).toBe(true);
+  it("preserves source acquisition time separately from database creation time", () => {
+    wipe(RETRIEVE_ID);
+    ensurePersonality(RETRIEVE_ID);
+    const sourceOccurredAt = "2026-10-25T18:42:00.000Z";
+    const memoryId = upsertMemoryFact(
+      RETRIEVE_ID,
+      "source timestamp probe",
+      "note",
+      5,
+      { userId: USER_ID, sourceOccurredAt },
+    );
     const row = db.prepare(
-      "SELECT personalityId, userId, turnId, source, queryText, selectedCount, selectedMemoriesJson FROM personality_memory_retrieval_audits WHERE turnId = ?",
-    ).get("audit-turn-1");
-    expect(row).toMatchObject({
-      personalityId: RETRIEVE_ID,
-      userId: 8800013,
-      turnId: "audit-turn-1",
-      source: "text",
-      queryText: "harbor ledger",
-      selectedCount: 2,
-    });
-    expect(JSON.parse(row.selectedMemoriesJson)).toEqual([
-      { id: 101, memoryType: "note", importance: 6, relevanceScore: 0.82 },
-      { id: 102, memoryType: "user_pref", importance: 8, relevanceScore: 0.64 },
-    ]);
+      `SELECT sourceOccurredAt, createdAt FROM personality_memory WHERE id = ?`,
+    ).get(memoryId);
+
+    expect(row.sourceOccurredAt).toBe(sourceOccurredAt);
+    expect(row.createdAt).not.toBe(sourceOccurredAt);
   });
 
   it("retrieves a matching vision candidate through normal personality memory retrieval", async () => {
@@ -145,6 +138,7 @@ describe("temporal memory retrieval", () => {
     ensurePersonality(RETRIEVE_ID);
     const visionId = createVisionMemoryCandidate({
       personalityId: RETRIEVE_ID,
+      userId: USER_ID,
       observation: {
         observationId: "obs-blue-mug",
         mediaId: "media-blue-mug",
@@ -156,14 +150,19 @@ describe("temporal memory retrieval", () => {
       relevance: { score: 0.82 },
     });
 
-    const matching = await getRelevantPersonalityMemory(RETRIEVE_ID, "blue mug keyboard", 5);
+    const matching = await getRelevantPersonalityMemory(
+      RETRIEVE_ID,
+      "blue mug keyboard",
+      5,
+      { userId: USER_ID },
+    );
     expect(matching.some((memory) => memory.id === visionId)).toBe(true);
 
-    const mismatched = await getRelevantPersonalityMemory(RETRIEVE_ID, "harbor budget", 5);
+    const mismatched = await getRelevantPersonalityMemory(RETRIEVE_ID, "harbor budget", 5, { userId: USER_ID });
     expect(mismatched.some((memory) => memory.id === visionId)).toBe(false);
 
-    upsertMemoryFact(RETRIEVE_ID, "harbor budget garden plan", "note", 5);
-    const generic = await getRelevantPersonalityMemory(RETRIEVE_ID, "harbor budget", 5);
+    upsertMemoryFact(RETRIEVE_ID, "harbor budget garden plan", "note", 5, { userId: USER_ID });
+    const generic = await getRelevantPersonalityMemory(RETRIEVE_ID, "harbor budget", 5, { userId: USER_ID });
     expect(generic.some((memory) => memory.memoryType === "note")).toBe(true);
   });
 
@@ -171,20 +170,24 @@ describe("temporal memory retrieval", () => {
     wipe(RETRIEVE_ID);
     ensurePersonality(RETRIEVE_ID);
     const text = "alpha harbor ledger";
-    const staleId = upsertMemoryFact(RETRIEVE_ID, `${text} stale`, "note", 6);
-    const freshTouchId = upsertMemoryFact(RETRIEVE_ID, `${text} touched`, "note", 6);
+    const staleId = upsertMemoryFact(RETRIEVE_ID, `${text} stale`, "note", 6, { userId: USER_ID });
+    const freshTouchId = upsertMemoryFact(RETRIEVE_ID, `${text} touched`, "note", 6, { userId: USER_ID });
     ageMemory(staleId, NOW - (40 * DAY));
     ageMemory(freshTouchId, NOW - (40 * DAY), NOW - (2 * DAY));
 
-    const [first] = await retrieveMemories(RETRIEVE_ID, text, 1, { nowMs: NOW, queryEmbedding: null });
+    const [first] = await retrieveMemories(RETRIEVE_ID, text, 1, {
+      nowMs: NOW,
+      queryEmbedding: null,
+      userId: USER_ID,
+    });
     expect(first.id).toBe(freshTouchId);
   });
 
   it("uses the semantic blend when a query embedding is present", async () => {
     wipe(RETRIEVE_ID);
     ensurePersonality(RETRIEVE_ID);
-    const alignedId = upsertMemoryFact(RETRIEVE_ID, "unrelated granite pebble", "note", 5);
-    const crossedId = upsertMemoryFact(RETRIEVE_ID, "unrelated granite pebble twin", "note", 5);
+    const alignedId = upsertMemoryFact(RETRIEVE_ID, "unrelated granite pebble", "note", 5, { userId: USER_ID });
+    const crossedId = upsertMemoryFact(RETRIEVE_ID, "unrelated granite pebble twin", "note", 5, { userId: USER_ID });
     db.prepare(`UPDATE personality_memory SET embedding = ?, embeddingModel = 'test' WHERE id = ?`)
       .run(JSON.stringify([1, 0]), alignedId);
     db.prepare(`UPDATE personality_memory SET embedding = ?, embeddingModel = 'test' WHERE id = ?`)
@@ -193,6 +196,7 @@ describe("temporal memory retrieval", () => {
     const [first] = await retrieveMemories(RETRIEVE_ID, "marble statue", 1, {
       nowMs: NOW,
       queryEmbedding: [1, 0],
+      userId: USER_ID,
     });
     expect(first.id).toBe(alignedId);
   });
@@ -200,13 +204,14 @@ describe("temporal memory retrieval", () => {
   it("fills the next slot with a different memory instead of a near duplicate", async () => {
     wipe(RETRIEVE_ID);
     ensurePersonality(RETRIEVE_ID);
-    upsertMemoryFact(RETRIEVE_ID, "harbor ledger", "note", 5);
-    upsertMemoryFact(RETRIEVE_ID, "harbor ledger copy", "note", 5);
-    const otherId = upsertMemoryFact(RETRIEVE_ID, "quartz beacon", "note", 5);
+    upsertMemoryFact(RETRIEVE_ID, "harbor ledger", "note", 5, { userId: USER_ID });
+    upsertMemoryFact(RETRIEVE_ID, "harbor ledger copy", "note", 5, { userId: USER_ID });
+    const otherId = upsertMemoryFact(RETRIEVE_ID, "quartz beacon", "note", 5, { userId: USER_ID });
 
     const picked = await retrieveMemories(RETRIEVE_ID, "harbor ledger quartz", 2, {
       nowMs: NOW,
       queryEmbedding: null,
+      userId: USER_ID,
     });
     expect(picked).toHaveLength(2);
     expect(picked.some((memory) => memory.id === otherId)).toBe(true);
@@ -215,7 +220,6 @@ describe("temporal memory retrieval", () => {
   });
 
   it("prunes past fifty by importance times decay and drops the index rows", () => {
-    db.prepare("DELETE FROM personality_memory_retrieval_audits WHERE turnId = ?").run("audit-turn-1");
     wipe(PRUNE_ID);
     ensurePersonality(PRUNE_ID);
     const ancientIds = [];

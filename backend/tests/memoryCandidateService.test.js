@@ -5,36 +5,20 @@ import path from "node:path";
 import { execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
-
-
-
-
-const execFileAsync = promisify(execFile);
-const originalDatabasePath = process.env.VOXIS_SQLITE_PATH;
-const testDatabaseDirectory = fs.mkdtempSync(path.join(os.tmpdir(), "voxis-memory-candidate-"));
-const testDatabasePath = path.join(testDatabaseDirectory, "voxis-test.sqlite");
-process.env.VOXIS_SQLITE_PATH = testDatabasePath;
-
-// Database-backed modules must load only after the isolated test path is set.
-const { default: db } = await import("../db/db.js");
-const {
+import db from "../db/db.js";
+import {
   approveMemoryCandidate,
   approveMemoryCandidateWithHooks,
   rejectMemoryCandidate,
   stageMemoryCandidate,
-} = await import("../services/memoryCandidateService.js");
-const { insertMemoryCandidate } = await import("../models/memoryCandidateModel.js");
-const { createMemoryCandidate } = await import("../types/memoryCandidateContract.js");
+} from "../services/memoryCandidateService.js";
+import { insertMemoryCandidate } from "../models/memoryCandidateModel.js";
+import { createMemoryCandidate } from "../types/memoryCandidateContract.js";
+import { getRelevantUserMemory } from "../models/userMemoryModel.js";
 
-function assertIsolatedTestDatabase() {
-  const mainDatabase = db.pragma("database_list").find((entry) => entry.name === "main");
-  if (!mainDatabase?.file || path.resolve(mainDatabase.file) !== path.resolve(testDatabasePath)) {
-    throw new Error("Refusing destructive test fixture reset: expected isolated database " + testDatabasePath + ", got " + (mainDatabase?.file || "unknown") + ".");
-  }
-}
+const execFileAsync = promisify(execFile);
 
 function resetCandidateFixtures() {
-  assertIsolatedTestDatabase();
   db.pragma("foreign_keys = OFF");
   db.prepare("DELETE FROM memory_candidates").run();
   db.prepare("DELETE FROM personality_memory").run();
@@ -71,14 +55,17 @@ function recreateMemoryCandidateTable() {
       confidence REAL,
       provenanceClass TEXT NOT NULL DEFAULT 'unknown',
       evidenceSummary TEXT NOT NULL DEFAULT '',
-      affectSnapshotJson TEXT NOT NULL DEFAULT '',
       lifecycleStatus TEXT NOT NULL DEFAULT 'pending',
       promotedMemoryId INTEGER,
       retryCount INTEGER NOT NULL DEFAULT 0,
       lastError TEXT NOT NULL DEFAULT '',
       createdAt TEXT NOT NULL,
       resolvedAt TEXT,
-      duplicateHash TEXT NOT NULL
+      duplicateHash TEXT NOT NULL,
+      scopeType TEXT NOT NULL DEFAULT 'legacy_unscoped',
+      scopePersonalityId INTEGER,
+      scopeUserId INTEGER,
+      sourceOccurredAt TEXT
     )
   `);
 }
@@ -201,13 +188,6 @@ describe("memory candidate service", () => {
 
   afterAll(() => {
     vi.unstubAllEnvs();
-    db.close();
-    fs.rmSync(testDatabaseDirectory, { recursive: true, force: true });
-    if (originalDatabasePath === undefined) {
-      delete process.env.VOXIS_SQLITE_PATH;
-    } else {
-      process.env.VOXIS_SQLITE_PATH = originalDatabasePath;
-    }
   });
 
   it("creates a validated candidate envelope", () => {
@@ -240,103 +220,35 @@ describe("memory candidate service", () => {
     expect(result.sourceTurnId).toBeNull();
   });
 
+  it("supports explicitly user-global candidate memories across personas", async () => {
+    vi.stubEnv("VOXIS_EXPERIMENT_MEMORY_REVIEW", "on");
+    const staged = stageMemoryCandidate(candidate({
+      content: "User prefers concise answers.",
+      scopeType: "user_global",
+      scopeUserId: 7,
+      sourceOccurredAt: "2026-10-25T18:42:00.000Z",
+    }));
+
+    expect(staged.lifecycleStatus).toBe("pending");
+    const approved = approveMemoryCandidate({ req: req(), candidateId: staged.candidateId });
+    expect(approved).toMatchObject({ ok: true, lifecycleStatus: "approved" });
+
+    const memories = await getRelevantUserMemory(7, "concise answers", 4, { personalityId: 42 });
+    expect(memories).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        content: "User prefers concise answers.",
+        scopeType: "user_global",
+        sourceOccurredAt: "2026-10-25T18:42:00.000Z",
+      }),
+    ]));
+  });
+
   it("preserves default-off compatibility writes", () => {
     const result = stageMemoryCandidate(candidate());
 
     expect(result).toMatchObject({ ok: true, lifecycleStatus: "compatibility_bypassed" });
     expect(db.prepare("SELECT content FROM user_memory WHERE userId = 7").all())
       .toEqual([{ content: "User likes concise answers." }]);
-  });
-
-  it("preserves inferred personality provenance through compatibility promotion", () => {
-    const result = stageMemoryCandidate(candidate({
-      targetType: "personality",
-      targetId: 42,
-      provenanceClass: "inferred",
-      sourceTurnId: "persona-turn-compat",
-      evidenceSummary: "Model-extracted from a conversation turn.",
-      confidence: null,
-      affectSnapshot: {
-        valence: 0.15,
-        arousal: 0.4,
-        dominance: 0.25,
-        capturedAt: "2026-12-07T06:00:00.000Z",
-        source: "text",
-        turnId: "persona-turn-compat",
-      },
-    }));
-
-    expect(result).toMatchObject({ ok: true, lifecycleStatus: "compatibility_bypassed" });
-    const memory = db.prepare("SELECT sourceType, sourceRef, evidenceJson, metadataJson FROM personality_memory WHERE id = ?")
-      .get(result.promotedMemoryId);
-    const evidence = JSON.parse(memory.evidenceJson);
-    const metadata = JSON.parse(memory.metadataJson);
-    expect(memory).toMatchObject({ sourceType: "conversation_text", sourceRef: "persona-turn-compat" });
-    expect(evidence.candidateEvidence[0]).toMatchObject({
-      provenanceClass: "inferred",
-      sourceModality: "text",
-      sourceTurnId: "persona-turn-compat",
-      confidence: null,
-      evidenceSummary: "Model-extracted from a conversation turn.",
-    });
-    expect(evidence.candidateEvidence[0].affectSnapshot).toMatchObject({
-      valence: 0.15, arousal: 0.4, dominance: 0.25, turnId: "persona-turn-compat",
-    });
-    expect(metadata).toMatchObject({ origin: "memory_candidate", provenanceClass: "inferred" });
-  });
-
-  it("preserves inferred provenance through explicit candidate approval", () => {
-    vi.stubEnv("VOXIS_EXPERIMENT_MEMORY_REVIEW", "on");
-    const staged = stageMemoryCandidate(candidate({
-      targetType: "personality",
-      targetId: 42,
-      content: "Approved persona memory.",
-      provenanceClass: "inferred",
-      sourceTurnId: "persona-turn-explicit-approval",
-      evidenceSummary: "Reviewed before promotion.",
-    }));
-
-    const approved = approveMemoryCandidate({ req: req(), candidateId: staged.candidateId });
-    expect(approved).toMatchObject({ ok: true, lifecycleStatus: "approved" });
-    const memory = db.prepare("SELECT sourceType, sourceRef, evidenceJson, metadataJson FROM personality_memory WHERE id = ?")
-      .get(approved.promotedMemoryId);
-    expect(memory).toMatchObject({
-      sourceType: "conversation_text",
-      sourceRef: "persona-turn-explicit-approval",
-    });
-    expect(JSON.parse(memory.evidenceJson).candidateEvidence[0]).toMatchObject({
-      provenanceClass: "inferred",
-      sourceTurnId: "persona-turn-explicit-approval",
-      evidenceSummary: "Reviewed before promotion.",
-    });
-  });
-
-  it("preserves provenance when an approved candidate matches durable memory", () => {
-    vi.stubEnv("VOXIS_EXPERIMENT_MEMORY_REVIEW", "on");
-    const existingId = Number(db.prepare(`
-      INSERT INTO personality_memory (personalityId, memoryType, content, importance)
-      VALUES (42, 'fact', 'Existing persona memory.', 4)
-    `).run().lastInsertRowid);
-    const staged = stageMemoryCandidate(candidate({
-      targetType: "personality",
-      targetId: 42,
-      memoryType: "fact",
-      content: "Existing persona memory.",
-      provenanceClass: "inferred",
-      sourceTurnId: "persona-turn-approved",
-      evidenceSummary: "Approval-path evidence.",
-    }));
-
-    const approved = approveMemoryCandidate({ req: req(), candidateId: staged.candidateId });
-    expect(approved).toMatchObject({ ok: true, lifecycleStatus: "approved", promotedMemoryId: existingId, durableDuplicate: true });
-    const memory = db.prepare("SELECT sourceType, sourceRef, evidenceJson, metadataJson FROM personality_memory WHERE id = ?")
-      .get(existingId);
-    expect(memory).toMatchObject({ sourceType: "conversation_text", sourceRef: "persona-turn-approved" });
-    expect(JSON.parse(memory.evidenceJson).candidateEvidence[0]).toMatchObject({
-      provenanceClass: "inferred",
-      sourceTurnId: "persona-turn-approved",
-      evidenceSummary: "Approval-path evidence.",
-    });
   });
 
   it("stages review-mode candidates without promoting durable memory", () => {

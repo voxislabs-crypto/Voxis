@@ -68,6 +68,7 @@ describe("phase 8 activation gates", () => {
       writeExtractedPersonalityMemories({
         personality: { id: 7, name: "Ara" },
         personalityId: 7,
+        userId: 7,
         userMessage: "Keep it short.",
         assistantReply: "Yes.",
         existingFacts: [],

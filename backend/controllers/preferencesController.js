@@ -16,7 +16,7 @@ export function listPersonaPreferencesHandler(req, res) {
 
   if (!resolveOwnedPersona(req, res, id)) return;
 
-  return res.json(getPersonaPreferences(id));
+  return res.json(getPersonaPreferences(id, { includeQuarantined: true }));
 }
 
 // ---------------------------------------------------------------------------
@@ -44,13 +44,21 @@ export function createPersonaPreferenceHandler(req, res) {
   const safeImportance = importance !== undefined
     ? Math.min(10, Math.max(1, parseInt(importance, 10) || 7))
     : 7;
+  const preferenceSource = source === "explicit" ? "explicit" : "learned";
+  const userId = Number(req.voxisUser?.id);
+  if (preferenceSource === "learned" && (!Number.isInteger(userId) || userId <= 0)) {
+    return res.status(400).json({
+      error: "A signed-in user is required for interaction-learned preferences.",
+    });
+  }
 
   const id = upsertPersonaPreference(
     personalityId,
     prefType,
     content.trim(),
     safeImportance,
-    source === "explicit" ? "explicit" : "learned",
+    preferenceSource,
+    { userId },
   );
 
   return res.status(201).json({ ok: true, id });

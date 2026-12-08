@@ -15,6 +15,7 @@ import {
   isEmbeddingConfigured,
 } from "./llmService.js";
 import { createVisionMemoryCandidate } from "../models/memoryModel.js";
+import { stageMemoryCandidate } from "./memoryCandidateService.js";
 import {
   buildVisionPerceptionUserPrompt,
   buildVisionUserContent,
@@ -453,11 +454,34 @@ export function retrieveRelevantWorkingVisionObservations(userId, personalityId,
           candidateSettings,
         )
       ) {
-        candidateMemoryId = createVisionMemoryCandidate({
+        const preparedCandidate = createVisionMemoryCandidate({
           personalityId,
+          userId,
           observation: updated.record,
           relevance,
+          persist: false,
         });
+        const stagedCandidate = stageMemoryCandidate({
+          targetType: "personality",
+          targetId: personalityId,
+          content: preparedCandidate.content,
+          memoryType: "vision_observation",
+          importance: 5,
+          sourceModality: "vision",
+          sourceTurnId: null,
+          scopeType: "persona_user",
+          scopePersonalityId: personalityId,
+          scopeUserId: userId,
+          sourceOccurredAt: preparedCandidate.sourceOccurredAt,
+          extractorName: "visualMemoryService",
+          confidence: preparedCandidate.metadata.confidence,
+          provenanceClass: "inferred",
+          evidenceSummary: String(updated.record.sceneSummary || "").slice(0, 1000),
+        });
+        if (!stagedCandidate.ok) {
+          throw new Error(`Vision memory candidate could not be staged: ${stagedCandidate.reason || "unknown error"}`);
+        }
+        candidateMemoryId = stagedCandidate.promotedMemoryId;
       }
       return { ...updated, relevance, candidateMemoryId };
     })
