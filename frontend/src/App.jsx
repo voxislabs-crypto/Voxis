@@ -27,6 +27,7 @@ import { PersonaStateProvider } from "./state/PersonaStateContext.jsx";
 import { getApiErrorMessage, readApiResponsePayload } from "./lib/apiResponse.js";
 import { getLocalTimeZone } from "./lib/localTimeZone.js";
 import "./styles/futuristic-ui-kit.css";
+import "./styles/platform-refinement.css";
 
 const DEFAULT_DISABLE_NEURONMAP_3D = String(import.meta.env.VITE_DISABLE_NEURONMAP_3D ?? "true").trim().toLowerCase() !== "false";
 
@@ -2887,7 +2888,7 @@ export default function App() {
         editorTarget={personaEditorTarget}
         setEditorTarget={setPersonaEditorTarget}
       >
-      <div className="voxis-futuristic-root app-shell">
+      <div className="voxis-futuristic-root app-shell voxis-global-shell">
         <header className="voxis-topbar">
           <div className="voxis-brand-lockup">
             <span className="voxis-brand-glyph" aria-hidden="true">◇</span>
