@@ -36,6 +36,7 @@ export function listLegacyMemoryScopeAudit({ req, personalityId = null, limit = 
       memory.sourceOccurredAt,
       memory.createdAt,
       candidate.candidateId,
+      candidate.linkedCandidateCount,
       candidate.provenanceClass,
       candidate.sourceModality,
       candidate.sourceTurnId,
@@ -44,7 +45,22 @@ export function listLegacyMemoryScopeAudit({ req, personalityId = null, limit = 
       'Persona ownership is known, but the original user/persona scope was not recorded.' AS ambiguity
     FROM personality_memory AS memory
     INNER JOIN personalities AS persona ON persona.id = memory.personalityId
-    LEFT JOIN memory_candidates AS candidate
+    LEFT JOIN (
+      SELECT
+        targetType,
+        targetId,
+        promotedMemoryId,
+        COUNT(*) AS linkedCandidateCount,
+        GROUP_CONCAT(candidateId) AS candidateId,
+        GROUP_CONCAT(DISTINCT provenanceClass) AS provenanceClass,
+        GROUP_CONCAT(DISTINCT sourceModality) AS sourceModality,
+        GROUP_CONCAT(DISTINCT sourceTurnId) AS sourceTurnId,
+        GROUP_CONCAT(DISTINCT evidenceSummary) AS evidenceSummary,
+        GROUP_CONCAT(DISTINCT lifecycleStatus) AS lifecycleStatus
+      FROM memory_candidates
+      WHERE promotedMemoryId IS NOT NULL
+      GROUP BY targetType, targetId, promotedMemoryId
+    ) AS candidate
       ON candidate.targetType = 'personality'
       AND candidate.targetId = memory.personalityId
       AND candidate.promotedMemoryId = memory.id
@@ -69,6 +85,7 @@ export function listLegacyMemoryScopeAudit({ req, personalityId = null, limit = 
       memory.sourceOccurredAt,
       memory.createdAt,
       candidate.candidateId,
+      candidate.linkedCandidateCount,
       candidate.provenanceClass,
       candidate.sourceModality,
       candidate.sourceTurnId,
@@ -77,7 +94,22 @@ export function listLegacyMemoryScopeAudit({ req, personalityId = null, limit = 
       'User ownership is known, but global-versus-persona scope was not recorded.' AS ambiguity
     FROM user_memory AS memory
     INNER JOIN users AS user ON user.id = memory.userId
-    LEFT JOIN memory_candidates AS candidate
+    LEFT JOIN (
+      SELECT
+        targetType,
+        targetId,
+        promotedMemoryId,
+        COUNT(*) AS linkedCandidateCount,
+        GROUP_CONCAT(candidateId) AS candidateId,
+        GROUP_CONCAT(DISTINCT provenanceClass) AS provenanceClass,
+        GROUP_CONCAT(DISTINCT sourceModality) AS sourceModality,
+        GROUP_CONCAT(DISTINCT sourceTurnId) AS sourceTurnId,
+        GROUP_CONCAT(DISTINCT evidenceSummary) AS evidenceSummary,
+        GROUP_CONCAT(DISTINCT lifecycleStatus) AS lifecycleStatus
+      FROM memory_candidates
+      WHERE promotedMemoryId IS NOT NULL
+      GROUP BY targetType, targetId, promotedMemoryId
+    ) AS candidate
       ON candidate.targetType = 'user'
       AND candidate.targetId = memory.userId
       AND candidate.promotedMemoryId = memory.id

@@ -111,6 +111,18 @@ describe("legacy memory scope reassignment", () => {
       targetId: 7,
       promotedMemoryId: userMemoryId,
     });
+    insertCandidate({
+      candidateId: "audit-persona-candidate-duplicate",
+      targetType: "personality",
+      targetId: 42,
+      promotedMemoryId: personaMemoryId,
+    });
+    insertCandidate({
+      candidateId: "audit-user-candidate-duplicate",
+      targetType: "user",
+      targetId: 7,
+      promotedMemoryId: userMemoryId,
+    });
 
     const result = listLegacyMemoryScopeAudit({
       req: ownerRequest,
@@ -122,12 +134,24 @@ describe("legacy memory scope reassignment", () => {
       ok: true,
       readOnly: true,
       reassignmentPerformed: false,
-      summary: { personalityMemoryCount: 1, userMemoryCount: 1, candidateCount: 2 },
+      summary: { personalityMemoryCount: 1, userMemoryCount: 1, candidateCount: 4 },
     });
-    expect(result.records.map((record) => record.recordType)).toEqual(
-      expect.arrayContaining(["personality_memory", "user_memory", "memory_candidate"]),
-    );
-    expect(result.records.find((record) => record.recordType === "user_memory")?.recordId).toBe(userMemoryId);
+    expect(result.records.filter((record) => record.recordType === "personality_memory")).toHaveLength(1);
+    expect(result.records.filter((record) => record.recordType === "user_memory")).toHaveLength(1);
+    expect(result.records.filter((record) => record.recordType === "memory_candidate")).toHaveLength(4);
+    expect(result.records).toHaveLength(6);
+    const personaRecord = result.records.find((record) => record.recordType === "personality_memory");
+    const userRecord = result.records.find((record) => record.recordType === "user_memory");
+    expect(personaRecord).toMatchObject({
+      recordId: personaMemoryId,
+      linkedCandidateCount: 2,
+    });
+    expect(personaRecord.candidateId).toContain("audit-persona-candidate");
+    expect(userRecord).toMatchObject({
+      recordId: userMemoryId,
+      linkedCandidateCount: 2,
+    });
+    expect(userRecord.candidateId).toContain("audit-user-candidate");
     expect(result.records.every((record) => record.scopeType === "legacy_unscoped")).toBe(true);
   });
 

@@ -17,6 +17,7 @@ import {
   retrieveMemories,
   upsertMemoryFact,
 } from "../models/memoryModel.js";
+import { getRelevantUserMemory, upsertUserMemory } from "../models/userMemoryModel.js";
 
 const RETRIEVE_ID = 8800011;
 const PRUNE_ID = 8800012;
@@ -35,6 +36,13 @@ function ensurePersonality(personalityId) {
     `INSERT OR IGNORE INTO personalities (id, name, description, traits, quirks, mood, systemPrompt)
      VALUES (?, 'Retrieval Probe', 'temporary retrieval probe', '[]', '[]', 'neutral', 'probe')`,
   ).run(personalityId);
+}
+
+function ensureUser(userId) {
+  db.prepare(
+    `INSERT OR IGNORE INTO users (id, displayName, ageBand, locale)
+     VALUES (?, 'Retrieval Probe User', 'adult', 'en-US')`,
+  ).run(userId);
 }
 
 function wipe(personalityId) {
@@ -60,6 +68,8 @@ function ageMemory(id, createdMs, accessedMs = null) {
 
 describe("temporal memory retrieval", () => {
   afterAll(() => {
+    db.prepare("DELETE FROM user_memory WHERE userId = ?").run(USER_ID);
+    db.prepare("DELETE FROM users WHERE id = ? AND displayName = 'Retrieval Probe User'").run(USER_ID);
     wipe(RETRIEVE_ID);
     wipe(OTHER_PERSONALITY_ID);
     wipe(PRUNE_ID);
@@ -129,6 +139,54 @@ describe("temporal memory retrieval", () => {
     expect(memories.map((memory) => memory.id)).toContain(ownId);
     expect(memories.map((memory) => memory.id)).not.toContain(otherUserId);
     expect(memories.map((memory) => memory.id)).not.toContain(otherPersonaId);
+  });
+
+  it("keeps legacy-unscoped persona and user memories out of normal retrieval", async () => {
+    wipe(RETRIEVE_ID);
+    ensurePersonality(RETRIEVE_ID);
+    ensureUser(USER_ID);
+
+    const personaScopedId = upsertMemoryFact(
+      RETRIEVE_ID,
+      "scoped persona retrieval control",
+      "fact",
+      8,
+      { userId: USER_ID },
+    );
+    const personaLegacyId = Number(db.prepare(`
+      INSERT INTO personality_memory (personalityId, memoryType, content, importance, scopeType, enabled)
+      VALUES (?, 'fact', 'legacy persona quarantine probe', 10, 'legacy_unscoped', 1)
+    `).run(RETRIEVE_ID).lastInsertRowid);
+
+    const userScopedId = upsertUserMemory(
+      USER_ID,
+      "scoped user retrieval control",
+      "fact",
+      8,
+      { personalityId: RETRIEVE_ID },
+    );
+    const userLegacyId = Number(db.prepare(`
+      INSERT INTO user_memory (userId, memoryType, content, importance, scopeType)
+      VALUES (?, 'fact', 'legacy user quarantine probe', 10, 'legacy_unscoped')
+    `).run(USER_ID).lastInsertRowid);
+
+    const personaMemories = await getRelevantPersonalityMemory(
+      RETRIEVE_ID,
+      "retrieval control quarantine probe",
+      10,
+      { userId: USER_ID },
+    );
+    const userMemories = await getRelevantUserMemory(
+      USER_ID,
+      "retrieval control quarantine probe",
+      10,
+      { personalityId: RETRIEVE_ID },
+    );
+
+    expect(personaMemories.map((memory) => memory.id)).toContain(personaScopedId);
+    expect(personaMemories.map((memory) => memory.id)).not.toContain(personaLegacyId);
+    expect(userMemories.map((memory) => memory.id)).toContain(userScopedId);
+    expect(userMemories.map((memory) => memory.id)).not.toContain(userLegacyId);
   });
 
   it("gates high-importance schemes by current-turn relevance but preserves durable anchors", async () => {

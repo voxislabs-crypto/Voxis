@@ -676,7 +676,7 @@ export default function MemoryJournal({ personality }) {
       ? "global user memory, available across your personas"
       : "this persona's private memory scope";
     const confirmed = window.confirm(
-      `Assign this legacy memory to ${scopeDescription}? Its original scope is unknown, and this action records your explicit choice.`,
+      `Assign this legacy memory to ${scopeDescription}? Its original scope is unknown and its content has not been verified. Proceed only if you have independently confirmed both its accuracy and intended scope. This action records your explicit choice.`,
     );
     if (!confirmed) return;
     const operationId = `${record.recordType}:${record.recordId}`;
@@ -958,7 +958,7 @@ export default function MemoryJournal({ personality }) {
         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, marginBottom: 8 }}>
           <div>
             <h3 style={{ margin: 0, fontSize: "0.9rem", color: "#e8c58f", letterSpacing: "0.04em", textTransform: "uppercase" }}>Legacy scope quarantine</h3>
-            <p style={{ margin: "4px 0 0", color: "var(--muted)", fontSize: "0.78rem" }}>Read-only inventory. Ownership evidence is not proof of the original memory scope; nothing here is reassigned automatically.</p>
+            <p style={{ margin: "4px 0 0", color: "var(--muted)", fontSize: "0.78rem" }}>Read-only quarantine. Legacy content may be inferred, inaccurate, outdated, or unverified; ownership does not establish truth or original scope. Nothing here is reassigned automatically.</p>
           </div>
           <span className="importance-badge">{legacyAudit.records.length} shown</span>
         </div>
@@ -983,6 +983,9 @@ export default function MemoryJournal({ personality }) {
                       {record.importance != null && <span className="importance-badge">importance {record.importance}</span>}
                       {record.lifecycleStatus && <span className="importance-badge">{record.lifecycleStatus.replace(/_/g, " ")}</span>}
                       {record.provenanceClass && <span className="importance-badge">{record.provenanceClass}</span>}
+                      {Number(record.linkedCandidateCount) > 1 && (
+                        <span className="importance-badge">{record.linkedCandidateCount} linked candidates</span>
+                      )}
                     </div>
                     <p className="memory-content" style={{ margin: "7px 0" }}>{record.content}</p>
                     <p style={{ margin: 0, color: "#d9b982", fontSize: "0.76rem" }}>{record.ambiguity}</p>
