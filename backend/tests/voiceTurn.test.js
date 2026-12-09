@@ -854,6 +854,53 @@ describe("voice turn route", () => {
     expect(mockGenerateChatCompletionWithMeta).not.toHaveBeenCalled();
   });
 
+  it("reports completed streamed voice turns with the shared success outcome", async () => {
+    const info = vi.spyOn(console, "info").mockImplementation(() => {});
+    mockGenerateChatCompletionStreamWithMeta.mockImplementation(async (_messages, onToken) => {
+      await onToken("The harbor can wait.");
+      return { reply: "The harbor can wait.", model: "llama3.1", usage: null };
+    });
+    const chunks = [];
+    const res = {
+      statusCode: 200,
+      headers: {},
+      headersSent: false,
+      writableEnded: false,
+      status(code) { this.statusCode = code; this.headersSent = true; return this; },
+      setHeader(name, value) { this.headers[name] = value; this.headersSent = true; },
+      flushHeaders() { this.headersSent = true; },
+      write(chunk) { chunks.push(String(chunk)); return true; },
+      end() { this.writableEnded = true; },
+      json(body) { this.body = body; return this; },
+      on() {},
+      once() {},
+      off() {},
+    };
+
+    try {
+      await voiceTurnHandler({
+        voiceAudioOwnerId: 7,
+        body: {
+          stream: true,
+          turnId: "metrics-voice-success",
+          personalityId: 7,
+          transcript: "hello",
+        },
+        on() {},
+      }, res, vi.fn());
+
+      const metric = info.mock.calls.find(([label, payload]) => (
+        label === "[turn-performance]" && payload?.channel === "voice"
+      ));
+      expect(metric?.[1]).toMatchObject({
+        channel: "voice",
+        outcome: "success",
+      });
+    } finally {
+      info.mockRestore();
+    }
+  });
+
   it("streams sentence audio and stores one full reply", async () => {
     const frame = "data:image/jpeg;base64,AAAA";
     mockGenerateChatCompletionStreamWithMeta.mockImplementation(async (_messages, onToken) => {

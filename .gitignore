@@ -6,6 +6,7 @@ backend/voxis.sqlite
 backend/voxis.sqlite-shm
 backend/voxis.sqlite-wal
 backend/storage/vision/
+backend/telemetry/
 frontend/dist/
 dist/
 build/

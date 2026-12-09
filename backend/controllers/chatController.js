@@ -1245,7 +1245,10 @@ export async function chatHandler(req, res, next) {
     }));
 
     // Load persona preferences once per turn — used for mood matching and prompt.
-    const personaPreferences = getPersonaPreferences(personalityId, { userId: userScopedId });
+    const personaPreferences = await turnPerformance.measure(
+      "personaPreferencesRetrieval",
+      () => getPersonaPreferences(personalityId, { userId: userScopedId }),
+    );
 
     // Check whether the user message touches any of the persona's emotional preferences.
     const preferenceMatches = matchPreferencesInMessage(personaPreferences, message);

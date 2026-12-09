@@ -1,5 +1,44 @@
 import { createHash } from "node:crypto";
+import { appendFile, mkdir, rename, rm, stat } from "node:fs/promises";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { performance } from "node:perf_hooks";
+
+const DEFAULT_LOG_PATH = resolve(dirname(fileURLToPath(import.meta.url)), "../telemetry/turn-performance.jsonl");
+const MAX_LOG_BYTES = 5 * 1024 * 1024;
+let logWriteQueue = Promise.resolve();
+
+async function appendPerformanceEvent(event) {
+  const logPath = process.env.VOXIS_TURN_PERFORMANCE_LOG_PATH || DEFAULT_LOG_PATH;
+  const backupPath = `${logPath}.1`;
+  await mkdir(dirname(logPath), { recursive: true });
+
+  try {
+    const current = await stat(logPath);
+    if (current.size >= MAX_LOG_BYTES) {
+      await rm(backupPath, { force: true });
+      await rename(logPath, backupPath);
+    }
+  } catch (error) {
+    if (error.code !== "ENOENT") throw error;
+  }
+
+  await appendFile(logPath, `${JSON.stringify({ writtenAt: new Date().toISOString(), ...event })}\n`, "utf8");
+}
+
+function queuePerformanceEvent(event) {
+  if (process.env.NODE_ENV === "test" && !process.env.VOXIS_TURN_PERFORMANCE_LOG_PATH) return;
+  logWriteQueue = logWriteQueue
+    .then(() => appendPerformanceEvent(event))
+    .catch((error) => {
+      // Telemetry must never interrupt a conversational turn.
+      console.warn("[turn-performance] persistent log write failed:", error.message);
+    });
+}
+
+export async function flushTurnPerformanceLogs() {
+  await logWriteQueue;
+}
 
 export function createTurnPerformanceTracker({ turnId = null, channel = "unknown" } = {}) {
   const startedAt = performance.now();
@@ -69,11 +108,13 @@ export function createTurnPerformanceTracker({ turnId = null, channel = "unknown
     report(outcome = "success") {
       if (reported) return;
       reported = true;
-      console.info("[turn-performance]", {
+      const event = {
         ...this.snapshot(),
         outcome,
         totalDurationMs: Math.round(performance.now() - startedAt),
-      });
+      };
+      console.info("[turn-performance]", event);
+      queuePerformanceEvent(event);
     },
   };
 }

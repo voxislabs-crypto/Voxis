@@ -276,6 +276,29 @@ describe("turn memory context service", () => {
     }
   });
 
+  it("preserves measured persona preference retrieval when preferences are supplied", async () => {
+    const tracker = createTurnPerformanceTracker({
+      turnId: "turn-preferences-premeasured",
+      channel: "text",
+    });
+    const preferences = [{ prefType: "loves", content: "astronomy" }];
+    await tracker.measure("personaPreferencesRetrieval", () => preferences);
+
+    await prepareSharedTurnContext({
+      personality: { goals: [] },
+      personalityId: 42,
+      userId: 7,
+      query: "What is the boiling point of water?",
+      turnPerformance: tracker,
+      personaPreferences: preferences,
+    });
+
+    expect(tracker.snapshot().stages.personaPreferencesRetrieval).toMatchObject({
+      invocationCount: 1,
+      failures: 0,
+    });
+  });
+
   it("resolves current-turn identity and filters conflicting identity memories", async () => {
     mocks.getRelevantUserMemory.mockResolvedValue([
       { memoryType: "identity", content: "User's name is Morgan" },

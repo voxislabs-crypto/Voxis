@@ -557,7 +557,10 @@ async function handleStreamingVoiceTurn(req, res, next) {
         reason: result?.reason || terminalState,
       });
     }
-    performanceTracker?.report(result?.status || "success");
+    const performanceOutcome = result?.status === "complete"
+      ? "success"
+      : (result?.status || "success");
+    performanceTracker?.report(performanceOutcome);
     settled = true;
     try {
       emitVoiceStage({
