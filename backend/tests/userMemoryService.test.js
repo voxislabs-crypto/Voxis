@@ -31,6 +31,25 @@ describe("user identity memory", () => {
     });
   });
 
+  it("labels inferred user memories as not user-verified in prompt context", () => {
+    const prompt = buildUserMemoryPromptSection([
+      {
+        memoryType: "emotional_preference",
+        content: "User may prefer low-pressure conversations",
+        provenanceClass: "inferred",
+      },
+      {
+        memoryType: "preference",
+        content: "User prefers concise answers",
+        provenanceClass: "explicit",
+      },
+    ]);
+
+    expect(prompt).toContain("[emotional_preference; inferred, not user-verified]");
+    expect(prompt).toContain("[preference]");
+    expect(prompt).not.toContain("[preference; inferred");
+  });
+
   it("puts explicit identity memories in a distinct prompt section", () => {
     const prompt = buildUserMemoryPromptSection([
       { memoryType: "identity", content: "User's name is Kai" },

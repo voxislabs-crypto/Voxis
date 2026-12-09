@@ -539,15 +539,17 @@ export async function runProgressiveSpeechTurn({
 
     const text = String(generation?.reply || "").trim();
     if (!text || deliveredSegments === 0) {
+      const failureReason = text ? "Speech generation returned no audio." : "The model returned an empty reply.";
+      const failureStage = text ? "tts" : "llm";
       await sendTerminal("error", {
-        message: text ? "Speech generation returned no audio." : "The model returned an empty reply.",
-        stage: text ? "tts" : "llm",
+        message: failureReason,
+        stage: failureStage,
         recoverable: false,
         deliveredSegments,
         segmentIndex: null,
       });
       stage("cleanup", { outcome: "failure" });
-      return { status: "error", deliveredSegments, generatedText };
+      return { status: "error", deliveredSegments, generatedText, failureReason, failureStage };
     }
 
     try {
@@ -603,7 +605,7 @@ export async function runProgressiveSpeechTurn({
       segmentIndex: null,
     });
     stage("cleanup", { outcome: "failure" });
-    return { status: "error", deliveredSegments, generatedText, error };
+    return { status: "error", deliveredSegments, generatedText, error, failureReason: error?.message || "Voice turn failed.", failureStage: error?.stageName || "llm" };
   } finally {
     if (signal && typeof signal.removeEventListener === "function") {
       signal.removeEventListener("abort", onAbort);

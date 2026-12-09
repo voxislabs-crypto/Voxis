@@ -68,6 +68,14 @@ const RECENCY_LIFT = 1.15;
 const MMR_LAMBDA = 0.7;
 const PRUNE_KEEP = 50;
 const VISION_CANDIDATE_RETRIEVAL_THRESHOLD = 0.25;
+const CONTEXT_GATED_OBJECTIVE_MEMORY_TYPES = new Set([
+  "scheme",
+  "grudge",
+  "leverage",
+  "target_weakness",
+  "debt",
+]);
+const OBJECTIVE_MEMORY_MIN_RELEVANCE = 0.4;
 
 export function getVisionCandidateRetrievalConfig(overrides = {}) {
   const thresholdValue = Number(process.env.VOXIS_VISION_CANDIDATE_RETRIEVAL_THRESHOLD);
@@ -321,6 +329,11 @@ function listPersonalityMemoryRows(personalityId, { userId = null, includeAll = 
       `SELECT id, personalityId, memoryType, content, importance, createdAt, updatedAt,
               lastAccessedAt, accessCount, embedding, embeddingModel, enabled,
               sourceType, sourceRef, metadataJson, tagsJson, scopeType, scopeUserId,
+              (SELECT candidate.provenanceClass FROM memory_candidates AS candidate
+               WHERE candidate.targetType = 'personality'
+                 AND candidate.targetId = personality_memory.personalityId
+                 AND candidate.promotedMemoryId = personality_memory.id
+               ORDER BY candidate.createdAt DESC LIMIT 1) AS provenanceClass,
               sourceOccurredAt
        FROM personality_memory
        WHERE personalityId = ?
@@ -331,6 +344,11 @@ function listPersonalityMemoryRows(personalityId, { userId = null, includeAll = 
     `SELECT id, personalityId, memoryType, content, importance, createdAt, updatedAt,
             lastAccessedAt, accessCount, embedding, embeddingModel, enabled,
             sourceType, sourceRef, metadataJson, tagsJson, scopeType, scopeUserId,
+              (SELECT candidate.provenanceClass FROM memory_candidates AS candidate
+               WHERE candidate.targetType = 'personality'
+                 AND candidate.targetId = personality_memory.personalityId
+                 AND candidate.promotedMemoryId = personality_memory.id
+               ORDER BY candidate.createdAt DESC LIMIT 1) AS provenanceClass,
             sourceOccurredAt
      FROM personality_memory
      WHERE personalityId = ? AND scopeType = 'persona_user' AND scopeUserId = ?
@@ -377,6 +395,11 @@ export function getPersonalityMemory(personalityId, limit = 20, { userId } = {})
   return db.prepare(
     `SELECT id, personalityId, memoryType, content, importance, createdAt, enabled,
             sourceType, sourceRef, metadataJson, tagsJson, scopeType, scopeUserId,
+              (SELECT candidate.provenanceClass FROM memory_candidates AS candidate
+               WHERE candidate.targetType = 'personality'
+                 AND candidate.targetId = personality_memory.personalityId
+                 AND candidate.promotedMemoryId = personality_memory.id
+               ORDER BY candidate.createdAt DESC LIMIT 1) AS provenanceClass,
             sourceOccurredAt
      FROM personality_memory
      WHERE personalityId = ? AND scopeType = 'persona_user' AND scopeUserId = ? AND enabled = 1
@@ -503,8 +526,11 @@ export async function getRelevantPersonalityMemory(personalityId, query, limit =
     return [];
   }
 
+  const isContextGatedObjective = (memory) => CONTEXT_GATED_OBJECTIVE_MEMORY_TYPES.has(
+    String(memory?.memoryType || "").trim().toLowerCase(),
+  );
   const anchorFacts = memories
-    .filter((memory) => memory.importance >= 9)
+    .filter((memory) => memory.importance >= 9 && !isContextGatedObjective(memory))
     .sort((left, right) => right.importance - left.importance || right.id - left.id)
     .map((memory) => ({ ...stripEmbedding(memory), _relevanceScore: null }));
 
@@ -519,12 +545,13 @@ export async function getRelevantPersonalityMemory(personalityId, query, limit =
 
   const visionConfig = getVisionCandidateRetrievalConfig();
   const rankedFacts = memories
-    .filter((memory) => memory.importance < 9)
+    .filter((memory) => memory.importance < 9 || isContextGatedObjective(memory))
     .map((memory) => ({
       memory,
       score: getScoredMemory(memory, normalizedQuery, queryEmbedding),
     }))
     .filter(({ memory, score }) => {
+      if (isContextGatedObjective(memory) && score < OBJECTIVE_MEMORY_MIN_RELEVANCE) return false;
       const isVisionCandidate = String(memory?.sourceType || "").toLowerCase() === "vision"
         || String(memory?.memoryType || "").toLowerCase() === "vision_observation";
       return !isVisionCandidate || score >= visionConfig.threshold;

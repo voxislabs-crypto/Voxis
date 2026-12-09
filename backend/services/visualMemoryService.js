@@ -3,6 +3,9 @@ import {
 } from "../models/visualMemoryModel.js";
 import {
   listWorkingVisionObservations,
+  listExpiredVisionObservationRecords,
+  listExpiredVisionMedia,
+  deleteVisionObservationRecord,
   createVisionMedia,
   createVisionObservationRecord,
   deleteVisionMediaRecord,
@@ -188,6 +191,38 @@ export async function draftStructuredVisionObservation(frame, {
   };
 }
 
+export async function cleanupExpiredVisionAssets({
+  now = Date.now(),
+  limit = 100,
+  mediaStore = localVisionMediaStore,
+} = {}) {
+  let observationsDeleted = 0;
+  for (const observation of listExpiredVisionObservationRecords(now, limit)) {
+    if (deleteVisionObservationRecord(observation.id, observation.userId, observation.personalityId)) {
+      observationsDeleted += 1;
+    }
+  }
+
+  let mediaDeleted = 0;
+  let mediaDeleteFailures = 0;
+  for (const media of listExpiredVisionMedia(now, limit)) {
+    try {
+      await mediaStore.delete(media.relativePath);
+      if (deleteVisionMediaRecord(media.id, media.userId, media.personalityId)) {
+        mediaDeleted += 1;
+      }
+    } catch (error) {
+      mediaDeleteFailures += 1;
+      console.warn("[vision] expired media cleanup failed", {
+        mediaId: media.id,
+        error: String(error?.message || error || "unknown"),
+      });
+    }
+  }
+
+  return { observationsDeleted, mediaDeleted, mediaDeleteFailures };
+}
+
 export async function captureStructuredVisionObservations({
   frames,
   userId,
@@ -196,6 +231,13 @@ export async function captureStructuredVisionObservations({
   mediaStore = localVisionMediaStore,
 }) {
   if (!Array.isArray(frames) || frames.length === 0) return [];
+  try {
+    await cleanupExpiredVisionAssets({ mediaStore });
+  } catch (error) {
+    console.warn("[vision] expired asset cleanup could not complete", {
+      error: String(error?.message || error || "unknown"),
+    });
+  }
   const observations = [];
   for (const frame of frames) {
     const dataUrl = typeof frame === "string" ? frame : frame?.dataUrl;

@@ -24,6 +24,12 @@ function authorizeCandidate(req, candidate) {
   if (!actor) return { ok: false, statusCode: 401, error: "Authentication required." };
 
   if (candidate.targetType === "personality") {
+    if (candidate.scopeUserId != null && Number(candidate.scopeUserId) !== actor.localUserId) {
+      return { ok: false, statusCode: 404, error: "Candidate target not found." };
+    }
+    if (candidate.scopePersonalityId != null && Number(candidate.scopePersonalityId) !== Number(candidate.targetId)) {
+      return { ok: false, statusCode: 404, error: "Candidate target not found." };
+    }
     const ownedPersonality = getPersonalityById(candidate.targetId, actor.localUserId);
     if (!ownedPersonality) {
       if (!isAdminActor(req)) {
@@ -38,6 +44,12 @@ function authorizeCandidate(req, candidate) {
   }
 
   if (candidate.targetType === "user") {
+    if (candidate.scopeUserId != null && Number(candidate.scopeUserId) !== actor.localUserId) {
+      return { ok: false, statusCode: 404, error: "Candidate target not found." };
+    }
+    if (candidate.scopePersonalityId != null && !getPersonalityById(candidate.scopePersonalityId, actor.localUserId)) {
+      return { ok: false, statusCode: 404, error: "Candidate target not found." };
+    }
     if (candidate.targetId !== actor.localUserId && !isAdminActor(req)) {
       return { ok: false, statusCode: 404, error: "Candidate target not found." };
     }
@@ -68,7 +80,15 @@ function findDurableDuplicate(candidate, database = db) {
   return match ? Number(match.id) : null;
 }
 
+function promotionImportance(candidate) {
+  const requested = Number(candidate?.importance) || 5;
+  return candidate?.provenanceClass === "explicit"
+    ? Math.min(10, Math.max(1, requested))
+    : Math.min(8, Math.max(1, requested));
+}
+
 function legacyPromote(candidate, database = db) {
+  const durableImportance = promotionImportance(candidate);
   if (candidate.targetType === "personality") {
   const existing = database.prepare(`
       SELECT id, importance FROM personality_memory
@@ -83,12 +103,12 @@ function legacyPromote(candidate, database = db) {
       candidate.content,
     );
   if (existing) {
-    if (candidate.importance > existing.importance) {
+    if (durableImportance > existing.importance) {
       database.prepare(`
         UPDATE personality_memory
         SET importance = ?, enabled = 1, updatedAt = CURRENT_TIMESTAMP
         WHERE id = ?
-      `).run(candidate.importance, existing.id);
+      `).run(durableImportance, existing.id);
     }
     return Number(existing.id);
   }
@@ -100,7 +120,7 @@ function legacyPromote(candidate, database = db) {
       candidate.targetId,
       candidate.memoryType,
       candidate.content,
-      candidate.importance,
+      durableImportance,
       candidate.scopeType,
       candidate.scopeUserId,
       candidate.sourceOccurredAt,
@@ -120,12 +140,12 @@ function legacyPromote(candidate, database = db) {
       candidate.content,
     );
   if (existing) {
-    if (candidate.importance > existing.importance) {
+    if (durableImportance > existing.importance) {
       database.prepare(`
         UPDATE user_memory
         SET importance = ?, updatedAt = CURRENT_TIMESTAMP
         WHERE id = ?
-      `).run(candidate.importance, existing.id);
+      `).run(durableImportance, existing.id);
     }
     return Number(existing.id);
   }
@@ -137,7 +157,7 @@ function legacyPromote(candidate, database = db) {
       candidate.targetId,
       candidate.memoryType,
       candidate.content,
-      candidate.importance,
+      durableImportance,
       candidate.scopeType,
       candidate.scopePersonalityId,
       candidate.sourceOccurredAt,
@@ -146,6 +166,7 @@ function legacyPromote(candidate, database = db) {
 }
 
 async function refreshEmbedding(candidate, promotedMemoryId, database = db) {
+  const durableImportance = promotionImportance(candidate);
   if (database !== db) return;
   try {
     if (candidate.targetType === "personality") {
@@ -153,7 +174,7 @@ async function refreshEmbedding(candidate, promotedMemoryId, database = db) {
         candidate.targetId,
         candidate.content,
         candidate.memoryType,
-        candidate.importance,
+        durableImportance,
         { userId: candidate.scopeUserId, sourceOccurredAt: candidate.sourceOccurredAt },
       );
     } else {
@@ -161,7 +182,7 @@ async function refreshEmbedding(candidate, promotedMemoryId, database = db) {
         candidate.targetId,
         candidate.content,
         candidate.memoryType,
-        candidate.importance,
+        durableImportance,
         {
           personalityId: candidate.scopePersonalityId,
           scopeType: candidate.scopeType,
@@ -176,12 +197,20 @@ async function refreshEmbedding(candidate, promotedMemoryId, database = db) {
 
 export function stageMemoryCandidate(input, options = {}) {
   const reviewEnabled = isMemoryCandidateReviewEnabled();
+  // Unknown claims and high-importance inferences remain reviewable even
+  // when the optional review experiment is off. Lower-importance inferences
+  // may be learned, but promotionImportance() keeps them below anchor status.
+  const provenanceClass = String(input?.provenanceClass || "inferred").trim().toLowerCase();
+  const requestedImportance = Number(input?.importance) || 5;
+  const requiresReview = reviewEnabled
+    || provenanceClass === "unknown"
+    || (provenanceClass === "inferred" && requestedImportance >= 9);
   let staged;
 
   try {
     staged = insertMemoryCandidate(input);
   } catch (error) {
-    if (reviewEnabled) {
+    if (requiresReview || provenanceClass !== "explicit") {
       return { ok: false, lifecycleStatus: "compatibility_failed", reason: "candidate_staging_failed", error: normalizeError(error) };
     }
 
@@ -221,7 +250,7 @@ export function stageMemoryCandidate(input, options = {}) {
     };
   }
 
-  if (reviewEnabled) {
+  if (requiresReview) {
     return {
       ok: true,
       lifecycleStatus: staged.candidate.lifecycleStatus,
@@ -455,6 +484,59 @@ export function rejectMemoryCandidate({ req, candidateId, database = db } = {}) 
 
 export function getMemoryCandidateStatus(candidateId) {
   return getMemoryCandidate(candidateId);
+}
+
+export function listReviewableMemoryCandidates({ req, personalityId = null, limit = 50 } = {}) {
+  const actor = getAuthenticatedActor(req);
+  if (!actor) return { ok: false, statusCode: 401, error: "Authentication required." };
+
+  const scopedPersonalityId = personalityId == null || personalityId === "" ? null : Number(personalityId);
+  if (scopedPersonalityId !== null) {
+    if (!Number.isInteger(scopedPersonalityId) || scopedPersonalityId <= 0) {
+      return { ok: false, statusCode: 400, error: "A valid personality id is required." };
+    }
+    if (!getPersonalityById(scopedPersonalityId, actor.localUserId)) {
+      return { ok: false, statusCode: 404, error: "Personality not found." };
+    }
+  }
+
+  const safeLimit = Number.isFinite(Number(limit)) ? Math.min(100, Math.max(1, Math.floor(Number(limit)))) : 50;
+  const rows = db.prepare(`
+    SELECT candidate.candidateId, candidate.targetType, candidate.targetId,
+      candidate.content, candidate.memoryType, candidate.importance,
+      candidate.sourceModality, candidate.sourceTurnId, candidate.extractorName,
+      candidate.extractorVersion, candidate.confidence, candidate.provenanceClass,
+      candidate.evidenceSummary, candidate.lifecycleStatus, candidate.retryCount,
+      candidate.createdAt, candidate.sourceOccurredAt, candidate.scopeType,
+      candidate.scopePersonalityId, candidate.scopeUserId,
+      CASE WHEN candidate.targetType = 'personality' THEN persona.name ELSE user.displayName END AS targetName
+    FROM memory_candidates AS candidate
+    LEFT JOIN personalities AS persona
+      ON candidate.targetType = 'personality' AND persona.id = candidate.targetId
+    LEFT JOIN users AS user
+      ON candidate.targetType = 'user' AND user.id = candidate.targetId
+    WHERE candidate.lifecycleStatus IN ('pending', 'promotion_failed')
+      AND candidate.scopeType <> 'legacy_unscoped'
+      AND (candidate.scopeUserId IS NULL OR candidate.scopeUserId = ?)
+      AND (candidate.scopePersonalityId IS NULL OR EXISTS (
+        SELECT 1 FROM personalities AS scoped_persona
+        WHERE scoped_persona.id = candidate.scopePersonalityId
+          AND scoped_persona.ownerId = ?
+      ))
+      AND ((candidate.targetType = 'user' AND candidate.targetId = ?)
+        OR (candidate.targetType = 'personality' AND persona.ownerId = ?))
+      AND (? IS NULL OR (
+        (candidate.targetType = 'personality' AND candidate.targetId = ?)
+        OR (candidate.targetType = 'user' AND (
+          (candidate.scopeType = 'user_global' AND candidate.scopePersonalityId IS NULL)
+          OR (candidate.scopeType = 'persona_user' AND candidate.scopePersonalityId = ?)
+        ))
+      ))
+    ORDER BY candidate.createdAt DESC, candidate.candidateId DESC
+    LIMIT ?
+  `).all(actor.localUserId, actor.localUserId, actor.localUserId, actor.localUserId, scopedPersonalityId, scopedPersonalityId, scopedPersonalityId, safeLimit);
+
+  return { ok: true, candidates: rows };
 }
 
 export function findDurableMemoryDuplicate(candidateId) {

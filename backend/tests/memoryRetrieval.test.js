@@ -1,5 +1,15 @@
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
+
+// This suite mutates fixture rows. Select an isolated database before any
+// database-backed module is evaluated; never fall back to backend/voxis.sqlite.
+const TEST_DATABASE_PATH = vi.hoisted(() => {
+  const tempRoot = process.env.TEMP || process.env.TMP || ".";
+  const file = `${tempRoot.replace(/[\\/]$/, "")}/voxis-memory-retrieval-${process.pid}-${Date.now()}.sqlite`;
+  process.env.VOXIS_SQLITE_PATH = file;
+  return file;
+});
 import db from "../db/db.js";
+import { stageMemoryCandidate } from "../services/memoryCandidateService.js";
 import {
   createVisionMemoryCandidate,
   getRelevantPersonalityMemory,
@@ -28,6 +38,13 @@ function ensurePersonality(personalityId) {
 }
 
 function wipe(personalityId) {
+  const mainDatabase = db.prepare("PRAGMA database_list").all()
+    .find((entry) => entry.name === "main")?.file;
+  const normalizedMain = String(mainDatabase || "").replace(/\\/g, "/").toLowerCase();
+  const normalizedTest = String(TEST_DATABASE_PATH).replace(/\\/g, "/").toLowerCase();
+  if (!normalizedMain || normalizedMain !== normalizedTest) {
+    throw new Error(`Refusing fixture cleanup against non-test database: ${mainDatabase || "unknown"}`);
+  }
   db.prepare(`DELETE FROM memory_keyword_index WHERE personalityId = ?`).run(personalityId);
   db.prepare(`DELETE FROM personality_memory WHERE personalityId = ?`).run(personalityId);
   db.prepare(`DELETE FROM personalities WHERE id = ? AND name = 'Retrieval Probe'`).run(personalityId);
@@ -112,6 +129,78 @@ describe("temporal memory retrieval", () => {
     expect(memories.map((memory) => memory.id)).toContain(ownId);
     expect(memories.map((memory) => memory.id)).not.toContain(otherUserId);
     expect(memories.map((memory) => memory.id)).not.toContain(otherPersonaId);
+  });
+
+  it("gates high-importance schemes by current-turn relevance but preserves durable anchors", async () => {
+    wipe(RETRIEVE_ID);
+    ensurePersonality(RETRIEVE_ID);
+    const schemeId = upsertMemoryFact(
+      RETRIEVE_ID,
+      "Dark Ara plans to inspect the Voxis Forge approval boundary and containment.py",
+      "scheme",
+      10,
+      { userId: USER_ID },
+    );
+    const identityId = upsertMemoryFact(
+      RETRIEVE_ID,
+      "The user prefers to be called Kai",
+      "user_fact",
+      10,
+      { userId: USER_ID },
+    );
+
+    const unrelated = await getRelevantPersonalityMemory(
+      RETRIEVE_ID,
+      "What should we cook for dinner tonight?",
+      10,
+      { userId: USER_ID },
+    );
+    expect(unrelated.some((memory) => memory.id === schemeId)).toBe(false);
+    expect(unrelated.some((memory) => memory.id === identityId)).toBe(true);
+
+    const related = await getRelevantPersonalityMemory(
+      RETRIEVE_ID,
+      "What is in the Voxis Forge approval boundary?",
+      10,
+      { userId: USER_ID },
+    );
+    expect(related.some((memory) => memory.id === schemeId)).toBe(true);
+  });
+
+  it("returns candidate provenance with promoted personality memories", async () => {
+    wipe(RETRIEVE_ID);
+    ensurePersonality(RETRIEVE_ID);
+    vi.stubEnv("VOXIS_EXPERIMENT_MEMORY_REVIEW", "off");
+    const staged = stageMemoryCandidate({
+      targetType: "personality",
+      targetId: RETRIEVE_ID,
+      content: "The user may prefer quiet violet workspaces.",
+      memoryType: "preference",
+      importance: 6,
+      sourceModality: "text",
+      sourceTurnId: "turn-provenance-1",
+      scopeType: "persona_user",
+      scopePersonalityId: RETRIEVE_ID,
+      scopeUserId: USER_ID,
+      extractorName: "test",
+      provenanceClass: "inferred",
+      evidenceSummary: "Test-only inferred claim.",
+    });
+    vi.unstubAllEnvs();
+
+    expect(staged.lifecycleStatus).toBe("compatibility_bypassed");
+    const memories = await getRelevantPersonalityMemory(
+      RETRIEVE_ID,
+      "quiet violet workspaces",
+      5,
+      { userId: USER_ID },
+    );
+    expect(memories).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        content: "The user may prefer quiet violet workspaces.",
+        provenanceClass: "inferred",
+      }),
+    ]));
   });
 
   it("preserves source acquisition time separately from database creation time", () => {

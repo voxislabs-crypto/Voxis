@@ -1,3 +1,4 @@
+import "./setupDatabase.js";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { BRIEF_SAFETY_CEILING } from "../services/responseStrategy.js";
@@ -270,7 +271,7 @@ describe("internalChatHandler", () => {
       moodUserId: 7,
       body: {
         personalityId: 7,
-        messages: [{ role: "user", content: "Can you explain photosynthesis?" }],
+        messages: [{ role: "user", content: "Do you remember what I said about photosynthesis?" }],
       },
     });
     await new Promise((resolve) => setImmediate(resolve));
@@ -353,17 +354,14 @@ describe("internalChatHandler", () => {
       usage: { total_tokens: 42 },
     });
 
-    expect(mockGetRelevantPersonalityMemory).toHaveBeenCalledWith(
-      7,
-      "Critique the harbor plan.",
-      5,
-      { userId: null },
-    );
+    expect(mockGetRelevantPersonalityMemory).not.toHaveBeenCalled();
     expect(mockAdvanceTurnMood).toHaveBeenCalledWith({
       personality: expect.objectContaining({ id: 7 }),
       userId: null,
       message: "Critique the harbor plan.",
       recentMessages: [{ role: "system", content: "You are the critic seat." }],
+      turnId: expect.any(String),
+      signal: null,
     });
     expect(mockRunUserContextTurn).toHaveBeenCalledWith({
       message: "Critique the harbor plan.",
@@ -377,7 +375,7 @@ describe("internalChatHandler", () => {
     );
     expect(mockBuildPersonaPromptPackage).toHaveBeenCalledWith(
       expect.objectContaining({ id: 7 }),
-      [{ content: "likes rain", importance: 5 }],
+      [],
       "Critique the harbor plan.",
       expect.objectContaining({
         currentMoodLabel: "calm",
@@ -394,7 +392,7 @@ describe("internalChatHandler", () => {
     );
 
     const [llmMessages, options] = mockGenerateChatCompletionWithMeta.mock.calls[0];
-    expect(options).toEqual({ temperature: 0.4, maxTokens: BRIEF_SAFETY_CEILING });
+    expect(options).toEqual({ temperature: 0.4, maxTokens: BRIEF_SAFETY_CEILING, signal: null });
     expect(llmMessages.map((message) => message.role)).toEqual([
       "system",
       "system",
@@ -426,7 +424,7 @@ describe("internalChatHandler", () => {
       moodUserId: 7,
       body: {
         personalityId: 7,
-        messages: [{ role: "user", content: "Tell me about the mug." }],
+        messages: [{ role: "user", content: "What is in the picture with the mug?" }],
       },
     }, res, vi.fn());
 
@@ -434,7 +432,7 @@ describe("internalChatHandler", () => {
       7,
       7,
       {
-        currentTopics: "Tell me about the mug.",
+        currentTopics: "What is in the picture with the mug?",
         openLoopHints: [],
         goals: undefined,
         memoryFacts: [{ content: "likes rain", importance: 5 }],
@@ -663,6 +661,8 @@ describe("internalChatHandler", () => {
       userId: 7,
       message: "That plan is a mess.",
       recentMessages: [{ role: "assistant", content: "Earlier note." }],
+      turnId: expect.any(String),
+      signal: null,
     });
     expect(mockMoodToPromptFragment).toHaveBeenCalledWith(
       { valence: -0.4, arousal: 0.6, dominance: 0.2 },
@@ -688,7 +688,7 @@ describe("internalChatHandler", () => {
     );
     expect(mockBuildPersonaPromptPackage).toHaveBeenCalledWith(
       expect.objectContaining({ id: 7 }),
-      [{ content: "likes rain", importance: 5 }],
+      [],
       "That plan is a mess.",
       expect.objectContaining({
         currentMoodLabel: "annoyed",
@@ -704,6 +704,7 @@ describe("internalChatHandler", () => {
     expect(mockGenerateChatCompletionWithMeta.mock.calls[0][1]).toEqual({
       temperature: 0.85,
       maxTokens: null,
+      signal: null,
     });
     expect(res.body).not.toHaveProperty("userContext");
     expect(res.body).not.toHaveProperty("responseStrategy");
@@ -756,6 +757,7 @@ describe("internalChatHandler", () => {
     expect(mockGenerateChatCompletionWithMeta.mock.calls[0][1]).toEqual({
       temperature: 0.85,
       maxTokens: BRIEF_SAFETY_CEILING,
+      signal: null,
     });
     expect(res.body).not.toHaveProperty("responseStrategy");
   });
@@ -788,6 +790,7 @@ describe("internalChatHandler", () => {
     expect(mockGenerateChatCompletionWithMeta.mock.calls[0][1]).toEqual({
       temperature: 0.85,
       maxTokens: null,
+      signal: null,
     });
   });
 

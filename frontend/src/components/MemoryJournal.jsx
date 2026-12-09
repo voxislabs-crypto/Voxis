@@ -594,6 +594,12 @@ function MemoryRow({ fact, onSave, onDelete, isConflicting, onQuickPatch }) {
 export default function MemoryJournal({ personality }) {
   const authFetch = useAuthFetch();
   const [facts, setFacts] = useState([]);
+  const [reviewCandidates, setReviewCandidates] = useState([]);
+  const [reviewLoading, setReviewLoading] = useState(false);
+  const [reviewBusyId, setReviewBusyId] = useState("");
+  const [legacyAudit, setLegacyAudit] = useState({ summary: null, records: [] });
+  const [auditLoading, setAuditLoading] = useState(false);
+  const [legacyBusyId, setLegacyBusyId] = useState("");
   const [loading, setLoading] = useState(false);
   const [backfilling, setBackfilling] = useState(false);
   const [statusMsg, setStatusMsg] = useState("");
@@ -609,6 +615,33 @@ export default function MemoryJournal({ personality }) {
       const res = await authFetch(`/personality/${personality.id}/memory`);
       const data = await res.json();
       setFacts(Array.isArray(data) ? data : []);
+      setReviewLoading(true);
+      try {
+        const reviewResponse = await authFetch(`/memory-candidates?personalityId=${personality.id}&limit=50`);
+        if (!reviewResponse.ok) throw new Error("Candidate review request failed.");
+        const reviewData = await reviewResponse.json();
+        setReviewCandidates(Array.isArray(reviewData.candidates) ? reviewData.candidates : []);
+      } catch {
+        setReviewCandidates([]);
+        setStatusMsg("Memory loaded, but pending review candidates could not be loaded.");
+      } finally {
+        setReviewLoading(false);
+      }
+      setAuditLoading(true);
+      try {
+        const auditResponse = await authFetch(`/memory-scope-audit?personalityId=${personality.id}&limit=100`);
+        if (!auditResponse.ok) throw new Error("Legacy scope audit request failed.");
+        const auditData = await auditResponse.json();
+        setLegacyAudit({
+          summary: auditData.summary || null,
+          records: Array.isArray(auditData.records) ? auditData.records : [],
+        });
+      } catch {
+        setLegacyAudit({ summary: null, records: [] });
+        setStatusMsg("Memory loaded, but the legacy scope audit could not be loaded.");
+      } finally {
+        setAuditLoading(false);
+      }
     } catch {
       setStatusMsg("Failed to load memory facts.");
     } finally {
@@ -619,6 +652,63 @@ export default function MemoryJournal({ personality }) {
   useEffect(() => {
     load();
   }, [load]);
+
+  async function handleReviewCandidate(candidateId, decision) {
+    setReviewBusyId(candidateId);
+    try {
+      const response = await authFetch(`/memory-candidates/${encodeURIComponent(candidateId)}/${decision}`, {
+        method: "POST",
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || `Could not ${decision} candidate.`);
+      await load();
+      setStatusMsg(decision === "approve" ? "Candidate approved and promoted to durable memory." : "Candidate rejected.");
+    } catch (error) {
+      setStatusMsg(error.message || `Could not ${decision} candidate.`);
+    } finally {
+      setReviewBusyId("");
+    }
+  }
+
+  async function handleReassignLegacyMemory(record, scopeType) {
+    if (!record || legacyBusyId) return;
+    const scopeDescription = scopeType === "user_global"
+      ? "global user memory, available across your personas"
+      : "this persona's private memory scope";
+    const confirmed = window.confirm(
+      `Assign this legacy memory to ${scopeDescription}? Its original scope is unknown, and this action records your explicit choice.`,
+    );
+    if (!confirmed) return;
+    const operationId = `${record.recordType}:${record.recordId}`;
+    const payload = { scopeType };
+    if (record.recordType === "user_memory" && scopeType === "persona_user") {
+      payload.personalityId = Number(personality.id);
+    }
+
+    setLegacyBusyId(operationId);
+    try {
+      const response = await authFetch(
+        `/memory-scope-audit/${encodeURIComponent(record.recordType)}/${encodeURIComponent(record.recordId)}/reassign`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        },
+      );
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || "Memory scope reassignment failed.");
+      await load();
+      setStatusMsg(
+        record.recordType === "user_memory" && scopeType === "user_global"
+          ? "User memory assigned to your global user scope."
+          : "Memory assigned to this persona for your account.",
+      );
+    } catch (error) {
+      setStatusMsg(error.message || "Memory scope reassignment failed.");
+    } finally {
+      setLegacyBusyId("");
+    }
+  }
 
   async function handleSave(id, draft) {
     try {
@@ -819,6 +909,130 @@ export default function MemoryJournal({ personality }) {
       </p>
 
       {statusMsg && <p className="journal-status">{statusMsg}</p>}
+
+      <section style={{ margin: "12px 0 18px", padding: 14, border: "1px solid rgba(128, 170, 220, 0.2)", borderRadius: 12, background: "rgba(8, 18, 34, 0.58)" }}>
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, marginBottom: 10 }}>
+          <div>
+            <h3 style={{ margin: 0, fontSize: "0.9rem", color: "#b8dfff", letterSpacing: "0.04em", textTransform: "uppercase" }}>Memory candidates awaiting review</h3>
+            <p style={{ margin: "4px 0 0", color: "var(--muted)", fontSize: "0.78rem" }}>These claims are not durable memories until you approve them. Inferred claims remain below anchor importance.</p>
+          </div>
+          <span className="importance-badge">{reviewCandidates.length} pending</span>
+        </div>
+        {reviewLoading ? (
+          <p className="empty-journal">Loading review queue…</p>
+        ) : reviewCandidates.length === 0 ? (
+          <p className="empty-journal">No scoped candidates need review for this persona.</p>
+        ) : (
+          <div style={{ display: "grid", gap: 9 }}>
+            {reviewCandidates.map((candidate) => (
+              <article key={candidate.candidateId} style={{ padding: 12, borderRadius: 9, border: "1px solid rgba(130, 170, 210, 0.16)", background: "rgba(3, 10, 22, 0.56)" }}>
+                <div className="memory-meta">
+                  <span className="memory-type-badge" style={{ background: TYPE_COLORS[candidate.memoryType] || TYPE_COLORS.fact }}>{String(candidate.memoryType || "note").replace(/_/g, " ")}</span>
+                  <span className="importance-badge">{candidate.targetType === "user" ? "user memory" : "persona memory"}</span>
+                  <span className="importance-badge">requested importance {candidate.importance}</span>
+                  <span className="importance-badge">{candidate.provenanceClass || "unknown"}</span>
+                  <span className="importance-badge">{candidate.sourceModality || "unknown"} source</span>
+                  {candidate.lifecycleStatus === "promotion_failed" && <span className="conflict-badge">promotion retry</span>}
+                </div>
+                <p className="memory-content" style={{ margin: "8px 0" }}>{candidate.content}</p>
+                {candidate.evidenceSummary && <p style={{ margin: "4px 0 8px", color: "var(--muted)", fontSize: "0.8rem" }}>Evidence: {candidate.evidenceSummary}</p>}
+                <p className="memory-date" style={{ margin: "0 0 10px" }}>
+                  Extractor: {candidate.extractorName || "unknown"} · Confidence: {candidate.confidence == null ? "not supplied" : Number(candidate.confidence).toFixed(2)}
+                  {candidate.createdAt ? ` · Staged ${formatDate(candidate.createdAt)}` : ""}
+                </p>
+                <div className="memory-actions" style={{ justifyContent: "flex-end" }}>
+                  <button type="button" className="btn-icon danger" disabled={reviewBusyId === candidate.candidateId} onClick={() => void handleReviewCandidate(candidate.candidateId, "reject")}>
+                    {reviewBusyId === candidate.candidateId ? "Working…" : "Reject"}
+                  </button>
+                  <button type="button" className="btn-save" disabled={Boolean(reviewBusyId)} onClick={() => void handleReviewCandidate(candidate.candidateId, "approve")}>
+                    Approve memory
+                  </button>
+                </div>
+              </article>
+            ))}
+          </div>
+        )}
+      </section>
+
+      <section style={{ margin: "12px 0 18px", padding: 14, border: "1px solid rgba(230, 166, 75, 0.28)", borderRadius: 12, background: "rgba(38, 25, 9, 0.22)" }}>
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, marginBottom: 8 }}>
+          <div>
+            <h3 style={{ margin: 0, fontSize: "0.9rem", color: "#e8c58f", letterSpacing: "0.04em", textTransform: "uppercase" }}>Legacy scope quarantine</h3>
+            <p style={{ margin: "4px 0 0", color: "var(--muted)", fontSize: "0.78rem" }}>Read-only inventory. Ownership evidence is not proof of the original memory scope; nothing here is reassigned automatically.</p>
+          </div>
+          <span className="importance-badge">{legacyAudit.records.length} shown</span>
+        </div>
+        {auditLoading ? (
+          <p className="empty-journal">Inspecting legacy records…</p>
+        ) : !legacyAudit.summary ? (
+          <p className="empty-journal">Legacy scope inventory is unavailable.</p>
+        ) : (
+          <>
+            <p style={{ margin: "0 0 10px", color: "var(--muted)", fontSize: "0.78rem" }}>
+              Persona records: {legacyAudit.summary.personalityMemoryCount} · Candidate ledger rows: {legacyAudit.summary.candidateCount} · Your user-memory records with unknown persona/global scope: {legacyAudit.summary.userMemoryCount}
+            </p>
+            {legacyAudit.records.length === 0 ? (
+              <p className="empty-journal">No legacy-unscoped records were found for this persona.</p>
+            ) : (
+              <div style={{ display: "grid", gap: 8 }}>
+                {legacyAudit.records.map((record) => (
+                  <article key={`${record.recordType}:${record.recordId}`} style={{ padding: 10, borderRadius: 9, border: "1px solid rgba(230, 166, 75, 0.18)", background: "rgba(5, 10, 18, 0.48)" }}>
+                    <div className="memory-meta">
+                      <span className="importance-badge">{record.recordType.replace(/_/g, " ")}</span>
+                      <span className="importance-badge">{String(record.memoryType || "note").replace(/_/g, " ")}</span>
+                      {record.importance != null && <span className="importance-badge">importance {record.importance}</span>}
+                      {record.lifecycleStatus && <span className="importance-badge">{record.lifecycleStatus.replace(/_/g, " ")}</span>}
+                      {record.provenanceClass && <span className="importance-badge">{record.provenanceClass}</span>}
+                    </div>
+                    <p className="memory-content" style={{ margin: "7px 0" }}>{record.content}</p>
+                    <p style={{ margin: 0, color: "#d9b982", fontSize: "0.76rem" }}>{record.ambiguity}</p>
+                    {record.evidenceSummary && <p style={{ margin: "4px 0 0", color: "var(--muted)", fontSize: "0.76rem" }}>Recorded evidence: {record.evidenceSummary}</p>}
+                    {record.recordType === "personality_memory" && (
+                      <div className="memory-actions" style={{ justifyContent: "flex-end", marginTop: 10 }}>
+                        <button
+                          type="button"
+                          className="btn-save"
+                          disabled={Boolean(legacyBusyId)}
+                          onClick={() => void handleReassignLegacyMemory(record, "persona_user")}
+                        >
+                          {legacyBusyId === `${record.recordType}:${record.recordId}` ? "Assigning…" : "Assign to this persona"}
+                        </button>
+                      </div>
+                    )}
+                    {record.recordType === "user_memory" && (
+                      <div className="memory-actions" style={{ justifyContent: "flex-end", marginTop: 10, flexWrap: "wrap" }}>
+                        <button
+                          type="button"
+                          className="btn-icon"
+                          disabled={Boolean(legacyBusyId)}
+                          onClick={() => void handleReassignLegacyMemory(record, "user_global")}
+                        >
+                          {legacyBusyId === `${record.recordType}:${record.recordId}` ? "Assigning…" : "Global user memory"}
+                        </button>
+                        <button
+                          type="button"
+                          className="btn-save"
+                          disabled={Boolean(legacyBusyId)}
+                          onClick={() => void handleReassignLegacyMemory(record, "persona_user")}
+                        >
+                          This persona only
+                        </button>
+                      </div>
+                    )}
+                    {record.recordType === "memory_candidate" && (
+                      <p style={{ margin: "8px 0 0", color: "#d9b982", fontSize: "0.76rem" }}>
+                        {record.promotedMemoryId
+                          ? "Candidate provenance follows its durable memory when you assign that memory above."
+                          : "No durable memory was promoted. This candidate remains quarantined and cannot be reassigned here."}
+                      </p>
+                    )}
+                  </article>
+                ))}
+              </div>
+            )}
+          </>
+        )}
+      </section>
 
       {conflictScan.conflicts.length > 0 && (
         <div className="conflict-panel">

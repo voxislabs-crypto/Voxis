@@ -1,5 +1,20 @@
 import { describe, expect, it } from "vitest";
-import { shouldRetrieveVisualMemory } from "../services/retrievalIntentService.js";
+import { shouldRetrieveLongTermMemory, shouldRetrieveVisualMemory } from "../services/retrievalIntentService.js";
+
+describe("long-term memory retrieval intent", () => {
+  it("retrieves for explicit recall, continuity, project, and preference references", () => {
+    expect(shouldRetrieveLongTermMemory("Do you remember what we decided last time?")).toBe(true);
+    expect(shouldRetrieveLongTermMemory("Let's continue my Voxis project.")).toBe(true);
+    expect(shouldRetrieveLongTermMemory("What are my preferences?")).toBe(true);
+    expect(shouldRetrieveLongTermMemory("Call me Jordan.")).toBe(true);
+  });
+
+  it("skips ordinary informational and casual turns", () => {
+    expect(shouldRetrieveLongTermMemory("What is the boiling point of water?")).toBe(false);
+    expect(shouldRetrieveLongTermMemory("Tell me a joke.")).toBe(false);
+    expect(shouldRetrieveLongTermMemory("How are you doing?")).toBe(false);
+  });
+});
 
 describe("visual memory retrieval intent", () => {
   it("retrieves observations for image and appearance questions", () => {

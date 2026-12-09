@@ -96,7 +96,13 @@ function listUserMemoryRows(userId, personalityId = null) {
   if (!Number.isInteger(scopedPersonalityId) || scopedPersonalityId <= 0) {
     return db.prepare(
       `SELECT id, userId, memoryType, content, importance, embedding, embeddingModel,
-              createdAt, updatedAt, scopeType, scopePersonalityId, sourceOccurredAt
+              createdAt, updatedAt, scopeType, scopePersonalityId,
+              (SELECT candidate.provenanceClass FROM memory_candidates AS candidate
+               WHERE candidate.targetType = 'user'
+                 AND candidate.targetId = user_memory.userId
+                 AND candidate.promotedMemoryId = user_memory.id
+               ORDER BY candidate.createdAt DESC LIMIT 1) AS provenanceClass,
+              sourceOccurredAt
        FROM user_memory
        WHERE userId = ?
        ORDER BY importance DESC, id DESC`,
@@ -104,7 +110,13 @@ function listUserMemoryRows(userId, personalityId = null) {
   }
   return db.prepare(
     `SELECT id, userId, memoryType, content, importance, embedding, embeddingModel,
-            createdAt, updatedAt, scopeType, scopePersonalityId, sourceOccurredAt
+            createdAt, updatedAt, scopeType, scopePersonalityId,
+              (SELECT candidate.provenanceClass FROM memory_candidates AS candidate
+               WHERE candidate.targetType = 'user'
+                 AND candidate.targetId = user_memory.userId
+                 AND candidate.promotedMemoryId = user_memory.id
+               ORDER BY candidate.createdAt DESC LIMIT 1) AS provenanceClass,
+              sourceOccurredAt
      FROM user_memory
      WHERE userId = ?
        AND (scopeType = 'user_global'

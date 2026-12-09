@@ -7,6 +7,17 @@ vi.mock("../db/db.js", async () => {
       id INTEGER PRIMARY KEY, personalityId INTEGER, role TEXT, content TEXT,
       userId INTEGER, mode TEXT, deliveryStatus TEXT
     );
+    CREATE TABLE canonical_turns (
+      turnId TEXT PRIMARY KEY, ownerId INTEGER, personalityId INTEGER NOT NULL,
+      channel TEXT NOT NULL, lifecycle TEXT NOT NULL, deliveryLifecycle TEXT NOT NULL DEFAULT 'pending',
+      createdAt TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, acceptedAt TEXT, preparedAt TEXT,
+      generatingAt TEXT, terminalAt TEXT, snapshot TEXT NOT NULL DEFAULT '{}',
+      terminalReason TEXT NOT NULL DEFAULT '', updatedAt TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+    CREATE TABLE canonical_turn_events (
+      id INTEGER PRIMARY KEY, turnId TEXT NOT NULL, fromState TEXT, toState TEXT NOT NULL,
+      occurredAt TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, detail TEXT NOT NULL DEFAULT ''
+    );
     CREATE TABLE voice_delivery_turns (
       turnId TEXT PRIMARY KEY, ownerId INTEGER, personalityId INTEGER, userMessageId INTEGER,
       assistantMessageId INTEGER, segments TEXT NOT NULL DEFAULT '[]',
@@ -27,12 +38,13 @@ const prepared = {
   memoryFacts: [], moodUserId: 7, advanceMood: true,
   canonicalTurn: { turn: { turnId: "turn-1" } },
   moodState: { valence: 0.2, arousal: 0.3, dominance: 0.4, affectUpdatedAt: "2026-12-07T06:00:00.000Z" },
+  sourceOccurredAt: "2026-12-07T06:00:00.000Z",
 };
 const messages = () => db.prepare("SELECT role, content, deliveryStatus FROM chat_messages ORDER BY id").all();
 const turnStatus = () => db.prepare("SELECT turnStatus, prepared, generatedText FROM voice_delivery_turns WHERE turnId = 'turn-1'").get();
 
 beforeEach(() => {
-  db.exec("DELETE FROM voice_delivery_turns; DELETE FROM chat_messages;");
+  db.exec("DELETE FROM canonical_turn_events; DELETE FROM canonical_turns; DELETE FROM voice_delivery_turns; DELETE FROM chat_messages;");
   store.start({ ...delivery, prepared });
 });
 
@@ -41,8 +53,10 @@ describe("voice delivery history", () => {
     const persisted = JSON.parse(turnStatus().prepared);
     expect(persisted.canonicalTurn.turn.turnId).toBe("turn-1");
     expect(persisted.sourceTurnId).toBe("turn-1");
+    expect(persisted.sourceOccurredAt).toBe("2026-12-07T06:00:00.000Z");
     expect(persisted.affectSnapshot).toMatchObject({ valence: 0.2, arousal: 0.3, dominance: 0.4 });
     expect(persisted.moodState).toMatchObject({ valence: 0.2, arousal: 0.3, dominance: 0.4 });
+    expect(db.prepare("SELECT lifecycle FROM canonical_turns WHERE turnId = 'turn-1'").get().lifecycle).toBe("generating");
   });
 
   it("returns the retained turn identity and affect after acknowledged delivery completes", () => {
@@ -51,6 +65,7 @@ describe("voice delivery history", () => {
     const completed = store.generationComplete({ ...delivery, text: "Done." });
     expect(completed.prepared.canonicalTurn.turn.turnId).toBe("turn-1");
     expect(completed.prepared.sourceTurnId).toBe("turn-1");
+    expect(completed.prepared.sourceOccurredAt).toBe("2026-12-07T06:00:00.000Z");
     expect(completed.prepared.affectSnapshot).toMatchObject({ valence: 0.2, arousal: 0.3, dominance: 0.4 });
     expect(completed.prepared.moodState).toMatchObject({ valence: 0.2, arousal: 0.3, dominance: 0.4 });
   });
@@ -73,6 +88,8 @@ describe("voice delivery history", () => {
       role: "assistant", content: "First sentence. Second sentence.", deliveryStatus: "complete",
     });
     expect(turnStatus().turnStatus).toBe("completed");
+    expect(db.prepare("SELECT lifecycle, deliveryLifecycle FROM canonical_turns WHERE turnId = 'turn-1'").get())
+      .toEqual({ lifecycle: "completed", deliveryLifecycle: "completed" });
     expect(store.acknowledge({ ...delivery, index: 1 }).completed).toBeNull();
   });
 
@@ -101,11 +118,29 @@ describe("voice delivery history", () => {
     expect(messages()[1].deliveryStatus).toBe("complete");
   });
 
+  it("records a stage-labelled failure reason without exposing provider credentials", () => {
+    expect(store.setStatus({
+      ...delivery,
+      status: "failed",
+      stage: "tts",
+      reason: "Provider rejected request with Bearer secret-token-value",
+    })).toBe(true);
+
+    const turn = db.prepare("SELECT lifecycle, terminalReason FROM canonical_turns WHERE turnId = 'turn-1'").get();
+    const event = db.prepare("SELECT detail FROM canonical_turn_events WHERE turnId = 'turn-1' ORDER BY id DESC LIMIT 1").get();
+    expect(turn.lifecycle).toBe("failed");
+    expect(turn.terminalReason).toBe("tts: Provider rejected request with Bearer [redacted]");
+    expect(event.detail).toBe(turn.terminalReason);
+    expect(event.detail).not.toContain("secret-token-value");
+  });
+
   it("keeps accepted input when generation is cancelled before any audio is acknowledged", () => {
     store.addSegment({ ...delivery, index: 0, text: "Not heard." });
     expect(messages()).toEqual([{ role: "user", content: "Hello", deliveryStatus: "accepted" }]);
     expect(store.setStatus({ ...delivery, status: "interrupted" })).toBe(true);
     expect(turnStatus().turnStatus).toBe("interrupted");
+    expect(db.prepare("SELECT lifecycle, deliveryLifecycle FROM canonical_turns WHERE turnId = 'turn-1'").get())
+      .toEqual({ lifecycle: "aborted", deliveryLifecycle: "interrupted" });
     expect(JSON.parse(turnStatus().prepared).transcriptStatus).toBe("final");
   });
 

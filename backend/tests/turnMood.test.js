@@ -91,6 +91,24 @@ describe("turn mood source", () => {
     expect(withSpeechMood(personality(), userId).moodState.valence).toBeCloseTo(stepped.newMood.valence);
   });
 
+  it("propagates turn cancellation through the shared mood wrapper before persistence", async () => {
+    ensureFixture();
+    const before = storedRowMood();
+    const abortController = new AbortController();
+    abortController.abort(new Error("turn cancelled"));
+
+    await expect(advanceTurnMood({
+      personality: personality(),
+      userId: null,
+      message: "Tell me about the weather.",
+      recentMessages: [],
+      turnId: "cancelled-mood-turn",
+      signal: abortController.signal,
+    })).rejects.toBeDefined();
+
+    expect(storedRowMood()).toEqual(before);
+  });
+
   it("advances the personality row when no user id is present", async () => {
     ensureFixture();
     const stepped = await advanceTurnMood({

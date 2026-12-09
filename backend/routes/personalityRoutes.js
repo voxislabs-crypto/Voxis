@@ -61,6 +61,12 @@ import {
   deleteRvcPackHandler,
 } from "../controllers/voiceCloneController.js";
 import { requireAuth } from "../middleware/requireAuth.js";
+import {
+  approveMemoryCandidateHandler,
+  listMemoryCandidatesHandler,
+  rejectMemoryCandidateHandler,
+} from "../controllers/memoryCandidateController.js";
+import { listLegacyMemoryScopeAuditHandler, reassignLegacyMemoryScopeHandler } from "../controllers/memoryScopeAuditController.js";
 
 const router = Router();
 
@@ -87,6 +93,11 @@ router.get("/personality/:id/memory", requireAuth, listMemoryHandler);
 router.post("/personality/:id/memory/backfill", requireAuth, backfillMemoryEmbeddingsHandler);
 router.put("/memory/:memoryId", requireAuth, updateMemoryHandler);
 router.delete("/memory/:memoryId", requireAuth, deleteMemoryHandler);
+router.get("/memory-candidates", requireAuth, listMemoryCandidatesHandler);
+router.get("/memory-scope-audit", requireAuth, listLegacyMemoryScopeAuditHandler);
+router.post("/memory-scope-audit/:recordType/:recordId/reassign", requireAuth, reassignLegacyMemoryScopeHandler);
+router.post("/memory-candidates/:candidateId/approve", requireAuth, approveMemoryCandidateHandler);
+router.post("/memory-candidates/:candidateId/reject", requireAuth, rejectMemoryCandidateHandler);
 router.get("/personality/:id/preferences", requireAuth, listPersonaPreferencesHandler);
 router.post("/personality/:id/preferences", requireAuth, createPersonaPreferenceHandler);
 router.put("/personality-preference/:prefId", requireAuth, updatePersonaPreferenceHandler);

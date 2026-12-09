@@ -198,6 +198,35 @@ export function setVisionObservationRelevance(id, userId, personalityId, {
   return { ...existing, relevanceScore, relevanceReason: relevance.reason, record };
 }
 
+export function listExpiredVisionObservationRecords(now = Date.now(), limit = 100) {
+  const nowIso = new Date(now).toISOString();
+  const boundedLimit = Math.min(500, Math.max(1, Number.parseInt(limit, 10) || 100));
+  return db.prepare(
+    `SELECT id, userId, personalityId, mediaId, expiresAt
+     FROM vision_observation_records
+     WHERE expiresAt IS NOT NULL AND datetime(expiresAt) <= datetime(?)
+     ORDER BY expiresAt ASC, id ASC
+     LIMIT ?`,
+  ).all(nowIso, boundedLimit);
+}
+
+export function listExpiredVisionMedia(now = Date.now(), limit = 100) {
+  const nowIso = new Date(now).toISOString();
+  const boundedLimit = Math.min(500, Math.max(1, Number.parseInt(limit, 10) || 100));
+  return db.prepare(
+    `SELECT id, userId, personalityId, relativePath, expiresAt
+     FROM vision_media
+     WHERE expiresAt IS NOT NULL AND datetime(expiresAt) <= datetime(?)
+       AND NOT EXISTS (
+         SELECT 1 FROM vision_observation_records AS observation
+         WHERE observation.mediaId = vision_media.id
+           AND (observation.expiresAt IS NULL OR datetime(observation.expiresAt) > datetime(?))
+       )
+     ORDER BY expiresAt ASC, id ASC
+     LIMIT ?`,
+  ).all(nowIso, nowIso, boundedLimit);
+}
+
 export function deleteVisionObservationRecord(id, userId, personalityId) {
   const ownerId = validId(userId);
   const personaId = validId(personalityId);

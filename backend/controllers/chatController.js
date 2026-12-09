@@ -29,6 +29,7 @@ import {
   getLatestModeForUserPersonality,
   embedChatMessageAsync,
 } from "../models/chatModel.js";
+import { canonicalTurnStore } from "../models/canonicalTurnModel.js";
 import {
   backfillMissingMemoryEmbeddings,
 } from "../models/memoryModel.js";
@@ -53,6 +54,12 @@ import {
   buildEmotionalRepairPrompt,
 } from "../services/moodEngine.js";
 import { advanceTurnMood, stepAndPersistTurnMood } from "../services/turnMood.js";
+import {
+  initEngagementState,
+  classifyEngagementSignal,
+  stepEngagement,
+  engagementToPromptFragment,
+} from "../services/relationalEngagement.js";
 import {
   buildScientistEvidencePrompt,
   buildModePolicyPrompt,
@@ -657,9 +664,17 @@ function buildBrainEvent(stage, data = {}) {
   return { timestamp: Date.now(), stage, ...data };
 }
 
-function createChatStream(res, enabled) {
+function createChatStream(req, res, enabled) {
   let opened = false;
   let closed = false;
+  let disconnected = false;
+  const abortController = new AbortController();
+  const abortForDisconnect = () => {
+    if (res.writableEnded || abortController.signal.aborted) return;
+    disconnected = true;
+    closed = true;
+    abortController.abort(new Error("Client disconnected before the turn completed."));
+  };
 
   const formatEvent = (name, payload = {}) => {
     const normalizedName = String(name || "message").trim() || "message";
@@ -684,12 +699,16 @@ function createChatStream(res, enabled) {
     opened = true;
   };
 
-  res.on("close", () => {
-    closed = true;
-  });
+  res.on("close", abortForDisconnect);
+  req?.on?.("aborted", abortForDisconnect);
+
 
   return {
     enabled,
+    signal: abortController.signal,
+    isDisconnected() {
+      return disconnected || abortController.signal.aborted;
+    },
     write(type, payload = {}) {
       if (!enabled || closed || res.writableEnded) {
         return;
@@ -741,8 +760,10 @@ async function generateReplyWithRecovery({
   maxTokens = null,
   driveSection = "",
   turnPerformance = null,
+  signal = null,
 }) {
   try {
+    if (signal?.aborted) throw Object.assign(new Error("Generation aborted."), { name: "AbortError", isAbort: true });
     if (stream.enabled) {
       const generation = await generateChatCompletionStreamWithMeta(messages, async (delta, accumulated) => {
         turnPerformance?.markFirstToken();
@@ -762,7 +783,7 @@ async function generateReplyWithRecovery({
           debug: streamedDebugData,
           usage: liveUsage,
         });
-      }, { maxTokens });
+      }, { maxTokens, signal });
 
       const usage = buildUsageSnapshot({
         model: generation.model,
@@ -786,7 +807,7 @@ async function generateReplyWithRecovery({
       };
     }
 
-    const generation = await generateChatCompletionWithMeta(messages, { maxTokens });
+    const generation = await generateChatCompletionWithMeta(messages, { maxTokens, signal });
     const usage = buildUsageSnapshot({
       model: generation.model,
       contextWindow,
@@ -931,10 +952,12 @@ async function generateReplyWithRecovery({
 }
 
 export async function chatHandler(req, res, next) {
-  const stream = createChatStream(res, req.body.streamDebug === true);
+  const stream = createChatStream(req, res, req.body.streamDebug === true);
   const streamBrain = req.body.streamBrain === true;
   let turnPerformance = null;
   let turnOutcome = "success";
+  let activeTurnId = null;
+  let activeTurnOwnerId = null;
 
   try {
     const rawPersonalityId = req.body.personalityId;
@@ -1069,7 +1092,20 @@ export async function chatHandler(req, res, next) {
       }
     }
 
-    const userScopedId = Number.isInteger(Number(policy.userId)) ? Number(policy.userId) : null;
+    const normalizedUserId = Number(policy.userId);
+    const userScopedId = Number.isInteger(normalizedUserId) && normalizedUserId > 0 ? normalizedUserId : null;
+    const acceptedTurn = canonicalTurnStore.create({
+      turnId: canonicalTurnId,
+      ownerId: userScopedId,
+      personalityId: recordPersonalityId,
+      channel: "text",
+      acceptedAt: sourceOccurredAt,
+    });
+    if (!acceptedTurn.created) {
+      return res.status(409).json({ error: "This turn id has already been accepted.", turnId: canonicalTurnId });
+    }
+    activeTurnId = canonicalTurnId;
+    activeTurnOwnerId = userScopedId;
     const lockedMode = userScopedId
       ? getLatestModeForUserPersonality(userScopedId, personalityId)
       : null;
@@ -1125,6 +1161,8 @@ export async function chatHandler(req, res, next) {
             moodBaseline,
             perUserMood,
             preferenceDelta: null,
+            turnId: canonicalTurnId,
+            signal: stream.signal,
           });
           turnPerformance.record(
             "moodAppraisal",
@@ -1167,6 +1205,17 @@ export async function chatHandler(req, res, next) {
           mode: policy.activeMode,
         });
 
+        canonicalTurnStore.transition({
+          turnId: canonicalTurnId,
+          ownerId: userScopedId,
+          nextState: "generating",
+        });
+        canonicalTurnStore.transition({
+          turnId: canonicalTurnId,
+          ownerId: userScopedId,
+          nextState: "completed",
+          deliveryLifecycle: "completed",
+        });
         return res.json({
           reply: safeReply,
           isAI: true,
@@ -1222,6 +1271,8 @@ export async function chatHandler(req, res, next) {
       moodBaseline,
       perUserMood,
       preferenceDelta,
+      turnId: canonicalTurnId,
+      signal: stream.signal,
     });
     const moodStep = steppedMood.moodStep;
     const newMood = steppedMood.newMood;
@@ -1399,11 +1450,10 @@ export async function chatHandler(req, res, next) {
     });
     streamedDebugData.responseStrategy = responseStrategy;
 
-    const canonicalTurn = isVoxisGuide
-      ? null
-      : createCanonicalTextTurnSnapshot({
+    const canonicalTurn = createCanonicalTextTurnSnapshot({
+
         turnId: canonicalTurnId,
-        personalityId,
+        personalityId: recordPersonalityId,
         userId: userScopedId,
         acceptedAt: sourceOccurredAt,
         preparedAt: new Date().toISOString(),
@@ -1428,6 +1478,13 @@ export async function chatHandler(req, res, next) {
         cognition: { interactionCore, responseStrategy },
         capabilities: { visionQuestion: interactionCore?.interactionPolicy?.allowVisionQuestion },
       });
+    const snapshotUpdate = canonicalTurnStore.transition({
+      turnId: canonicalTurnId,
+      ownerId: userScopedId,
+      nextState: "accepted",
+      snapshot: canonicalTurn,
+    });
+    if (!snapshotUpdate.ok) throw new Error(snapshotUpdate.error || "Could not persist canonical turn context.");
     req.onCanonicalTurn?.(canonicalTurn);
 
     let promptPackage;
@@ -1648,6 +1705,21 @@ export async function chatHandler(req, res, next) {
       messages.push({ role: "system", content: moodFragment });
     }
 
+    // Relational engagement (interest / apathy) — orthogonal to mood.
+    if (!isVoxisGuide && typeof message === "string") {
+      const signal = classifyEngagementSignal(message, personality);
+      const prior = personality?.relationalEngagement || {};
+      const engagement = stepEngagement(initEngagementState(personality, prior), {
+        signal,
+        personality,
+      });
+      const engagementFragment = engagementToPromptFragment(engagement);
+      if (engagementFragment) {
+        messages.push({ role: "system", content: engagementFragment });
+      }
+      personality.relationalEngagement = engagement;
+    }
+
     // Residual note uses the history loaded before this turn was appended, so
     // it describes an edge already carried, and only for signed-in per-user mood.
     const residualNote = perUserMood && !isVoxisGuide
@@ -1787,6 +1859,17 @@ export async function chatHandler(req, res, next) {
       }));
     }
 
+    const generationTransition = canonicalTurnStore.transition({
+      turnId: canonicalTurnId,
+      ownerId: userScopedId,
+      nextState: "generating",
+    });
+    if (!generationTransition.ok) throw new Error(generationTransition.error || "Could not start canonical turn generation.");
+    if (stream.signal.aborted) {
+      const abortError = new Error("Client disconnected before generation.");
+      abortError.name = "AbortError";
+      throw abortError;
+    }
     const generationStartedAt = performance.now();
     turnPerformance.markContextPrepared();
     const generation = await generateReplyWithRecovery({
@@ -1805,7 +1888,13 @@ export async function chatHandler(req, res, next) {
       maxTokens: responseStrategy?.maxTokensHint ?? null,
       driveSection,
       turnPerformance,
+      signal: stream.signal,
     });
+    if (stream.signal.aborted) {
+      const abortError = new Error("Client disconnected during generation.");
+      abortError.name = "AbortError";
+      throw abortError;
+    }
     streamedDebugData.flags = {
       ...streamedDebugData.flags,
       providerTurnMs: Math.round(performance.now() - generationStartedAt),
@@ -1969,6 +2058,11 @@ export async function chatHandler(req, res, next) {
       debug: streamedDebugData,
     });
 
+    if (stream.signal.aborted) {
+      const abortError = new Error("Client disconnected before transcript persistence.");
+      abortError.name = "AbortError";
+      throw abortError;
+    }
     const storedUserMsg = createChatMessage({
       personalityId: recordPersonalityId,
       role: "user",
@@ -2147,6 +2241,7 @@ export async function chatHandler(req, res, next) {
     const shouldRunPreferenceExtraction = extractionDecision.shouldExtract;
 
     const extractPersonaPreferences = async () => {
+      if (stream.signal.aborted) return [];
       if (!Number.isInteger(Number(userScopedId)) || Number(userScopedId) <= 0) {
         return [];
       }
@@ -2241,7 +2336,7 @@ export async function chatHandler(req, res, next) {
         // Backfill is best-effort and should never impact chat flow.
       });
 
-      if (visionFrames.length === 0) {
+      if (visionFrames.length === 0 && !stream.signal.aborted) {
         try {
           const newFacts = await writeExtractedPersonalityMemories({
             personality,
@@ -2254,6 +2349,7 @@ export async function chatHandler(req, res, next) {
             sourceTurnId: canonicalTurnId,
             userId: policy.userId,
             sourceOccurredAt,
+            signal: stream.signal,
           });
 
           stream.write("debug", {
@@ -2294,7 +2390,7 @@ export async function chatHandler(req, res, next) {
         });
       }
 
-      if (policy.userId) {
+      if (policy.userId && !stream.signal.aborted) {
         try {
           const inferredUserMemories = stageExtractedUserMemoryCandidates({
             userId: policy.userId,
@@ -2350,6 +2446,12 @@ export async function chatHandler(req, res, next) {
       }
 
       stream.close("done", adaptTextCanonicalResponseToSseDone());
+      if (!stream.signal.aborted) canonicalTurnStore.transition({
+        turnId: canonicalTurnId,
+        ownerId: userScopedId,
+        nextState: "completed",
+        deliveryLifecycle: "completed",
+      });
       return;
     }
 
@@ -2362,8 +2464,9 @@ export async function chatHandler(req, res, next) {
       });
     });
 
-    if (visionFrames.length === 0) {
+    if (visionFrames.length === 0 && !stream.signal.aborted) {
       setImmediate(() => {
+        if (stream.signal.aborted) return;
         writeExtractedPersonalityMemories({
           personality,
           personalityId,
@@ -2375,6 +2478,7 @@ export async function chatHandler(req, res, next) {
           sourceTurnId: canonicalTurnId,
           userId: policy.userId,
           sourceOccurredAt,
+          signal: stream.signal,
         }).catch((err) => {
           console.warn("[Chat] memory extraction failed (non-fatal)", {
             personalityId,
@@ -2384,8 +2488,9 @@ export async function chatHandler(req, res, next) {
       });
     }
 
-    if (policy.userId) {
+    if (policy.userId && !stream.signal.aborted) {
       setImmediate(async () => {
+        if (stream.signal.aborted) return;
         try {
           stageExtractedUserMemoryCandidates({
             userId: policy.userId,
@@ -2416,9 +2521,27 @@ export async function chatHandler(req, res, next) {
       }
     });
 
-    return res.json(responsePayload);
+    const responseResult = res.json(responsePayload);
+    canonicalTurnStore.transition({
+      turnId: canonicalTurnId,
+      ownerId: userScopedId,
+      nextState: "completed",
+      deliveryLifecycle: "completed",
+    });
+    return responseResult;
   } catch (error) {
-    turnOutcome = "failure";
+    const turnAborted = stream.signal.aborted || error?.name === "AbortError" || error?.isAbort;
+    turnOutcome = turnAborted ? "aborted" : "failure";
+    if (activeTurnId) {
+      canonicalTurnStore.transition({
+        turnId: activeTurnId,
+        ownerId: activeTurnOwnerId,
+        nextState: turnAborted ? "aborted" : "failed",
+        deliveryLifecycle: turnAborted ? "cancelled" : "failed",
+        reason: turnAborted ? "client_disconnected" : (error?.message || "turn_failed"),
+      });
+    }
+    if (turnAborted) return;
     const textErrorResponse = createTextErrorCanonicalResponse({
       turnId: typeof req.body?.turnId === "string" && req.body.turnId.trim()
         ? req.body.turnId.trim()

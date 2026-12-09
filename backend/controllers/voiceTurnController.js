@@ -10,6 +10,7 @@ import {
   refreshCanonicalVoiceHistory,
 } from "./internalChatController.js";
 import { voiceDeliveryStore } from "../models/voiceDeliveryModel.js";
+import { canonicalTurnStore } from "../models/canonicalTurnModel.js";
 import { resolveDeliveryLifecycle } from "../services/deliveryCoordinator.js";
 import { buildVoiceInterruptionContext } from "../services/voiceInterruptedTurn.js";
 import { emitVoiceStage, voiceMonotonicNow } from "../../frontend/src/voice/live-call/voiceTelemetry.js";
@@ -121,6 +122,14 @@ export async function voiceTurnHandler(req, res, next) {
     const interruption = buildVoiceInterruptionContext(req.body?.previousInterruptedTurn, normalized.transcript);
     if (interruption.error) return res.status(400).json({ error: interruption.error });
     markInterruptedDelivery(req);
+    const abortController = new AbortController();
+    const abortForDisconnect = () => {
+      if (res.writableEnded || abortController.signal.aborted) return;
+      abortController.abort(new Error("Voice client disconnected."));
+    };
+    res.on?.("close", abortForDisconnect);
+    req.on?.("aborted", abortForDisconnect);
+    req.turnAbortSignal = abortController.signal;
 
     const chatBody = {
       personalityId: req.body?.personalityId,
@@ -148,6 +157,7 @@ export async function voiceTurnHandler(req, res, next) {
       },
     };
 
+    let preparedTurn = null;
     const internalStartedAt = voiceMonotonicNow();
     let internalOutcome = "success";
     let internalDurationMs = 0;
@@ -157,15 +167,18 @@ export async function voiceTurnHandler(req, res, next) {
         advanceMood: true,
         moodUserId: req.voiceAudioOwnerId ?? null,
         isVoiceTurn: true,
+        turnAbortSignal: req.turnAbortSignal,
         voiceInterruptionContext: interruption.context,
-        deferChatPersistence: req.body?.deliveryTracking === true,
-        onPrepared: req.body?.deliveryTracking === true
-          ? (prepared) => voiceDeliveryStore.start({
+        deferChatPersistence: true,
+        onPrepared: (prepared) => {
+          preparedTurn = prepared;
+          if (req.body?.deliveryTracking !== true) return true;
+          return voiceDeliveryStore.start({
             turnId: req.body.turnId,
             ownerId: req.voiceAudioOwnerId ?? null,
             prepared,
-          })
-          : undefined,
+          });
+        },
         llmTiming: (payload) => {
           try {
             emitVoiceStage({ ...payload, turnId: voiceTurnTurnId });
@@ -193,6 +206,7 @@ export async function voiceTurnHandler(req, res, next) {
     } catch {
       /* telemetry must never break the turn */
     }
+    if (req.turnAbortSignal?.aborted) return;
     if (forwarded) {
       return next(forwarded);
     }
@@ -231,6 +245,7 @@ export async function voiceTurnHandler(req, res, next) {
         text,
         voiceProfile,
         userId: req.voiceAudioOwnerId ?? null,
+        signal: req.turnAbortSignal,
       });
       ttsDurationMs = voiceMonotonicNow() - ttsStartedAt;
     } catch (error) {
@@ -277,6 +292,15 @@ export async function voiceTurnHandler(req, res, next) {
       const delivery = { turnId: req.body.turnId, ownerId: req.voiceAudioOwnerId ?? null };
       voiceDeliveryStore.addSegment({ ...delivery, index: 0, text });
       finishDelivery(voiceDeliveryStore.generationComplete({ ...delivery, text }));
+    } else {
+      if (req.turnAbortSignal?.aborted) return;
+      persistAdvancedChatTurn(preparedTurn, text);
+      canonicalTurnStore.transition({
+        turnId: preparedTurn?.canonicalTurn?.turn?.turnId,
+        ownerId: preparedTurn?.moodUserId ?? null,
+        nextState: "completed",
+        deliveryLifecycle: "completed",
+      });
     }
     try {
       emitVoiceStage({
@@ -353,7 +377,17 @@ async function handleStreamingVoiceTurn(req, res, next) {
   const turnId = String(req.body?.turnId || "").trim()
     || `voice-${Date.now().toString(36)}-${Math.random().toString(16).slice(2, 10)}`;
   let settled = false;
+  const abortController = new AbortController();
+  const onClientGone = () => {
+    if (!settled && !res.writableEnded && !abortController.signal.aborted) {
+      abortController.abort(new Error("Voice client disconnected."));
+    }
+  };
+  res.on?.("close", onClientGone);
+  req.on?.("aborted", onClientGone);
+  req.turnAbortSignal = abortController.signal;
   let performanceTracker = null;
+  let tracking = false;
   try {
     const normalized = normalizeTranscript(req.body?.transcript, req.body);
     if (normalized.error) {
@@ -401,11 +435,17 @@ async function handleStreamingVoiceTurn(req, res, next) {
       }
       : storedPersonality;
     const voiceProfile = sanitizeVoiceProfile(personality.voiceProfile, personality.voiceProfile);
-    const tracking = req.body?.deliveryTracking === true;
+    tracking = req.body?.deliveryTracking === true;
     const delivery = { turnId, ownerId: req.voiceAudioOwnerId ?? null };
     if (tracking && voiceDeliveryStore.start({ ...delivery, prepared }) === false) {
       return res.status(409).json({ error: "This voice turn has already been accepted.", turnId, duplicate: true });
     }
+    const canonicalStart = canonicalTurnStore.transition({
+      turnId,
+      ownerId: delivery.ownerId,
+      nextState: "generating",
+    });
+    if (!canonicalStart.ok) return res.status(canonicalStart.statusCode || 409).json({ error: canonicalStart.error });
     if (tracking) {
       refreshCanonicalVoiceHistory(prepared);
     }
@@ -424,16 +464,6 @@ async function handleStreamingVoiceTurn(req, res, next) {
     } catch {
       /* a missing socket must not block the turn */
     }
-
-    const abortController = new AbortController();
-    // req "close" already fired: Express read the JSON body before this handler.
-    // The response close is the client disconnect, and it also fires after res.end().
-    const onClientGone = () => {
-      if (!settled && !res.writableEnded) {
-        abortController.abort("client_disconnect");
-      }
-    };
-    res.on?.("close", onClientGone);
 
     const writeEvent = createNdjsonResponseWriter(res);
     const segmentTexts = new Map();
@@ -508,7 +538,24 @@ async function handleStreamingVoiceTurn(req, res, next) {
         reason: result?.reason,
       });
       const terminalStatus = lifecycle.deliveryStatus;
-      voiceDeliveryStore.setStatus({ ...delivery, status: terminalStatus });
+      voiceDeliveryStore.setStatus({
+        ...delivery,
+        status: terminalStatus,
+        reason: result?.error?.message || result?.failureReason || result?.reason || terminalStatus,
+        stage: result?.error?.stageName || result?.failureStage || null,
+      });
+    }
+    if (!tracking) {
+      const terminalState = result?.status === "complete"
+        ? "completed"
+        : result?.status === "cancelled" ? "aborted" : "failed";
+      canonicalTurnStore.transition({
+        turnId,
+        ownerId: delivery.ownerId,
+        nextState: terminalState,
+        deliveryLifecycle: terminalState === "completed" ? "completed" : terminalState === "aborted" ? "cancelled" : "failed",
+        reason: result?.reason || terminalState,
+      });
     }
     performanceTracker?.report(result?.status || "success");
     settled = true;
@@ -528,10 +575,20 @@ async function handleStreamingVoiceTurn(req, res, next) {
     }
     return undefined;
   } catch (error) {
-    performanceTracker?.report("failure");
+    const turnAborted = abortController.signal.aborted || error?.name === "AbortError" || error?.isAbort;
+    if (!tracking) {
+      canonicalTurnStore.transition({
+        turnId,
+        ownerId: req.voiceAudioOwnerId ?? null,
+        nextState: turnAborted ? "aborted" : "failed",
+        deliveryLifecycle: turnAborted ? "cancelled" : "failed",
+        reason: turnAborted ? "client_disconnected" : (error?.message || "turn_failed"),
+      });
+    }
+    performanceTracker?.report(turnAborted ? "aborted" : "failure");
     if (req.body?.deliveryTracking === true) {
       try {
-        voiceDeliveryStore.setStatus({ turnId, ownerId: req.voiceAudioOwnerId ?? null, status: "failed" });
+        voiceDeliveryStore.setStatus({ turnId, ownerId: req.voiceAudioOwnerId ?? null, status: turnAborted ? "aborted" : "failed" });
       } catch {
         /* terminal bookkeeping must never mask the original failure */
       }

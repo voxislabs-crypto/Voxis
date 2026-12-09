@@ -435,7 +435,7 @@ function shouldRetryWithFallback(error) {
   if (error?.isBillingBlocked || error?.isVisionUnsupported) {
     return false;
   }
-  return Boolean(error?.isRateLimit || error?.isModelUnavailable || error?.isToolChoiceRequired);
+  return Boolean(error?.isRateLimit || error?.isModelUnavailable || error?.isToolChoiceRequired || error?.isEmptyResponse);
 }
 
 function providerAttemptKey(config) {
@@ -580,7 +580,7 @@ async function resolveFallbackModel(config) {
   }
 }
 
-async function recoverFromBillingBlock({ failedConfig, messages, temperature, maxTokens, onToken, stream, tools = null }) {
+async function recoverFromBillingBlock({ failedConfig, messages, temperature, maxTokens, onToken, stream, tools = null, signal = null }) {
   const failures = [];
   for (const candidate of listBillingFallbackConfigs(failedConfig)) {
     const resolved = await resolveFallbackModel(candidate);
@@ -603,6 +603,7 @@ async function recoverFromBillingBlock({ failedConfig, messages, temperature, ma
           maxTokens,
           onToken,
           config: attemptConfig,
+          signal,
         })
         : await requestChatCompletionOnce({
           messages,
@@ -610,6 +611,7 @@ async function recoverFromBillingBlock({ failedConfig, messages, temperature, ma
           maxTokens,
           config: attemptConfig,
           tools,
+          signal,
         });
 
       try {
@@ -629,6 +631,7 @@ async function recoverFromBillingBlock({ failedConfig, messages, temperature, ma
       );
       return result;
     } catch (error) {
+      if (signal?.aborted || error?.name === "AbortError" || error?.isAbort) throw error;
       failures.push(`${candidate.provider || candidate.baseUrl}: ${error?.providerStatus || error?.statusCode || "failed"}`);
     }
   }
@@ -774,7 +777,7 @@ function addProviderRequestHints(payload, { messages, provider, model }) {
   return payload;
 }
 
-async function requestChatCompletionOnce({ messages, temperature = 0.85, maxTokens = null, config, tools = null }) {
+async function requestChatCompletionOnce({ messages, temperature = 0.85, maxTokens = null, config, tools = null, signal = null }) {
   const { baseUrl, model, apiKey, provider } = config;
   assertVisionCompatibility(config, messages);
   const requestMessages = normalizeMessagesForProvider(messages, config);
@@ -801,6 +804,7 @@ async function requestChatCompletionOnce({ messages, temperature = 0.85, maxToke
     method: "POST",
     headers: buildLlmHeaders({ provider, baseUrl, apiKey }),
     body: JSON.stringify(applyMaxTokensHint(payload, maxTokens)),
+    signal: signal || undefined,
   });
 
   if (!response.ok) {
@@ -815,7 +819,7 @@ async function requestChatCompletionOnce({ messages, temperature = 0.85, maxToke
   const content = typeof message.content === "string" ? message.content.trim() : "";
 
   if (!content && toolCalls.length === 0) {
-    const error = new Error("LLM response did not include any message content.");
+    const error = Object.assign(new Error("LLM response did not include any message content."), { isEmptyResponse: true });
     error.statusCode = 502;
     throw error;
   }
@@ -853,6 +857,7 @@ async function requestChatCompletion({
   includeMeta = false,
   tools = null,
   allowModelFallback = true,
+  signal = null,
 }) {
   const config = getLlmConfig();
   const canFallback = allowModelFallback && !hasVisionInput(messages);
@@ -885,6 +890,7 @@ async function requestChatCompletion({
         maxTokens,
         config: attemptConfig,
         tools,
+        signal,
       });
 
       persistWorkingModel(config, model, attemptConfig.models);
@@ -899,6 +905,7 @@ async function requestChatCompletion({
 
       return result.reply;
     } catch (error) {
+      if (signal?.aborted || error?.name === "AbortError" || error?.isAbort) throw error;
       lastError = error;
       if (!canFallback) {
         throw error;
@@ -911,6 +918,7 @@ async function requestChatCompletion({
           maxTokens,
           stream: false,
           tools,
+          signal,
         });
         if (completionHasOutput(recovered)) {
           if (includeMeta) {
@@ -1021,6 +1029,14 @@ async function requestChatCompletionStreamOnce({ messages, temperature = 0.85, m
         }
 
         if (parsed.done) {
+          if (!content.trim()) {
+            // Empty [DONE] streams are failed attempts, not successful empty replies.
+            const error = Object.assign(
+              new Error("LLM stream completed without any message content."),
+              { statusCode: 502, isEmptyResponse: true },
+            );
+            throw error;
+          }
           return {
             reply: content.trim(),
             usage,
@@ -1051,7 +1067,7 @@ async function requestChatCompletionStreamOnce({ messages, temperature = 0.85, m
   }
 
   if (!content.trim()) {
-    const error = new Error("LLM stream completed without any message content.");
+    const error = Object.assign(new Error("LLM stream completed without any message content."), { isEmptyResponse: true });
     error.statusCode = 502;
     throw error;
   }
@@ -1131,6 +1147,7 @@ async function requestChatCompletionStream({ messages, temperature = 0.85, maxTo
           maxTokens,
           onToken,
           stream: true,
+          signal,
         });
         if (recovered?.reply) {
           if (includeMeta) {
@@ -1320,10 +1337,13 @@ function buildMemorySection(facts, { maxChars, includeType = true, emptyText = "
     const date = /^\d{4}-\d{2}-\d{2}/.test(sourceOccurredAt)
       ? ` (learned ${sourceOccurredAt.slice(0, 10)})`
       : "";
+    const provenanceLabel = fact.provenanceClass === "inferred"
+      ? "; inferred, not user-verified"
+      : (fact.provenanceClass === "unknown" ? "; provenance unknown" : "");
     const line = visualLine
       ? `${visualLine}${date}`
       : (includeType
-        ? `- [${fact.memoryType}]${date} ${fact.content}`
+        ? `- [${fact.memoryType}${provenanceLabel}]${date} ${fact.content}`
         : `-${date} ${fact.content}`);
     if ([...lines, line].join("\n").length <= maxChars || lines.length === 0) {
       lines.push(line);
@@ -1703,6 +1723,7 @@ export async function generateChatCompletionWithMeta(messages, options = {}) {
     maxTokens: options?.maxTokens,
     includeMeta: true,
     allowModelFallback: options?.allowModelFallback !== false,
+    signal: options?.signal || null,
   });
 }
 
@@ -1730,6 +1751,7 @@ export async function adjudicateMoodShift({
   baseline,
   currentMood,
   ruleBasedImpact,
+  signal = null,
 }) {
   if (!isMoodAdjudicationEnabled()) {
     return null;
@@ -1763,6 +1785,7 @@ export async function adjudicateMoodShift({
   try {
     const responseText = await requestChatCompletion({
       temperature: 0.1,
+      signal,
       messages: [
         {
           role: "system",

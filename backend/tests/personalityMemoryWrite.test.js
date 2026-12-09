@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const extractMemoryFacts = vi.fn();
 const upsertMemoryFactWithEmbedding = vi.fn();
 const pruneMemory = vi.fn();
-const stageMemoryCandidate = vi.fn(() => ({ lifecycleStatus: "compatibility_bypassed" }));
+const stageMemoryCandidate = vi.fn(() => ({ lifecycleStatus: "pending" }));
 
 vi.mock("../services/llmService.js", () => ({
   extractMemoryFacts,
@@ -27,10 +27,10 @@ describe("writeExtractedPersonalityMemories", () => {
     pruneMemory.mockReset();
     upsertMemoryFactWithEmbedding.mockResolvedValue(1);
     stageMemoryCandidate.mockReset();
-    stageMemoryCandidate.mockReturnValue({ lifecycleStatus: "compatibility_bypassed" });
+    stageMemoryCandidate.mockReturnValue({ lifecycleStatus: "pending" });
   });
 
-  it("writes extracted facts and prunes when any were saved", async () => {
+  it("stages inferred extracted facts without pruning durable memory", async () => {
     extractMemoryFacts.mockResolvedValue([
       { content: "likes rain", memoryType: "user_pref", importance: 6 },
     ]);
@@ -63,8 +63,38 @@ describe("writeExtractedPersonalityMemories", () => {
       scopePersonalityId: 7,
       scopeUserId: 7,
     }));
-    expect(pruneMemory).toHaveBeenCalledWith(7, 50);
+    expect(stageMemoryCandidate).toHaveBeenCalledWith(expect.objectContaining({ provenanceClass: "inferred" }));
+    expect(pruneMemory).not.toHaveBeenCalled();
     expect(facts).toHaveLength(1);
+  });
+
+  it("preserves voice turn provenance through the same extraction and staging path", async () => {
+    extractMemoryFacts.mockResolvedValue([
+      { content: "likes rain", memoryType: "user_pref", importance: 6 },
+    ]);
+
+    await writeExtractedPersonalityMemories({
+      personality: { id: 7, name: "Ara" },
+      personalityId: 7,
+      userId: 7,
+      userMessage: "I like rain",
+      assistantReply: "Noted.",
+      existingFacts: [],
+      sourceModality: "voice",
+      sourceTurnId: "voice-turn-42",
+      sourceOccurredAt: "2026-12-08T17:00:00.000Z",
+    });
+
+    expect(stageMemoryCandidate).toHaveBeenCalledWith(expect.objectContaining({
+      sourceModality: "voice",
+      sourceTurnId: "voice-turn-42",
+      sourceOccurredAt: "2026-12-08T17:00:00.000Z",
+      provenanceClass: "inferred",
+      scopeType: "persona_user",
+      scopeUserId: 7,
+      scopePersonalityId: 7,
+    }));
+    expect(pruneMemory).not.toHaveBeenCalled();
   });
 
   it("does not prune when nothing new was extracted", async () => {

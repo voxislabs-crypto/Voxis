@@ -20,11 +20,13 @@ import {
   approveMemoryCandidate,
   approveMemoryCandidateWithHooks,
   rejectMemoryCandidate,
+  listReviewableMemoryCandidates,
   stageMemoryCandidate,
 } from "../services/memoryCandidateService.js";
 import { insertMemoryCandidate } from "../models/memoryCandidateModel.js";
 import { createMemoryCandidate } from "../types/memoryCandidateContract.js";
 import { getRelevantUserMemory } from "../models/userMemoryModel.js";
+import { listLegacyMemoryScopeAudit } from "../services/memoryScopeAuditService.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -227,6 +229,96 @@ describe("memory candidate service", () => {
     });
   });
 
+  it("lists only scoped review candidates owned by the authenticated actor", () => {
+    vi.stubEnv("VOXIS_EXPERIMENT_MEMORY_REVIEW", "on");
+    const userCandidate = stageMemoryCandidate(candidate({
+      content: "User-global review candidate.",
+      scopeType: "user_global",
+      scopeUserId: 7,
+    }));
+    const personaCandidate = stageMemoryCandidate(candidate({
+      targetType: "personality",
+      targetId: 42,
+      content: "Persona-scoped review candidate.",
+      scopeType: "persona_user",
+      scopePersonalityId: 42,
+      scopeUserId: 7,
+    }));
+    const legacyCandidate = stageMemoryCandidate(candidate({
+      content: "Legacy unscoped candidate.",
+      scopeType: "legacy_unscoped",
+      scopeUserId: null,
+    }));
+    const foreignScopeCandidate = stageMemoryCandidate(candidate({
+      content: "Candidate with foreign user scope.",
+      scopeType: "user_global",
+      scopeUserId: 8,
+    }));
+
+    expect(userCandidate.lifecycleStatus).toBe("pending");
+    expect(personaCandidate.lifecycleStatus).toBe("pending");
+    expect(legacyCandidate.lifecycleStatus).toBe("pending");
+
+    const result = listReviewableMemoryCandidates({ req: req() });
+    expect(result.ok).toBe(true);
+    expect(result.candidates.map((row) => row.candidateId)).toEqual(
+      expect.arrayContaining([userCandidate.candidateId, personaCandidate.candidateId]),
+    );
+    expect(result.candidates.map((row) => row.candidateId)).not.toContain(legacyCandidate.candidateId);
+    expect(result.candidates.map((row) => row.candidateId)).not.toContain(foreignScopeCandidate.candidateId);
+    expect(approveMemoryCandidate({ req: req(), candidateId: foreignScopeCandidate.candidateId }))
+      .toMatchObject({ ok: false, statusCode: 404 });
+
+    const personaOnly = listReviewableMemoryCandidates({ req: req(), personalityId: 42 });
+    expect(personaOnly.candidates.map((row) => row.candidateId)).toEqual(
+      expect.arrayContaining([personaCandidate.candidateId, userCandidate.candidateId]),
+    );
+
+    const foreignActor = listReviewableMemoryCandidates({
+      req: { voxisUser: { id: 8 }, clerkUserId: "user_8" },
+      personalityId: 42,
+    });
+    expect(foreignActor).toMatchObject({ ok: false, statusCode: 404 });
+  });
+
+  it("provides a read-only legacy scope audit without inferring reassignment", () => {
+    vi.stubEnv("VOXIS_EXPERIMENT_MEMORY_REVIEW", "on");
+    db.prepare(`
+      INSERT INTO personality_memory (personalityId, memoryType, content, importance, scopeType)
+      VALUES (42, 'note', 'Legacy persona fact.', 7, 'legacy_unscoped')
+    `).run();
+    db.prepare(`
+      INSERT INTO user_memory (userId, memoryType, content, importance, scopeType)
+      VALUES (7, 'note', 'Legacy user fact.', 6, 'legacy_unscoped')
+    `).run();
+    const staged = stageMemoryCandidate(candidate({
+      targetType: "personality",
+      targetId: 42,
+      content: "Legacy candidate requiring scope review.",
+      provenanceClass: "unknown",
+      scopeType: "legacy_unscoped",
+      scopePersonalityId: null,
+      scopeUserId: null,
+    }));
+
+    const result = listLegacyMemoryScopeAudit({ req: req(), personalityId: 42 });
+    expect(result).toMatchObject({
+      ok: true,
+      readOnly: true,
+      reassignmentPerformed: false,
+      summary: { personalityMemoryCount: 1, userMemoryCount: 1, candidateCount: 1 },
+    });
+    expect(result.records.map((row) => row.recordType)).toEqual(
+      expect.arrayContaining(["personality_memory", "memory_candidate"]),
+    );
+    expect(result.records.map((row) => row.recordId)).toContain(staged.candidateId);
+    expect(result.records.every((row) => String(row.ambiguity).length > 0)).toBe(true);
+
+    expect(listLegacyMemoryScopeAudit({ req: { voxisUser: { id: 8 } }, personalityId: 42 }))
+      .toMatchObject({ ok: false, statusCode: 404 });
+    expect(listLegacyMemoryScopeAudit({ req: null })).toMatchObject({ ok: false, statusCode: 401 });
+  });
+
   it("normalizes an omitted source turn ID to null", () => {
     const result = createMemoryCandidate({
       targetType: "user",
@@ -268,6 +360,82 @@ describe("memory candidate service", () => {
     expect(result).toMatchObject({ ok: true, lifecycleStatus: "compatibility_bypassed" });
     expect(db.prepare("SELECT content FROM user_memory WHERE userId = 7").all())
       .toEqual([{ content: "User likes concise answers." }]);
+  });
+
+  it("compatibility-promotes ordinary inferred facts while preserving their provenance", async () => {
+    vi.stubEnv("VOXIS_EXPERIMENT_MEMORY_REVIEW", "off");
+    const staged = stageMemoryCandidate(candidate({
+      content: "The user likes quiet workspaces.",
+      memoryType: "preference",
+      importance: 7,
+      provenanceClass: "inferred",
+      scopeType: "persona_user",
+      scopePersonalityId: 42,
+      scopeUserId: 7,
+    }));
+
+    expect(staged).toMatchObject({ ok: true, lifecycleStatus: "compatibility_bypassed" });
+    const durable = db.prepare("SELECT importance FROM user_memory WHERE id = ?")
+      .get(staged.promotedMemoryId);
+    expect(durable.importance).toBe(7);
+    const retrieved = await getRelevantUserMemory(7, "quiet workspaces", 4, { personalityId: 42 });
+    expect(retrieved).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        content: "The user likes quiet workspaces.",
+        provenanceClass: "inferred",
+      }),
+    ]));
+  });
+
+  it("keeps inferred candidates pending when review mode is otherwise disabled", () => {
+    vi.stubEnv("VOXIS_EXPERIMENT_MEMORY_REVIEW", "off");
+    const staged = stageMemoryCandidate(candidate({
+      content: "The user may be frustrated with the current project.",
+      memoryType: "emotional_interpretation",
+      importance: 10,
+      provenanceClass: "inferred",
+    }));
+
+    expect(staged).toMatchObject({ ok: true, lifecycleStatus: "pending", promotedMemoryId: null });
+    expect(db.prepare("SELECT id FROM user_memory WHERE userId = 7").all()).toEqual([]);
+    expect(db.prepare("SELECT provenanceClass, importance FROM memory_candidates WHERE candidateId = ?")
+      .get(staged.candidateId)).toMatchObject({ provenanceClass: "inferred", importance: 10 });
+  });
+
+  it("caps human-approved inferred memories below the durable-anchor threshold", () => {
+    vi.stubEnv("VOXIS_EXPERIMENT_MEMORY_REVIEW", "off");
+    const staged = stageMemoryCandidate(candidate({
+      content: "The user may be frustrated with the current project.",
+      memoryType: "emotional_interpretation",
+      importance: 10,
+      provenanceClass: "inferred",
+    }));
+    const approved = approveMemoryCandidate({ req: req(), candidateId: staged.candidateId });
+
+    expect(approved).toMatchObject({ ok: true, lifecycleStatus: "approved" });
+    const durable = db.prepare("SELECT importance FROM user_memory WHERE id = ?")
+      .get(approved.promotedMemoryId);
+    expect(durable.importance).toBe(8);
+  });
+
+  it("does not fall back to legacy promotion if inferred candidate staging fails", () => {
+    vi.stubEnv("VOXIS_EXPERIMENT_MEMORY_REVIEW", "off");
+    db.exec("DROP TABLE IF EXISTS memory_candidates");
+    try {
+      const result = stageMemoryCandidate(candidate({
+        content: "The user may be frustrated with the current project.",
+        importance: 6,
+        provenanceClass: "inferred",
+      }));
+      expect(result).toMatchObject({
+        ok: false,
+        lifecycleStatus: "compatibility_failed",
+        reason: "candidate_staging_failed",
+      });
+      expect(db.prepare("SELECT id FROM user_memory WHERE userId = 7").all()).toEqual([]);
+    } finally {
+      recreateMemoryCandidateTable();
+    }
   });
 
   it("stages review-mode candidates without promoting durable memory", () => {

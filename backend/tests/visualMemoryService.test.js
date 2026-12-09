@@ -6,6 +6,10 @@ const mocks = vi.hoisted(() => ({
   isEmbeddingConfigured: vi.fn(() => false),
   getEmbeddingModelName: vi.fn(() => "embed-model"),
   listWorkingVisionObservations: vi.fn(() => []),
+  listExpiredVisionObservationRecords: vi.fn(() => []),
+  listExpiredVisionMedia: vi.fn(() => []),
+  deleteVisionObservationRecord: vi.fn(() => true),
+  // expired-media deletion uses the same mocked record remover below
   createVisionMedia: vi.fn(() => ({
     id: "media-1",
     relativePath: "media/media-1.jpg",
@@ -66,6 +70,9 @@ vi.mock("../models/visionObservationModel.js", () => ({
   createVisionObservationRecord: mocks.createVisionObservationRecord,
   deleteVisionMediaRecord: mocks.deleteVisionMediaRecord,
   listWorkingVisionObservations: mocks.listWorkingVisionObservations,
+  listExpiredVisionObservationRecords: mocks.listExpiredVisionObservationRecords,
+  listExpiredVisionMedia: mocks.listExpiredVisionMedia,
+  deleteVisionObservationRecord: mocks.deleteVisionObservationRecord,
   setVisionObservationRelevance: mocks.setVisionObservationRelevance,
 }));
 
@@ -102,6 +109,7 @@ const {
   buildVisualMemoryPromptSection,
   scoreVisionObservationRelevance,
   retrieveRelevantWorkingVisionObservations,
+  cleanupExpiredVisionAssets,
   buildWorkingVisionPromptSection,
   saveApprovedVisualObservation,
   getVisionMemoryCandidateConfig,
@@ -113,6 +121,28 @@ const {
 );
 
 describe("visualMemoryService", () => {
+  it("cleans expired working observations and their unreferenced media assets", async () => {
+    mocks.listExpiredVisionObservationRecords.mockReturnValue([
+      { id: "expired-observation", userId: 7, personalityId: 42, mediaId: "expired-media" },
+    ]);
+    mocks.listExpiredVisionMedia.mockReturnValue([
+      { id: "expired-media", userId: 7, personalityId: 42, relativePath: "media/expired.jpg" },
+    ]);
+    mocks.deleteVisionObservationRecord.mockClear();
+    mocks.deleteVisionMediaRecord.mockClear();
+    mocks.deleteVisionMedia.mockClear();
+
+    const result = await cleanupExpiredVisionAssets({ now: Date.parse("2026-12-08T00:00:00.000Z") });
+
+    expect(result).toEqual({
+      observationsDeleted: 1,
+      mediaDeleted: 1,
+      mediaDeleteFailures: 0,
+    });
+    expect(mocks.deleteVisionObservationRecord).toHaveBeenCalledWith("expired-observation", 7, 42);
+    expect(mocks.deleteVisionMedia).toHaveBeenCalledWith("media/expired.jpg");
+    expect(mocks.deleteVisionMediaRecord).toHaveBeenCalledWith("expired-media", 7, 42);
+  });
   it("creates an idempotent working candidate after relevance clears the threshold", () => {
     mocks.createVisionMemoryCandidate.mockClear();
     mocks.stageMemoryCandidate.mockClear();

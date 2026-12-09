@@ -8,6 +8,7 @@ const mocks = vi.hoisted(() => ({
   getPersonaPreferences: vi.fn(() => [{ prefType: "loves", content: "astronomy" }]),
   searchRawChatHistory: vi.fn(),
   shouldRetrieveVisualMemory: vi.fn(() => true),
+  shouldRetrieveLongTermMemory: vi.fn((query) => /remember|recall|call me|my preferences|my project/i.test(String(query || ""))),
   retrieveVisualObservations: vi.fn(),
   retrieveRelevantWorkingVisionObservations: vi.fn(),
   selectTargetedVisionQuestion: vi.fn(() => "What is that object?"),
@@ -33,6 +34,7 @@ vi.mock("../models/chatModel.js", () => ({
 }));
 vi.mock("../services/retrievalIntentService.js", () => ({
   shouldRetrieveVisualMemory: mocks.shouldRetrieveVisualMemory,
+  shouldRetrieveLongTermMemory: mocks.shouldRetrieveLongTermMemory,
 }));
 vi.mock("../services/userMemoryService.js", () => ({
   buildUserMemoryPromptSection: mocks.buildUserMemoryPromptSection,
@@ -190,6 +192,11 @@ describe("turn memory context service", () => {
 
       expect(mocks.searchRawChatHistory).not.toHaveBeenCalled();
       expect(mocks.retrieveVisualObservations).not.toHaveBeenCalled();
+      expect(context.shouldLoadMemory).toBe(false);
+      expect(context.shouldLoadWorkingVision).toBe(false);
+      expect(mocks.getRelevantPersonalityMemory).not.toHaveBeenCalled();
+      expect(mocks.getRelevantUserMemory).not.toHaveBeenCalled();
+      expect(mocks.getPersonaPreferences).not.toHaveBeenCalled();
       expect(context.shouldLoadRawHistory).toBe(false);
       expect(context.shouldLoadVisualMemory).toBe(false);
       expect(turnPerformance.record).toHaveBeenCalledWith(

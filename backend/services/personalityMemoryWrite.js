@@ -4,7 +4,7 @@ import { stageMemoryCandidate } from "./memoryCandidateService.js";
 
 export const PERSONALITY_MEMORY_LIMIT = 50;
 
-// Same personality-memory write the text chat uses after a reply.
+// Shared personality-memory extraction and candidate staging for text and voice turns.
 // Callers keep user-memory extraction, preference extraction, residual notes,
 // and micro-variation on their own paths.
 export async function writeExtractedPersonalityMemories({
@@ -18,9 +18,10 @@ export async function writeExtractedPersonalityMemories({
   sourceTurnId,
   userId,
   sourceOccurredAt = null,
+  signal = null,
 }) {
   const scopedUserId = Number(userId);
-  if (!Number.isInteger(scopedUserId) || scopedUserId <= 0) return [];
+  if (!Number.isInteger(scopedUserId) || scopedUserId <= 0 || signal?.aborted) return [];
 
   const newFacts = await extractMemoryFacts({
     personality,
@@ -31,12 +32,14 @@ export async function writeExtractedPersonalityMemories({
     existingFacts,
   });
 
+  if (signal?.aborted) return [];
   let compatibilityWrites = 0;
   const turnId = typeof sourceTurnId === "string" && sourceTurnId.trim()
     ? sourceTurnId.trim()
     : null;
 
   for (const fact of newFacts) {
+    if (signal?.aborted) break;
     const staged = stageMemoryCandidate({
       targetType: "personality",
       targetId: personalityId,

@@ -4,7 +4,7 @@ import { getPersonaPreferences } from "../models/preferencesModel.js";
 import { searchRawChatHistory } from "../models/chatModel.js";
 import { buildUserMemoryPromptSection } from "./userMemoryService.js";
 import { resolveTurnUserIdentity } from "./userIdentityService.js";
-import { shouldRetrieveVisualMemory } from "./retrievalIntentService.js";
+import { shouldRetrieveLongTermMemory, shouldRetrieveVisualMemory } from "./retrievalIntentService.js";
 import {
   buildPersonaPreferencesPromptSection,
   buildUserEmotionalProfileSection,
@@ -122,20 +122,24 @@ export async function prepareSharedTurnContext({
   const shouldLoadVisualMemory = hasUserScope && shouldRetrieveVisualMemory(query, {
     hasVisionFrames: visionFrames.length > 0,
   });
+  const shouldLoadMemory = shouldRetrieveLongTermMemory(query) || shouldLoadVisualMemory;
+  const shouldLoadWorkingVision = hasUserScope && (shouldLoadVisualMemory || /\b(?:follow.?up|open loop|unfinished|pending|where did i leave off|what was i doing)\b/i.test(String(query || "")));
   const shouldLoadRawHistory = isPersonalMemoryQuery(query);
   const measure = (stage, retrieve) => turnPerformance
     ? turnPerformance.measure(stage, retrieve)
     : retrieve();
 
   const [memory, visualObservations, rawHistoryTurns] = await Promise.all([
-    retrieveTurnMemoryContext({
-      personalityId,
-      userId: hasUserScope ? Number(userId) : null,
-      query,
-      personaLimit,
-      userLimit,
-      measure,
-    }),
+    shouldLoadMemory
+      ? retrieveTurnMemoryContext({
+        personalityId,
+        userId: hasUserScope ? Number(userId) : null,
+        query,
+        personaLimit,
+        userLimit,
+        measure,
+      })
+      : Promise.resolve({ personaMemoryFacts: [], userMemoryFacts: [] }),
     shouldLoadVisualMemory
       ? retrieveTurnMemorySafely(
         "visualMemoryRetrieval",
@@ -166,6 +170,15 @@ export async function prepareSharedTurnContext({
     turnPerformance?.record("visualMemoryRetrieval", 0, { invocationCount: 0 });
   }
 
+  if (!shouldLoadMemory) {
+    turnPerformance?.record("personaMemoryRetrieval", 0, { invocationCount: 0 });
+    if (hasUserScope) turnPerformance?.record("userMemoryRetrieval", 0, { invocationCount: 0 });
+    turnPerformance?.record("personaPreferencesRetrieval", 0, { invocationCount: 0 });
+  }
+  if (!shouldLoadWorkingVision) {
+    turnPerformance?.record("workingVisionRetrieval", 0, { invocationCount: 0 });
+  }
+
   const { personaMemoryFacts } = memory;
   const memoryModelExports = Object.keys(memoryModel);
   if (memoryModelExports.includes("recordPersonalityMemoryRetrievalAudit")) {
@@ -184,7 +197,7 @@ export async function prepareSharedTurnContext({
     userMemoryFacts: memory.userMemoryFacts,
   });
   const { userMemoryFacts } = identity;
-  const workingVisionObservations = hasUserScope
+  const workingVisionObservations = shouldLoadWorkingVision
     ? await retrieveTurnMemorySafely(
       "workingVisionRetrieval",
       measure,
@@ -202,11 +215,11 @@ export async function prepareSharedTurnContext({
       ),
     )
     : [];
-  const personaPreferences = suppliedPersonaPreferences || await retrieveTurnMemorySafely(
+  const personaPreferences = suppliedPersonaPreferences || (shouldLoadMemory ? await retrieveTurnMemorySafely(
     "personaPreferencesRetrieval",
     measure,
     () => getPersonaPreferences(personalityId, { userId: hasUserScope ? Number(userId) : null }),
-  );
+  ) : []);
   const sharedMemorySections = buildSharedMemoryPromptSections({
     userMemoryFacts,
     visualObservations,
@@ -229,7 +242,9 @@ export async function prepareSharedTurnContext({
     targetedVisionQuestion: typeof selectTargetedVisionQuestion === "function"
       ? selectTargetedVisionQuestion(workingVisionObservations)
       : null,
+    shouldLoadMemory,
     shouldLoadVisualMemory,
+    shouldLoadWorkingVision,
     shouldLoadRawHistory,
   };
 }

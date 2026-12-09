@@ -569,6 +569,56 @@ describe("llmService model fallback", () => {
     expect(JSON.parse(global.fetch.mock.calls[0][1].body).model).toBe("openai/gpt-4o-mini");
   });
 
+  it("falls back when a streaming provider ends without emitting message content", async () => {
+    configuredStreamModels();
+    global.fetch
+      .mockResolvedValueOnce(streamResponse([
+        new TextEncoder().encode("data: [DONE]\n\n"),
+      ]))
+      .mockResolvedValueOnce(streamResponse([
+        streamChunk("Fallback reply."),
+        new TextEncoder().encode("data: [DONE]\n\n"),
+      ]));
+
+    const { generateChatCompletionStreamWithMeta } = await import("../services/llmService.js");
+    const tokens = [];
+    const result = await generateChatCompletionStreamWithMeta(
+      [{ role: "user", content: "hello" }],
+      (token) => tokens.push(token),
+    );
+
+    expect(result.reply).toBe("Fallback reply.");
+    expect(tokens).toEqual(["Fallback reply."]);
+    expect(global.fetch).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(global.fetch.mock.calls[1][1].body).model).toBe("model-fallback");
+  });
+
+  it("falls back when a non-streaming provider returns empty message content", async () => {
+    configuredStreamModels();
+    global.fetch
+      .mockResolvedValueOnce({
+        ok: true,
+        json: vi.fn().mockResolvedValue({
+          choices: [{ message: { content: "  " } }],
+        }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: vi.fn().mockResolvedValue({
+          choices: [{ message: { content: "Fallback reply." } }],
+        }),
+      });
+
+    const { generateChatCompletionWithMeta } = await import("../services/llmService.js");
+    const result = await generateChatCompletionWithMeta([
+      { role: "user", content: "hello" },
+    ]);
+
+    expect(result.reply).toBe("Fallback reply.");
+    expect(global.fetch).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(global.fetch.mock.calls[1][1].body).model).toBe("model-fallback");
+  });
+
   it("falls back after a provider failure before the first streamed token", async () => {
     configuredStreamModels();
     global.fetch
@@ -937,7 +987,7 @@ describe("llmService model fallback", () => {
           createdAt: "2026-01-02 12:00:00",
           sourceOccurredAt: "2025-01-02T12:00:00.000Z",
         },
-        { content: "OHA inspection is pending.", importance: 5, memoryType: "event", createdAt: "2025-02-03 12:00:00" },
+        { content: "OHA inspection is pending.", importance: 5, memoryType: "event", provenanceClass: "inferred", createdAt: "2025-02-03 12:00:00" },
       ],
       "What's the status?",
     );
@@ -946,7 +996,7 @@ describe("llmService model fallback", () => {
     expect(prompt).toContain("(learned 2025-01-02) Forge exited with code 1.");
     expect(prompt).toContain("== REMEMBERED CONTEXT ==");
     expect(prompt).toContain("past remembered claims, not confirmed current facts");
-    expect(prompt).toContain("- [event] OHA inspection is pending.");
+    expect(prompt).toContain("- [event; inferred, not user-verified] OHA inspection is pending.");
     expect(prompt).not.toContain("(learned 2025-02-03)");
     expect(prompt).not.toContain("IMMUTABLE IDENTITY ANCHORS");
   });

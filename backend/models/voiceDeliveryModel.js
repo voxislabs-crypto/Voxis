@@ -1,6 +1,8 @@
 import db from "../db/db.js";
+import { createCanonicalTurnStore } from "./canonicalTurnModel.js";
 
 export function createVoiceDeliveryStore(database) {
+  const canonicalTurns = createCanonicalTurnStore(database);
   const get = database.prepare("SELECT * FROM voice_delivery_turns WHERE turnId = ? AND ownerId IS ?");
   const getByTurnId = database.prepare("SELECT turnId, ownerId FROM voice_delivery_turns WHERE turnId = ?");
   const insertTurn = database.prepare(`
@@ -27,11 +29,25 @@ export function createVoiceDeliveryStore(database) {
   const expireTurns = database.prepare("DELETE FROM voice_delivery_turns WHERE createdAt < datetime('now', '-7 days')");
   const terminalStatuses = new Set(["interrupted", "cancelled", "aborted", "failed"]);
 
+  function summarizeTerminalReason({ status, reason, stage }) {
+    const detail = String(reason || status || "failed")
+      .replace(/[\r\n\t]+/g, " ")
+      .replace(/\s+/g, " ")
+      .trim()
+      .replace(/\bBearer\s+\S+/gi, "Bearer [redacted]")
+      .replace(/\b(?:sk|nvapi|xai|or-v1)-[A-Za-z0-9_-]{8,}\b/gi, "[redacted-key]");
+    const prefix = String(stage || "").trim();
+    return `${prefix ? `${prefix}: ` : ""}${detail || status || "failed"}`.slice(0, 500);
+  }
+
   function save(row, segments, acknowledged, generationFinished, requestedStatus = null, generatedText = null) {
     let assistantMessageId = row.assistantMessageId;
     let userMessageId = row.userMessageId;
     let prepared = row.prepared;
-    const complete = generationFinished === 1 && acknowledged === segments.length && acknowledged > 0;
+    const complete = !terminalStatuses.has(row.turnStatus)
+      && generationFinished === 1
+      && acknowledged === segments.length
+      && acknowledged > 0;
     const turnStatus = terminalStatuses.has(row.turnStatus)
       ? row.turnStatus
       : requestedStatus || (complete
@@ -80,6 +96,15 @@ export function createVoiceDeliveryStore(database) {
       row.turnId,
       row.ownerId,
     );
+    if (complete) {
+      const terminal = canonicalTurns.transition({
+        turnId: row.turnId,
+        ownerId: row.ownerId,
+        nextState: "completed",
+        deliveryLifecycle: "completed",
+      });
+      if (!terminal.ok) throw new Error(terminal.error || "Could not complete canonical voice turn.");
+    }
     return completed ? { prepared: completed, text: spoken, userMessageId, assistantMessageId } : null;
   }
 
@@ -93,10 +118,29 @@ export function createVoiceDeliveryStore(database) {
         error.statusCode = 409;
         throw error;
       }
+      const canonical = canonicalTurns.create({
+        turnId,
+        ownerId,
+        personalityId: prepared.personalityId,
+        channel: "voice",
+        acceptedAt: prepared.sourceOccurredAt || new Date().toISOString(),
+        preparedAt: new Date().toISOString(),
+        snapshot: prepared.canonicalTurn || null,
+      });
+      if (!canonical.created) {
+        const snapshotUpdate = canonicalTurns.transition({
+          turnId,
+          ownerId,
+          nextState: "accepted",
+          snapshot: prepared.canonicalTurn || null,
+        });
+        if (!snapshotUpdate.ok) throw new Error(snapshotUpdate.error || "Canonical voice turn is not reusable.");
+      }
       const saved = {
         personality: prepared.personality,
         personalityId: prepared.personalityId,
         queryText: prepared.queryText,
+        sourceOccurredAt: prepared.sourceOccurredAt || null,
         memoryFacts: prepared.memoryFacts,
         moodUserId: prepared.moodUserId,
         advanceMood: prepared.advanceMood,
@@ -121,11 +165,26 @@ export function createVoiceDeliveryStore(database) {
         "accepted",
       ).lastInsertRowid);
       insertTurn.run(turnId, ownerId, prepared.personalityId, userMessageId, JSON.stringify(saved));
+      const transition = canonicalTurns.transition({ turnId, ownerId, nextState: "generating" });
+      if (!transition.ok) throw new Error(transition.error || "Could not start canonical voice turn.");
       return true;
     }),
-    setStatus({ turnId, ownerId, status }) {
+    setStatus({ turnId, ownerId, status, reason = status, stage = null }) {
       if (!terminalStatuses.has(status)) return false;
-      return updateStatus.run(status, turnId, ownerId).changes === 1;
+      const changed = updateStatus.run(status, turnId, ownerId).changes === 1;
+      if (changed) {
+        const lifecycle = status === "interrupted" || status === "aborted"
+          ? "aborted"
+          : status === "cancelled" ? "cancelled" : "failed";
+        canonicalTurns.transition({
+          turnId,
+          ownerId,
+          nextState: lifecycle,
+          deliveryLifecycle: status,
+          reason: summarizeTerminalReason({ status, reason, stage }),
+        });
+      }
+      return changed;
     },
     recordGeneratedText({ turnId, ownerId, text }) {
       if (typeof text !== "string") return false;

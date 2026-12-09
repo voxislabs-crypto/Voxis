@@ -3,6 +3,12 @@ import { stageMemoryCandidate } from "./memoryCandidateService.js";
 import { hasPotentialPii } from "./memoryPrivacy.js";
 import { extractExplicitUserName } from "./userIdentityService.js";
 
+function provenancePromptLabel(memory) {
+  if (memory?.provenanceClass === "inferred") return "; inferred, not user-verified";
+  if (memory?.provenanceClass === "unknown") return "; provenance unknown";
+  return "";
+}
+
 function normalizeWhitespace(text) {
   return String(text || "").replace(/\s+/g, " ").trim();
 }
@@ -162,7 +168,7 @@ export function buildUserMemoryPromptSection(userMemories = []) {
     .map((memory) => {
       const sourceDate = String(memory.sourceOccurredAt || "").slice(0, 10);
       const learned = /^\d{4}-\d{2}-\d{2}$/.test(sourceDate) ? ` (learned ${sourceDate})` : "";
-      return `- [${memory.memoryType}]${learned} ${memory.content}`;
+      return `- [${memory.memoryType}${provenancePromptLabel(memory)}]${learned} ${memory.content}`;
     })
     .join("\n");
 

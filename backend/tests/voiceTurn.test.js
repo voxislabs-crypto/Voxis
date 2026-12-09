@@ -267,6 +267,7 @@ describe("voice turn route", () => {
     expect(mockGenerateChatCompletionWithMeta.mock.calls[0][1]).toEqual({
       temperature: 0.85,
       maxTokens: null,
+      signal: expect.any(AbortSignal),
     });
     const [llmMessages] = mockGenerateChatCompletionWithMeta.mock.calls[0];
     expect(llmMessages.at(-1)).toEqual({ role: "user", content: "what is the harbor plan" });
@@ -986,6 +987,46 @@ describe("voice turn route", () => {
     ]);
     expect(chunks.join("")).toContain('"event":"text_delta"');
     expect(chunks.join("")).toContain('"event":"turn_complete"');
+  });
+
+  it("persists the stage and reason for a failed tracked voice generation", async () => {
+    mockGenerateChatCompletionStreamWithMeta.mockRejectedValueOnce(new Error("provider upstream unavailable"));
+    const chunks = [];
+    const res = {
+      statusCode: 200,
+      headers: {},
+      headersSent: false,
+      writableEnded: false,
+      status(code) { this.statusCode = code; this.headersSent = true; return this; },
+      setHeader(name, value) { this.headers[name] = value; this.headersSent = true; },
+      flushHeaders() { this.headersSent = true; },
+      write(chunk) { chunks.push(String(chunk)); return true; },
+      end() { this.writableEnded = true; },
+      on() {}, once() {}, off() {},
+    };
+
+    await voiceTurnHandler({
+      voiceAudioOwnerId: 7,
+      body: {
+        stream: true,
+        deliveryTracking: true,
+        turnId: "tracked-failed-generation",
+        personalityId: 7,
+        transcript: "hello",
+      },
+    }, res, vi.fn());
+
+    expect(mockDeliveryStore.setStatus).toHaveBeenCalledWith(expect.objectContaining({
+      turnId: "tracked-failed-generation",
+      ownerId: 7,
+      status: "failed",
+      reason: "provider upstream unavailable",
+      stage: "llm",
+    }));
+    const events = chunks.join("").trim().split("\n").filter(Boolean).map((line) => JSON.parse(line));
+    const terminal = events.find((event) => event.event === "error");
+    expect(terminal.payload.stage).toBe("llm");
+    expect(terminal.payload.message).toBe("provider upstream unavailable");
   });
 
   it("does not persist a streamed reply cancelled before the model finishes", async () => {

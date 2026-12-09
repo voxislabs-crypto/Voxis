@@ -5,6 +5,7 @@ import {
   getLatestModeForUserPersonality,
   getRecentChatMessagesForUser,
 } from "../models/chatModel.js";
+import { canonicalTurnStore } from "../models/canonicalTurnModel.js";
 import { getPersonalityById } from "../models/personalityModel.js";
 import { getUserById } from "../models/userModel.js";
 import {
@@ -370,6 +371,8 @@ export async function prepareInternalChatTurn(req) {
     userId: moodUserId,
     message: queryText,
     recentMessages,
+    turnId,
+    signal: req.turnAbortSignal || null,
   });
   turnPerformance.record("moodAppraisal", stepped.moodStep?.diagnostics?.appraisalDurationMs || 0);
   turnPerformance.record("moodAdjudication", stepped.moodStep?.diagnostics?.adjudicationDurationMs || 0, {
@@ -472,9 +475,7 @@ export async function prepareInternalChatTurn(req) {
       .join("\n\n"),
   });
 
-  return {
-    ok: true,
-    canonicalTurn: createCanonicalInternalTurnSnapshot({
+  const canonicalTurn = createCanonicalInternalTurnSnapshot({
       turnId,
       personalityId,
       userId: moodUserId,
@@ -509,7 +510,23 @@ export async function prepareInternalChatTurn(req) {
           },
         }
         : {},
-    }),
+    });
+  const acceptedTurn = canonicalTurnStore.create({
+    turnId,
+    ownerId: moodUserId,
+    personalityId,
+    channel: req.isVoiceTurn === true ? "voice" : "text",
+    acceptedAt: sourceOccurredAt,
+    preparedAt: new Date().toISOString(),
+    snapshot: canonicalTurn,
+  });
+  if (!acceptedTurn.created) {
+    return { ok: false, status: 409, error: "This turn id has already been accepted." };
+  }
+
+  return {
+    ok: true,
+    canonicalTurn,
     personality,
     personalityId,
     queryText,
@@ -534,6 +551,7 @@ export async function prepareInternalChatTurn(req) {
     generationOptions: {
       temperature: normalizedTemperature.temperature,
       maxTokens: responseStrategy?.maxTokensHint ?? null,
+      signal: req.turnAbortSignal || null,
     },
     performanceTracker: turnPerformance,
   };
@@ -672,14 +690,27 @@ export function finishAdvancedChatTurn(prepared, reply, userMessageId, assistant
 export async function internalChatHandler(req, res, next) {
   let performanceTracker = null;
   let performanceOutcome = "success";
+  let activeTurnId = null;
+  let activeTurnOwnerId = null;
   try {
     const prepared = await prepareInternalChatTurn(req);
     if (!prepared.ok) {
       return res.status(prepared.status).json({ error: prepared.error });
     }
     performanceTracker = prepared.performanceTracker;
+    activeTurnId = prepared.canonicalTurn?.turn?.turnId || null;
+    activeTurnOwnerId = prepared.moodUserId ?? null;
     if (req.onPrepared?.(prepared) === false) {
+      canonicalTurnStore.transition({ turnId: activeTurnId, ownerId: activeTurnOwnerId, nextState: "cancelled", reason: "delivery_already_exists" });
       return res.status(409).json({ error: "This voice turn has already been accepted." });
+    }
+    const generationTransition = canonicalTurnStore.transition({
+      turnId: activeTurnId,
+      ownerId: activeTurnOwnerId,
+      nextState: "generating",
+    });
+    if (!generationTransition.ok) {
+      return res.status(generationTransition.statusCode || 409).json({ error: generationTransition.error });
     }
     if (req.isVoiceTurn === true) {
       refreshCanonicalVoiceHistory(prepared);
@@ -726,9 +757,15 @@ export async function internalChatHandler(req, res, next) {
       ? await finalizeInternalVoiceReply(prepared, generatedText)
       : generatedText;
     if (!text) {
+      canonicalTurnStore.transition({ turnId: activeTurnId, ownerId: activeTurnOwnerId, nextState: "failed", reason: "empty_reply" });
       return res.status(502).json({ error: "The model returned an empty reply." });
     }
 
+    if (req.turnAbortSignal?.aborted) {
+      const abortError = new Error("Client disconnected before turn persistence.");
+      abortError.name = "AbortError";
+      throw abortError;
+    }
     if (!req.deferChatPersistence) {
       persistAdvancedChatTurn(prepared, text);
     }
@@ -744,9 +781,29 @@ export async function internalChatHandler(req, res, next) {
       payload.moodState = prepared.moodState;
       payload.moodLabel = prepared.moodLabel;
     }
-    return res.json(payload);
+    const responseResult = res.json(payload);
+    if (req.isVoiceTurn !== true) {
+      canonicalTurnStore.transition({
+        turnId: activeTurnId,
+        ownerId: activeTurnOwnerId,
+        nextState: "completed",
+        deliveryLifecycle: "completed",
+      });
+    }
+    return responseResult;
   } catch (error) {
-    performanceOutcome = "failure";
+    const turnAborted = req.turnAbortSignal?.aborted || error?.name === "AbortError" || error?.isAbort;
+    performanceOutcome = turnAborted ? "aborted" : "failure";
+    if (activeTurnId) {
+      canonicalTurnStore.transition({
+        turnId: activeTurnId,
+        ownerId: activeTurnOwnerId,
+        nextState: turnAborted ? "aborted" : "failed",
+        deliveryLifecycle: turnAborted ? "cancelled" : "failed",
+        reason: turnAborted ? "client_disconnected" : (error?.message || "turn_failed"),
+      });
+    }
+    if (turnAborted) return;
     const status = Number(error?.statusCode || error?.status);
     if (Number.isInteger(status) && status >= 400 && status < 600) {
       return res.status(status).json({

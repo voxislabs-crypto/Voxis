@@ -13,6 +13,7 @@
 // ---------------------------------------------------------------------------
 
 import { performance } from "node:perf_hooks";
+import { getOrComputeTurnAppraisal } from "./turnAppraisalCache.js";
 import { adjudicateMoodShift, isMoodAdjudicationEnabled } from "./llmService.js";
 import {
   AFFECT_DECAY_REFERENCE_SECONDS,
@@ -990,7 +991,43 @@ function isManipulativeOrAmbiguousTurn(message, recentMessages = [], personality
   );
 }
 
-async function resolveMoodEvent({ currentMood, baseline, message, personality, recentMessages = [], elapsedSeconds = 0 }) {
+async function resolveTurnScopedMoodAdjudication({
+  turnId,
+  userId,
+  personalityId,
+  personality,
+  message,
+  recentMessages,
+  baseline,
+  currentMood,
+  ruleBasedImpact,
+  signal,
+}) {
+  return getOrComputeTurnAppraisal({
+    turnId,
+    userId,
+    personalityId,
+    input: {
+      message,
+      recentMessages,
+      baseline,
+      currentMood,
+      ruleBasedImpact,
+      creativeContext: personality?.creativeContext || "",
+    },
+    compute: () => adjudicateMoodShift({
+      personality,
+      message,
+      recentMessages,
+      baseline,
+      currentMood,
+      ruleBasedImpact,
+      signal,
+    }),
+  });
+}
+
+async function resolveMoodEvent({ currentMood, baseline, message, personality, recentMessages = [], elapsedSeconds = 0, turnId = null, userId = null, personalityId = null, signal: abortSignal = null }) {
   const ruleBasedEvent = analyzeMessageSentiment(message);
   const ambiguous = isManipulativeOrAmbiguousTurn(message, recentMessages, personality);
   const signal = classifySocialSignal(message);
@@ -1009,20 +1046,31 @@ async function resolveMoodEvent({ currentMood, baseline, message, personality, r
   let adjudication = null;
   let adjudicationDurationMs = 0;
   let adjudicationInvocationCount = 0;
+  let appraisalCacheHit = false;
+  let appraisalCacheable = false;
 
   if (isMoodAdjudicationEnabled() && ambiguous) {
     const adjudicationStartedAt = performance.now();
-    adjudicationInvocationCount += 1;
+
     let adjudicatedEvent;
+    let appraisal;
     try {
-      adjudicatedEvent = await adjudicateMoodShift({
+      appraisal = await resolveTurnScopedMoodAdjudication({
         personality,
         message,
         recentMessages,
         baseline,
         currentMood,
         ruleBasedImpact: ruleBasedEvent,
+        turnId,
+        userId,
+        personalityId,
+        signal: abortSignal,
       });
+      adjudicatedEvent = appraisal.value;
+      appraisalCacheHit = appraisal.cacheHit;
+      appraisalCacheable = appraisal.cacheable;
+      adjudicationInvocationCount = appraisal.cacheHit ? 0 : 1;
     } finally {
       adjudicationDurationMs = performance.now() - adjudicationStartedAt;
     }
@@ -1078,6 +1126,9 @@ async function resolveMoodEvent({ currentMood, baseline, message, personality, r
       usedSemantic: Boolean(adjudication?.usedSemantic),
       adjudicationDurationMs: Math.round(adjudicationDurationMs),
       adjudicationInvocationCount,
+      appraisalCacheHit,
+      appraisalCacheMiss: appraisalCacheable && !appraisalCacheHit,
+      appraisalCacheable,
       semanticWeight: adjudication?.semanticWeight || 0,
       confidence: adjudication?.confidence || 0,
       rationale: adjudication?.rationale || "",
@@ -1106,6 +1157,10 @@ export async function stepMoodDetailed({
   recentMessages = [],
   preferenceDelta = null,
   runtimeConfig = null,
+  turnId = null,
+  userId = null,
+  personalityId = null,
+  signal = null,
   nowMs = Date.now(),
 }) {
   const runtime = resolveMoodRuntimeConfig({ ...DEFAULT_MOOD_RUNTIME, ...(runtimeConfig || {}) });
@@ -1132,7 +1187,16 @@ export async function stepMoodDetailed({
     personality,
     recentMessages,
     elapsedSeconds,
+    turnId,
+    userId,
+    personalityId,
+    signal,
   });
+  if (signal?.aborted) {
+    const abortError = signal.reason instanceof Error ? signal.reason : new Error("Turn appraisal aborted.");
+    abortError.name = abortError.name || "AbortError";
+    throw abortError;
+  }
   diagnostics.appraisalDurationMs = Math.round(performance.now() - appraisalStartedAt);
 
   // Layer persona preference delta on top of the social-signal event.

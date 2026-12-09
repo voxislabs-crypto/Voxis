@@ -172,6 +172,41 @@ ensureColumn("voice_delivery_turns", "turnStatus", "TEXT NOT NULL DEFAULT 'accep
 ensureColumn("voice_delivery_turns", "generatedText", "TEXT NOT NULL DEFAULT ''");
 
 db.exec(`
+  CREATE TABLE IF NOT EXISTS canonical_turns (
+    turnId TEXT PRIMARY KEY,
+    ownerId INTEGER,
+    personalityId INTEGER NOT NULL,
+    channel TEXT NOT NULL CHECK (channel IN ('text', 'voice')),
+    lifecycle TEXT NOT NULL CHECK (lifecycle IN ('received', 'validated', 'accepted', 'generating', 'completed', 'cancelled', 'failed', 'aborted')),
+    deliveryLifecycle TEXT NOT NULL DEFAULT 'pending',
+    createdAt TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    acceptedAt TEXT,
+    preparedAt TEXT,
+    generatingAt TEXT,
+    terminalAt TEXT,
+    snapshot TEXT NOT NULL DEFAULT '{}',
+    terminalReason TEXT NOT NULL DEFAULT '',
+    updatedAt TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+  );
+  CREATE INDEX IF NOT EXISTS idx_canonical_turns_owner_created
+    ON canonical_turns(ownerId, createdAt DESC);
+  CREATE INDEX IF NOT EXISTS idx_canonical_turns_persona_created
+    ON canonical_turns(personalityId, createdAt DESC);
+  CREATE TABLE IF NOT EXISTS canonical_turn_events (
+    id INTEGER PRIMARY KEY,
+    turnId TEXT NOT NULL,
+    fromState TEXT,
+    toState TEXT NOT NULL,
+    occurredAt TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    detail TEXT NOT NULL DEFAULT '',
+    FOREIGN KEY (turnId) REFERENCES canonical_turns(turnId) ON DELETE CASCADE
+  );
+  CREATE INDEX IF NOT EXISTS idx_canonical_turn_events_turn
+    ON canonical_turn_events(turnId, id ASC);
+`);
+
+
+db.exec(`
   CREATE INDEX IF NOT EXISTS idx_chat_messages_personality_id
   ON chat_messages (personalityId, id DESC)
 `);
@@ -349,6 +384,25 @@ ensureColumn("memory_candidates", "retryCount", "INTEGER NOT NULL DEFAULT 0");
 ensureColumn("memory_candidates", "lastError", "TEXT NOT NULL DEFAULT ''");
 ensureColumn("memory_candidates", "confidence", "REAL");
 ensureColumn("memory_candidates", "affectSnapshotJson", "TEXT NOT NULL DEFAULT ''");
+
+db.exec(`
+  CREATE TABLE IF NOT EXISTS memory_scope_reassignment_audits (
+    id INTEGER PRIMARY KEY,
+    actorUserId INTEGER NOT NULL,
+    recordType TEXT NOT NULL CHECK (recordType IN ('personality_memory', 'user_memory')),
+    recordId INTEGER NOT NULL,
+    previousScopeType TEXT NOT NULL,
+    nextScopeType TEXT NOT NULL,
+    scopeUserId INTEGER NOT NULL,
+    scopePersonalityId INTEGER,
+    linkedCandidateCount INTEGER NOT NULL DEFAULT 0,
+    createdAt TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+  )
+`);
+db.exec(`
+  CREATE INDEX IF NOT EXISTS idx_memory_scope_reassignment_actor
+  ON memory_scope_reassignment_audits (actorUserId, createdAt DESC, id DESC)
+`);
 
 db.exec(`
   CREATE INDEX IF NOT EXISTS idx_memory_candidates_target_status
