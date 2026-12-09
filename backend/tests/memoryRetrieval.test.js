@@ -13,6 +13,7 @@ import { stageMemoryCandidate } from "../services/memoryCandidateService.js";
 import {
   createVisionMemoryCandidate,
   getRelevantPersonalityMemory,
+  getAllPersonalityMemory,
   pruneMemories,
   retrieveMemories,
   upsertMemoryFact,
@@ -185,6 +186,11 @@ describe("temporal memory retrieval", () => {
 
     expect(personaMemories.map((memory) => memory.id)).toContain(personaScopedId);
     expect(personaMemories.map((memory) => memory.id)).not.toContain(personaLegacyId);
+    const journalMemories = getAllPersonalityMemory(RETRIEVE_ID, { userId: USER_ID });
+    const unscopedJournalMemories = getAllPersonalityMemory(RETRIEVE_ID);
+    expect(journalMemories.map((memory) => memory.id)).toContain(personaScopedId);
+    expect(journalMemories.map((memory) => memory.id)).not.toContain(personaLegacyId);
+    expect(unscopedJournalMemories).toEqual([]);
     expect(userMemories.map((memory) => memory.id)).toContain(userScopedId);
     expect(userMemories.map((memory) => memory.id)).not.toContain(userLegacyId);
   });

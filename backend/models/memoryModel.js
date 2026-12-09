@@ -1037,9 +1037,9 @@ export function deleteMemoryFact(id, database = db) {
   database.prepare(`DELETE FROM personality_memory WHERE id = ?`).run(id);
 }
 
-// Fetch all facts for a personality (no limit — for journal view)
-export function getAllPersonalityMemory(personalityId) {
-  return listPersonalityMemoryRows(personalityId, { includeAll: true }).map(stripEmbedding);
+// Fetch persona-scoped facts for the authenticated owner's journal view (no limit).
+export function getAllPersonalityMemory(personalityId, { userId } = {}) {
+  return listPersonalityMemoryRows(personalityId, { userId }).map(stripEmbedding);
 }
 
 export function clearPersonalityMemory(personalityId, database = db) {

@@ -18,7 +18,7 @@ export function listMemoryHandler(req, res) {
   const id = parseInt(req.params.id, 10);
   if (!id) return res.status(400).json({ error: "Invalid personality id." });
   if (!resolveOwnedPersona(req, res, id)) return;
-  res.json(getAllPersonalityMemory(id));
+  res.json(getAllPersonalityMemory(id, { userId: req.voxisUser?.id }));
 }
 
 export async function backfillMemoryEmbeddingsHandler(req, res, next) {
