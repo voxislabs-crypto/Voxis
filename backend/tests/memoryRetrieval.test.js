@@ -149,6 +149,15 @@ describe("temporal memory retrieval", () => {
       { userId: USER_ID },
     );
 
+    const related = await getRelevantPersonalityMemory(
+      RETRIEVE_ID,
+      "What is in the Voxis Forge approval boundary?",
+      10,
+      { userId: USER_ID },
+    );
+    expect(related.some((memory) => memory.id === schemeId)).toBe(true);
+    expect(related.some((memory) => memory.id === identityId)).toBe(true);
+
     const unrelated = await getRelevantPersonalityMemory(
       RETRIEVE_ID,
       "What should we cook for dinner tonight?",
@@ -157,14 +166,6 @@ describe("temporal memory retrieval", () => {
     );
     expect(unrelated.some((memory) => memory.id === schemeId)).toBe(false);
     expect(unrelated.some((memory) => memory.id === identityId)).toBe(true);
-
-    const related = await getRelevantPersonalityMemory(
-      RETRIEVE_ID,
-      "What is in the Voxis Forge approval boundary?",
-      10,
-      { userId: USER_ID },
-    );
-    expect(related.some((memory) => memory.id === schemeId)).toBe(true);
   });
 
   it("returns candidate provenance with promoted personality memories", async () => {

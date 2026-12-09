@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { createTurnPerformanceTracker } from "../services/turnPerformance.js";
 
 const mocks = vi.hoisted(() => ({
   getRelevantPersonalityMemory: vi.fn(),
@@ -209,6 +210,70 @@ describe("turn memory context service", () => {
         0,
         { invocationCount: 0 },
       );
+  });
+
+  it("records retrieval duration and invocation counts for active and skipped stages", async () => {
+    const activeTracker = createTurnPerformanceTracker({
+      turnId: "turn-retrieval-active",
+      channel: "text",
+    });
+    await prepareSharedTurnContext({
+      turnId: "turn-retrieval-active",
+      source: "text",
+      personality: { goals: ["learn astronomy"] },
+      personalityId: 42,
+      userId: 7,
+      query: "Do you remember the photo from last time?",
+      visionFrames: ["frame"],
+      turnPerformance: activeTracker,
+    });
+
+    const activeStages = activeTracker.snapshot().stages;
+    for (const stage of [
+      "personaMemoryRetrieval",
+      "userMemoryRetrieval",
+      "visualMemoryRetrieval",
+      "rawHistoryRetrieval",
+      "workingVisionRetrieval",
+      "personaPreferencesRetrieval",
+    ]) {
+      expect(activeStages[stage]).toMatchObject({
+        invocationCount: 1,
+        failures: 0,
+      });
+      expect(activeStages[stage].durationMs).toBeGreaterThanOrEqual(0);
+    }
+
+    mocks.shouldRetrieveVisualMemory.mockReturnValue(false);
+    const skippedTracker = createTurnPerformanceTracker({
+      turnId: "turn-retrieval-skipped",
+      channel: "text",
+    });
+    await prepareSharedTurnContext({
+      turnId: "turn-retrieval-skipped",
+      source: "text",
+      personality: { goals: [] },
+      personalityId: 42,
+      userId: 7,
+      query: "What is the boiling point of water?",
+      turnPerformance: skippedTracker,
+    });
+
+    const skippedStages = skippedTracker.snapshot().stages;
+    for (const stage of [
+      "personaMemoryRetrieval",
+      "userMemoryRetrieval",
+      "visualMemoryRetrieval",
+      "rawHistoryRetrieval",
+      "workingVisionRetrieval",
+      "personaPreferencesRetrieval",
+    ]) {
+      expect(skippedStages[stage]).toMatchObject({
+        durationMs: 0,
+        invocationCount: 0,
+        failures: 0,
+      });
+    }
   });
 
   it("resolves current-turn identity and filters conflicting identity memories", async () => {
