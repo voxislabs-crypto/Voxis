@@ -1181,6 +1181,18 @@ export function prepareSpeechSynthesis({ personality, text, voiceProfile, speech
     appendInjectedPhrase: false,
     ttsEngine: resolvedEngine,
   });
+  if (speechPacket?.sfxOrchestration?.mode === "shadow") {
+    console.info("[VOXIS SFX ORCHESTRATOR] shadow", {
+      personalityId: personality?.id ?? null,
+      reason: speechPacket.sfxOrchestration.reason,
+      selectedTag: speechPacket.sfxOrchestration.selected?.tag || null,
+      selectedScore: speechPacket.sfxOrchestration.selected?.score ?? null,
+      candidates: speechPacket.sfxOrchestration.candidates.map(({ tag, score, evidenceCount, cooldownPenalty }) => ({
+        tag, score, evidenceCount, cooldownPenalty,
+      })),
+    });
+  }
+
   let directedText = String(speechPacket?.speech || text || "").trim();
   
   // Strip [SFX:tag] markers and build sfxTimeline

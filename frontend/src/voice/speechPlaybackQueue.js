@@ -53,6 +53,14 @@ export function splitCompleteSentences(text) {
   }
 
   let protectedSource = source;
+  const protectedTokens = [];
+  // Pause and SFX directives are syntax, not sentence punctuation. Protect
+  // their internal punctuation so streaming never splits a directive.
+  protectedSource = protectedSource.replace(/<pause\s*=[^>]*>|\[SFX:[^\]]*\]/gi, (token) => {
+    const placeholder = "__VOXIS_TOKEN_" + protectedTokens.length + "__";
+    protectedTokens.push(token);
+    return placeholder;
+  });
   for (const abbr of COMMON_ABBREVIATIONS) {
     protectedSource = protectedSource.replace(
       new RegExp(escapeRegex(abbr), "g"),
@@ -62,7 +70,9 @@ export function splitCompleteSentences(text) {
 
   const sentences = [];
   const matcher = /[^.!?\n]+[.!?]+["')\]]*\s*/g;
-  const restoreDots = (value) => String(value || "").replace(new RegExp(DOT_PLACEHOLDER, "g"), ".");
+  const restoreDots = (value) => String(value || "")
+    .replace(new RegExp(DOT_PLACEHOLDER, "g"), ".")
+    .replace(/__VOXIS_TOKEN_(\d+)__/g, (placeholder, index) => protectedTokens[Number(index)] || placeholder);
   let match = null;
   let cursor = 0;
 

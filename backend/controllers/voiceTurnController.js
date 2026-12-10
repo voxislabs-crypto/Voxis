@@ -1,5 +1,5 @@
 import { getPersonalityById } from "../models/personalityModel.js";
-import { generateSpeechAudio, isGatewayFishTts } from "../services/ttsService.js";
+import { generateSpeechAudio, isGatewayFishTts, resolveSpeechEngine } from "../services/ttsService.js";
 import { sanitizeVoiceProfile } from "../services/voiceProfileSanitizer.js";
 import {
   finalizeInternalVoiceReply,
@@ -476,14 +476,18 @@ async function handleStreamingVoiceTurn(req, res, next) {
         performanceTracker?.markFirstToken();
         return onToken(...args);
       };
+      const generationOptions = {
+        ...options,
+        turnPerformance: performanceTracker,
+      };
       if (prepared.safetyReply) {
         await onTimedToken(prepared.safetyReply);
         return { reply: prepared.safetyReply, model: null };
       }
       if (!prepared.requiresBufferedFinalize) {
-        return generateChatCompletionStreamWithMeta(messages, onTimedToken, options);
+        return generateChatCompletionStreamWithMeta(messages, onTimedToken, generationOptions);
       }
-      const generation = await generateChatCompletionStreamWithMeta(messages, () => {}, options);
+      const generation = await generateChatCompletionStreamWithMeta(messages, () => {}, generationOptions);
       const reply = await finalizeInternalVoiceReply(prepared, generation.reply);
       if (reply) await onTimedToken(reply);
       return { ...generation, reply };
@@ -560,6 +564,18 @@ async function handleStreamingVoiceTurn(req, res, next) {
     const performanceOutcome = result?.status === "complete"
       ? "success"
       : (result?.status || "success");
+    try {
+      performanceTracker?.recordVoicePipeline?.({
+        batchSpeech,
+        ttsEngine: resolveSpeechEngine(voiceProfile, personality),
+        model: result?.model || null,
+        segmentCount: result?.deliveredSegments ?? 0,
+        cancelReason: result?.reason || result?.failureReason || null,
+        ...(result?.timing || {}),
+      });
+    } catch {
+      /* telemetry must never break the turn */
+    }
     performanceTracker?.report(performanceOutcome);
     settled = true;
     try {

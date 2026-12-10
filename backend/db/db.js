@@ -682,4 +682,27 @@ db.exec(`
 // are stored in the existing user_memory table — no schema change needed.
 // ---------------------------------------------------------------------------
 
+// Durable post-response learning queue. Jobs are leased, retried, and recovered after restart.
+db.exec(`
+  CREATE TABLE IF NOT EXISTS post_turn_learning_jobs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    idempotencyKey TEXT NOT NULL UNIQUE,
+    taskType TEXT NOT NULL CHECK (taskType IN ('personality_memory', 'persona_preferences')),
+    payload TEXT NOT NULL DEFAULT '{}',
+    status TEXT NOT NULL DEFAULT 'queued' CHECK (status IN ('queued', 'running', 'completed', 'failed')),
+    attempts INTEGER NOT NULL DEFAULT 0,
+    maxAttempts INTEGER NOT NULL DEFAULT 4,
+    availableAt TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    lockedAt TEXT,
+    lastError TEXT NOT NULL DEFAULT '',
+    createdAt TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updatedAt TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+  )
+`);
+
+db.exec(`
+  CREATE INDEX IF NOT EXISTS idx_post_turn_learning_jobs_ready
+  ON post_turn_learning_jobs (status, availableAt, createdAt)
+`);
+
 export default db;

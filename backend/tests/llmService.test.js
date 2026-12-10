@@ -54,6 +54,7 @@ describe("llmService model fallback", () => {
     delete process.env.LLM_MODEL;
     delete process.env.LLM_LOCK_ENV;
     delete process.env.MOOD_ADJUDICATION_ENABLED;
+    delete process.env.OPENROUTER_AUTO_FALLBACK_EARLY;
   });
 
   function configuredStreamModels() {
@@ -103,6 +104,7 @@ describe("llmService model fallback", () => {
     }
 
     delete process.env.MOOD_ADJUDICATION_ENABLED;
+    delete process.env.OPENROUTER_AUTO_FALLBACK_EARLY;
     expect(isMoodAdjudicationEnabled()).toBe(true);
   });
 
@@ -450,9 +452,21 @@ describe("llmService model fallback", () => {
         { type: "image_url", image_url: { url: "data:image/jpeg;base64,AAAA" } },
       ],
     }];
-    const result = await generateChatCompletionStreamWithMeta(messages, vi.fn());
+    const turnPerformance = { recordProviderAttempt: vi.fn() };
+    const result = await generateChatCompletionStreamWithMeta(messages, vi.fn(), { turnPerformance });
 
     expect(result.reply).toBe("A visible red sign.");
+    expect(turnPerformance.recordProviderAttempt).toHaveBeenCalledWith(expect.objectContaining({
+      attempt: 1,
+      provider: "nvidia",
+      model: "nvidia/nemotron-3.5-super-vl-120b-a12b",
+      outcome: "success",
+      requestPreparationMs: expect.any(Number),
+      requestToHeadersMs: expect.any(Number),
+      headersToFirstChunkMs: expect.any(Number),
+      requestToFirstContentMs: expect.any(Number),
+      totalMs: expect.any(Number),
+    }));
     expect(JSON.parse(global.fetch.mock.calls[0][1].body)).toMatchObject({
       reasoning_effort: "none",
       stream: true,
@@ -582,15 +596,149 @@ describe("llmService model fallback", () => {
 
     const { generateChatCompletionStreamWithMeta } = await import("../services/llmService.js");
     const tokens = [];
+    const turnPerformance = { recordProviderAttempt: vi.fn() };
     const result = await generateChatCompletionStreamWithMeta(
       [{ role: "user", content: "hello" }],
       (token) => tokens.push(token),
+      { turnPerformance },
     );
 
     expect(result.reply).toBe("Fallback reply.");
     expect(tokens).toEqual(["Fallback reply."]);
     expect(global.fetch).toHaveBeenCalledTimes(2);
     expect(JSON.parse(global.fetch.mock.calls[1][1].body).model).toBe("model-fallback");
+  });
+
+  it("skips NVIDIA catalog models that are not suitable chat-completion fallbacks", async () => {
+    mockGetLlmRuntimeConfig.mockReturnValue({
+      provider: "nvidia",
+      baseUrl: "https://integrate.api.nvidia.com/v1",
+      apiKey: "nvapi-test",
+      model: "nvidia/nemotron-3.5-super-vl-120b-a12b",
+      models: [
+        { id: "nvidia/nemotron-3.5-super-vl-120b-a12b", isFree: false },
+        { id: "bigcode/starcoder2-15b", isFree: false },
+        { id: "fastino/gliner2-pii", isFree: false },
+        { id: "google/gemma-3-12b-it", isFree: false },
+      ],
+    });
+
+    global.fetch
+      .mockResolvedValueOnce(streamResponse([
+        new TextEncoder().encode("data: [DONE]\n\n"),
+      ]))
+      .mockResolvedValueOnce(streamResponse([
+        streamChunk("Recovered with a chat model."),
+        new TextEncoder().encode("data: [DONE]\n\n"),
+      ]));
+
+    const { generateChatCompletionStreamWithMeta } = await import("../services/llmService.js");
+    const result = await generateChatCompletionStreamWithMeta(
+      [{ role: "user", content: "hello" }],
+      vi.fn(),
+    );
+
+    expect(result.reply).toBe("Recovered with a chat model.");
+    expect(global.fetch).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(global.fetch.mock.calls[1][1].body).model).toBe("google/gemma-3-12b-it");
+  });
+
+  it("skips audio-generation catalog models in chat-completion fallback chains", async () => {
+    mockGetLlmRuntimeConfig.mockReturnValue({
+      provider: "openrouter",
+      baseUrl: "https://openrouter.ai/api/v1",
+      apiKey: "sk-or-v1-test",
+      model: "meta/muse-ember-1.1:free",
+      models: [
+        { id: "meta/muse-ember-1.1:free", isFree: true },
+        { id: "google/lyria-3-pro-preview", isFree: true },
+        { id: "google/gemma-4-26b-a4b-it:free", isFree: true },
+      ],
+    });
+
+    global.fetch
+      .mockResolvedValueOnce({
+        ok: false,
+        status: 429,
+        text: vi.fn().mockResolvedValue(JSON.stringify({ error: { message: "Rate limited" } })),
+      })
+      .mockResolvedValueOnce(streamResponse([
+        streamChunk("Recovered with a chat model."),
+        new TextEncoder().encode("data: [DONE]\n\n"),
+      ]));
+
+    const { generateChatCompletionStreamWithMeta } = await import("../services/llmService.js");
+    const result = await generateChatCompletionStreamWithMeta(
+      [{ role: "user", content: "hello" }],
+      vi.fn(),
+    );
+
+    expect(result.reply).toBe("Recovered with a chat model.");
+    expect(global.fetch).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(global.fetch.mock.calls[1][1].body).model).toBe("google/gemma-4-26b-a4b-it:free");
+  });
+
+  it("prioritizes OpenRouter Auto only when early Auto fallback is explicitly enabled", async () => {
+    mockGetLlmRuntimeConfig.mockReturnValue({
+      provider: "openrouter",
+      baseUrl: "https://openrouter.ai/api/v1",
+      apiKey: "sk-or-v1-test",
+      model: "meta/muse-ember-1.1:free",
+      models: [
+        { id: "meta/muse-ember-1.1:free", isFree: true },
+        { id: "google/gemma-4-26b-a4b-it:free", isFree: true },
+        { id: "openrouter/auto", isFree: true },
+      ],
+    });
+    process.env.OPENROUTER_AUTO_FALLBACK_EARLY = "true";
+    global.fetch
+      .mockResolvedValueOnce({
+        ok: false,
+        status: 429,
+        text: vi.fn().mockResolvedValue(JSON.stringify({ error: { message: "Rate limited" } })),
+      })
+      .mockResolvedValueOnce(streamResponse([
+        streamChunk("Recovered through Auto."),
+        new TextEncoder().encode("data: [DONE]\n\n"),
+      ]));
+
+    const { generateChatCompletionStreamWithMeta } = await import("../services/llmService.js");
+    const result = await generateChatCompletionStreamWithMeta([{ role: "user", content: "hello" }], vi.fn());
+
+    expect(result.reply).toBe("Recovered through Auto.");
+    expect(global.fetch).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(global.fetch.mock.calls[1][1].body).model).toBe("openrouter/auto");
+  });
+
+  it("keeps catalog fallback order unchanged unless early OpenRouter Auto fallback is enabled", async () => {
+    mockGetLlmRuntimeConfig.mockReturnValue({
+      provider: "openrouter",
+      baseUrl: "https://openrouter.ai/api/v1",
+      apiKey: "sk-or-v1-test",
+      model: "meta/muse-ember-1.1:free",
+      models: [
+        { id: "meta/muse-ember-1.1:free", isFree: true },
+        { id: "google/gemma-4-26b-a4b-it:free", isFree: true },
+        { id: "openrouter/auto", isFree: true },
+      ],
+    });
+    global.fetch
+      .mockResolvedValueOnce({
+        ok: false,
+        status: 429,
+        text: vi.fn().mockResolvedValue(JSON.stringify({ error: { message: "Rate limited" } })),
+      })
+      .mockResolvedValueOnce(streamResponse([
+        streamChunk("Recovered through the next free catalog entry."),
+        new TextEncoder().encode("data: [DONE]\n\n"),
+      ]));
+
+    const { generateChatCompletionStreamWithMeta } = await import("../services/llmService.js");
+    const result = await generateChatCompletionStreamWithMeta([{ role: "user", content: "hello" }], vi.fn());
+
+    expect(result.reply).toBe("Recovered through the next free catalog entry.");
+    expect(global.fetch).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(global.fetch.mock.calls[1][1].body).model).toBe("google/gemma-4-26b-a4b-it:free");
   });
 
   it("falls back when a non-streaming provider returns empty message content", async () => {

@@ -354,6 +354,139 @@ test("plays the first audio segment before the rest of the stream arrives", asyn
   assert.equal(speaking, 1);
 });
 
+test("records first audio receipt as turn-relative elapsed time with a shared monotonic timestamp", async () => {
+  const originalCreateObjectURL = URL.createObjectURL;
+  URL.createObjectURL = () => "blob:timed-audio";
+  const encoder = new TextEncoder();
+  const events = [
+    streamEvent(1, "turn_started", { queueCapacity: 2 }),
+    streamEvent(2, "text_segment", { index: 0, text: "Hello." }),
+    streamEvent(3, "audio_segment", {
+      index: 0,
+      contentType: "audio/wav",
+      encoding: "base64",
+      audioBase64: btoa("audio"),
+      byteLength: 5,
+      independentlyPlayable: true,
+      headerIncluded: true,
+    }),
+    streamEvent(4, "segment_complete", { index: 0 }),
+    streamEvent(5, "turn_complete", { text: "Hello.", segmentCount: 1 }),
+  ];
+  for (const event of events) {
+    event.turnId = "turn-clock-test";
+    if (event.segmentId) event.segmentId = "turn-clock-test:s0";
+  }
+  const emitted = [];
+  const acceptedAt = performance.now() - 250;
+  const adapter = createPhoneBrainAdapter({
+    authFetch: async () => ({
+      ok: true,
+      headers: { get: () => "application/x-ndjson" },
+      body: new ReadableStream({
+        start(controller) {
+          controller.enqueue(encoder.encode(events.map((event) => `${JSON.stringify(event)}\n`).join("")));
+          controller.close();
+        },
+      }),
+    }),
+    onAudioSegment: () => true,
+    emitStage: (event) => emitted.push(event),
+  });
+
+  try {
+    await adapter({ transcript: "Hello", turnId: "turn-clock-test", acceptedAt });
+  } finally {
+    URL.createObjectURL = originalCreateObjectURL;
+  }
+
+  const receipt = emitted.find((event) => event.stage === "client.receipt");
+  assert.ok(receipt, "first audio receipt stage should be emitted");
+  assert.ok(receipt.durationMs >= 0 && receipt.durationMs < 1000,
+    `turn-relative duration should be elapsed milliseconds, got ${receipt.durationMs}`);
+  assert.ok(receipt.sinceTurnAcceptedMs >= 200 && receipt.sinceTurnAcceptedMs < 1000,
+    `acceptance-relative duration should use the supplied monotonic origin, got ${receipt.sinceTurnAcceptedMs}`);
+  assert.ok(Number.isFinite(receipt.timestampMs), "receipt should include a shared monotonic timestamp");
+  assert.ok(Number.isFinite(emitted.find((event) => event.stage === "brain_turn.start")?.timestampMs),
+    "brain start should share the monotonic timestamp domain");
+});
+
+test("records server timing offsets without the spoken reply", async () => {
+  const originalCreateObjectURL = URL.createObjectURL;
+  URL.createObjectURL = () => "blob:server-timing";
+  const encoder = new TextEncoder();
+  const reply = "Private spoken reply that must stay out of telemetry.";
+  const events = [
+    streamEvent(1, "turn_started", { queueCapacity: 2 }),
+    streamEvent(2, "text_segment", { index: 0, text: reply }),
+    streamEvent(3, "audio_segment", {
+      index: 0,
+      contentType: "audio/wav",
+      encoding: "base64",
+      audioBase64: btoa("audio"),
+      byteLength: 5,
+      independentlyPlayable: true,
+      headerIncluded: true,
+    }),
+    streamEvent(4, "segment_complete", { index: 0 }),
+    streamEvent(5, "turn_complete", {
+      text: reply,
+      model: "meta/muse-ember-1.1:free",
+      segmentCount: 1,
+      timing: {
+        llmDispatchOffsetMs: 20,
+        firstTokenOffsetMs: 4100,
+        firstSpeechSegmentOffsetMs: 9000,
+        firstTtsDispatchOffsetMs: 9010,
+        firstTtsCompleteOffsetMs: 12000,
+        firstAudioDeliveryOffsetMs: 12040,
+        turnCompleteOffsetMs: 12080,
+        segmentGapMs: [],
+      },
+    }),
+  ];
+  for (const event of events) {
+    event.turnId = "turn-server-timing";
+    if (event.segmentId) event.segmentId = "turn-server-timing:s0";
+  }
+  const emitted = [];
+  const adapter = createPhoneBrainAdapter({
+    authFetch: async () => ({
+      ok: true,
+      headers: { get: () => "application/x-ndjson" },
+      body: new ReadableStream({
+        start(controller) {
+          controller.enqueue(encoder.encode(events.map((event) => `${JSON.stringify(event)}\n`).join("")));
+          controller.close();
+        },
+      }),
+    }),
+    onAudioSegment: () => true,
+    emitStage: (event) => emitted.push(event),
+  });
+
+  try {
+    const result = await adapter({ transcript: "Hello", turnId: "turn-server-timing" });
+    assert.equal(result.text, reply);
+  } finally {
+    URL.createObjectURL = originalCreateObjectURL;
+  }
+
+  const timing = emitted.find((event) => event.stage === "server.timing");
+  assert.ok(timing, "server timing stage should be emitted");
+  assert.equal(timing.clock, "server-monotonic-offset");
+  assert.equal(timing.turnId, "turn-server-timing");
+  assert.equal(timing.model, "meta/muse-ember-1.1:free");
+  assert.equal(timing.segmentCount, 1);
+  assert.equal(timing.serverTiming.firstTokenOffsetMs, 4100);
+  assert.equal(timing.serverTiming.firstAudioDeliveryOffsetMs, 12040);
+  assert.equal(timing.durationMs, 12080);
+  const serialized = JSON.stringify(emitted);
+  assert.equal(serialized.includes(reply), false);
+  const end = emitted.find((event) => event.stage === "brain_turn.end");
+  assert.ok(emitted.indexOf(timing) < emitted.indexOf(end));
+});
+
 test("aborts an in-flight stream without returning a completed reply", async () => {
   let releaseRest;
   const encoder = new TextEncoder();

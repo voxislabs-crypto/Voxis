@@ -222,8 +222,8 @@ describe("response length strategy", () => {
     const chatBody = chat.slice(chatStart);
     const mood = chatBody.indexOf("stepAndPersistTurnMood({");
     const affect = chatBody.indexOf("userContext = runUserContextTurn");
-    const strategy = chatBody.indexOf("responseStrategy = classifyResponseStrategy");
-    const prompt = chatBody.indexOf("responseStrategy,");
+    const strategy = chatBody.indexOf("classifyResponseStrategy({");
+    const prompt = chatBody.indexOf("buildResponseStrategyPromptSection(responseStrategy)");
     expect(strategy).toBeGreaterThan(mood);
     expect(strategy).toBeGreaterThan(affect);
     expect(prompt).toBeGreaterThan(strategy);

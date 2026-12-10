@@ -37,7 +37,7 @@ import {
 import { moodFromLabel, moodToLabel, moodToPromptFragment } from "../services/moodEngine.js";
 import { classifyResponseStrategy, isResponseStrategyEnabled } from "../services/responseStrategy.js";
 import { advanceTurnMood } from "../services/turnMood.js";
-import { writeExtractedPersonalityMemories } from "../services/personalityMemoryWrite.js";
+import { enqueuePostTurnLearningJob } from "../services/postTurnLearningQueue.js";
 import { runUserContextTurn } from "../services/userContextTurn.js";
 import {
   buildVisionUserContent,
@@ -290,6 +290,7 @@ export async function prepareInternalChatTurn(req) {
     turnId,
     channel: req.isVoiceTurn === true ? "voice" : "text",
   });
+  turnPerformance.setIdentity?.({ id: personalityId, name: personality.name });
   const temporalContext = buildTemporalContext({
     timeZone: req.body?.timeZone,
     config: getTemporalAwarenessConfig(),
@@ -423,6 +424,7 @@ export async function prepareInternalChatTurn(req) {
     interruptionContext: req.voiceInterruptionContext,
   });
 
+  const interactionCorePromptSection = buildInteractionCorePromptSection(interactionCore);
   const promptOptions = {
     currentMoodLabel: moodLabel,
     conversationKey: `${personalityId}:${moodUserId ?? "anon"}`,
@@ -430,7 +432,8 @@ export async function prepareInternalChatTurn(req) {
     userName: sharedTurnContext.userName,
     userContext,
     responseStrategy,
-    interactionCore,
+    // Internal/voice turns inject Interaction Core once as the leading system message below.
+    includeInteractionCore: false,
     temporalContext,
   };
   const promptPackage = buildPersonaPromptPackage(
@@ -470,9 +473,21 @@ export async function prepareInternalChatTurn(req) {
   }
   llmMessages.unshift({
     role: "system",
-    content: [buildInteractionCorePromptSection(interactionCore), ...voicePolicySections]
+    content: [interactionCorePromptSection, ...voicePolicySections]
       .filter(Boolean)
       .join("\n\n"),
+  });
+
+  turnPerformance.recordRequestContext?.({
+    messages: llmMessages,
+    historyCount: history.length,
+    personaMemoryCount: memoryFacts.length,
+    userMemoryCount: userMemoryFacts.length,
+    visualMemoryCount: visualObservations.length,
+    sharedMemoryMessageCount: sharedMemoryPromptMessages.length,
+    rawHistoryChars: rawHistoryPromptSection.length,
+    personaPromptChars: promptPackage.prompt.length,
+    injectedMemoryCount: promptPackage.debug?.injectedMemories?.length || 0,
   });
 
   const canonicalTurn = createCanonicalInternalTurnSnapshot({
@@ -625,6 +640,32 @@ export function persistAdvancedChatTurn(prepared, text) {
 }
 
 export function finishAdvancedChatTurn(prepared, reply, userMessageId, assistantMessageId) {
+  // Persist the learning job before returning; the worker owns extraction and retries.
+  if (!prepared.visionFramesAttached && prepared.moodUserId) {
+    try {
+      enqueuePostTurnLearningJob({
+        taskType: "personality_memory",
+        turnId: prepared.canonicalTurn?.turn?.turnId,
+        payload: {
+          personality: prepared.personality,
+          personalityId: prepared.personalityId,
+          userMessage: prepared.queryText,
+          assistantReply: reply,
+          existingFacts: prepared.memoryFacts,
+          sourceModality: "voice",
+          sourceTurnId: prepared.canonicalTurn?.turn?.turnId || null,
+          userId: prepared.moodUserId,
+          sourceOccurredAt: prepared.sourceOccurredAt,
+        },
+      });
+    } catch (error) {
+      console.warn("[internal-chat] memory enqueue failed (non-fatal)", {
+        personalityId: prepared.personalityId,
+        error: String(error?.message || error || "unknown"),
+      });
+    }
+  }
+
   setImmediate(() => {
     embedChatMessageAsync(userMessageId, prepared.queryText).catch((err) => {
       console.warn("[InternalChat] message embedding failed (non-fatal)", {
@@ -659,25 +700,7 @@ export function finishAdvancedChatTurn(prepared, reply, userMessageId, assistant
       }
     }
 
-    // Visual-turn replies stay in the rolling chat transcript, not extracted persona memory.
-    if (!prepared.visionFramesAttached) {
-      writeExtractedPersonalityMemories({
-        personality: prepared.personality,
-        personalityId: prepared.personalityId,
-        userMessage: prepared.queryText,
-        assistantReply: reply,
-        existingFacts: prepared.memoryFacts,
-        sourceModality: "voice",
-        sourceTurnId: prepared.canonicalTurn?.turn?.turnId || null,
-        userId: prepared.moodUserId,
-        sourceOccurredAt: prepared.sourceOccurredAt,
-      }).catch((error) => {
-        console.warn("[internal-chat] memory extraction failed (non-fatal)", {
-          personalityId: prepared.personalityId,
-          error: String(error?.message || error || "unknown"),
-        });
-      });
-    }
+    // Personality-memory extraction was durably enqueued before this callback.
   });
 }
 
@@ -722,7 +745,11 @@ export async function internalChatHandler(req, res, next) {
     let generation = prepared.safetyReply ? { reply: prepared.safetyReply } : null;
     if (!generation) {
       try {
-        generation = await generateChatCompletionWithMeta(prepared.llmMessages, prepared.generationOptions);
+        const generationOptions = {
+          ...prepared.generationOptions,
+          turnPerformance: performanceTracker,
+        };
+        generation = await generateChatCompletionWithMeta(prepared.llmMessages, generationOptions);
         llmDurationMs = voiceMonotonicNow() - llmStartedAt;
       } catch (error) {
         llmDurationMs = voiceMonotonicNow() - llmStartedAt;

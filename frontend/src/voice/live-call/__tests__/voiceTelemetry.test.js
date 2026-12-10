@@ -20,6 +20,8 @@ test("voice.stage emitter is inert by default and only notifies enabled listener
   emitVoiceStage({ event: "voice.stage", turnId: "turn-1", stage: "tts", durationMs: 9, outcome: "failure" });
   assert.equal(events.length, 2);
 
+  assert.ok(Number.isFinite(events[0].timestampMs));
+  assert.ok(Number.isFinite(events[1].timestampMs));
   unsubscribe();
   disableVoiceStage();
   emitVoiceStage({ event: "voice.stage", turnId: "turn-1", stage: "tts", durationMs: 5, outcome: "success" });

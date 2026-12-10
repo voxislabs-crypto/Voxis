@@ -44,7 +44,7 @@ import {
   estimateTokenCount,
   isEmbeddingConfigured,
 } from "../services/llmService.js";
-import { writeExtractedPersonalityMemories } from "../services/personalityMemoryWrite.js";
+import { enqueuePostTurnLearningJob } from "../services/postTurnLearningQueue.js";
 import {
   moodFromLabel,
   getMoodPromptVariant,
@@ -86,6 +86,10 @@ import {
   buildVisionUserContent,
 } from "../services/visionInputService.js";
 import {
+  normalizeChatAttachments,
+  buildChatAttachmentUserContent,
+} from "../services/chatAttachmentService.js";
+import {
   captureStructuredVisionObservations,
 } from "../services/visualMemoryService.js";
 import {
@@ -102,13 +106,10 @@ import {
   computePreferenceMoodDelta,
   buildPersonaPreferencesPromptSection,
   buildUserEmotionalProfileSection,
-  extractPersonaPreferencesFromConversation,
   shouldExtractPreferencesWithCooldown,
 } from "../services/preferencesService.js";
 import {
   getPersonaPreferences,
-  upsertPersonaPreference,
-  prunePersonaPreferences,
   reinforcePersonaPreferences,
   decayPersonaPreferences,
 } from "../models/preferencesModel.js";
@@ -783,7 +784,7 @@ async function generateReplyWithRecovery({
           debug: streamedDebugData,
           usage: liveUsage,
         });
-      }, { maxTokens, signal });
+      }, { maxTokens, signal, turnPerformance });
 
       const usage = buildUsageSnapshot({
         model: generation.model,
@@ -807,7 +808,7 @@ async function generateReplyWithRecovery({
       };
     }
 
-    const generation = await generateChatCompletionWithMeta(messages, { maxTokens, signal });
+    const generation = await generateChatCompletionWithMeta(messages, { maxTokens, signal, turnPerformance });
     const usage = buildUsageSnapshot({
       model: generation.model,
       contextWindow,
@@ -965,6 +966,19 @@ export async function chatHandler(req, res, next) {
                         Boolean(req.body?.guideMode || req.body?.useVoxisGuide);
     const personalityId = isVoxisGuide ? null : Number(rawPersonalityId);
     const message = String(req.body.message || "").trim();
+    const attachmentResult = normalizeChatAttachments(req.body.attachments);
+    if (attachmentResult.error) {
+      return res.status(400).json({ error: attachmentResult.error });
+    }
+    const chatAttachments = attachmentResult.attachments;
+    const userPromptContent = buildChatAttachmentUserContent(message, chatAttachments);
+    if (chatAttachments.length > 0) {
+      console.log("[VOXIS ATTACHMENTS] accepted", {
+        count: chatAttachments.length,
+        names: chatAttachments.map((attachment) => attachment.name),
+        totalBytes: chatAttachments.reduce((sum, attachment) => sum + Buffer.byteLength(attachment.text, "utf8"), 0),
+      });
+    }
     const actor = getAuthenticatedActor(req);
     const userId = actor?.localUserId ?? null;
     const requestedMode = String(req.body.mode || "").trim().toLowerCase();
@@ -1042,9 +1056,11 @@ export async function chatHandler(req, res, next) {
         personality.emotionDrift = guideStore.emotionDrift;
       }
     } else {
-      personality = resolveOwnedPersona(req, res, personalityId);
+      personality = turnPerformance.measureSync("personaResolution", () => resolveOwnedPersona(req, res, personalityId));
       if (!personality) return;
     }
+
+    turnPerformance.setIdentity?.({ id: personality.id, name: personality.name });
 
     // chat_messages.personalityId is NOT NULL. The guide has no chat persona id,
     // so its transcript is stored on the guide mood row.
@@ -1053,16 +1069,19 @@ export async function chatHandler(req, res, next) {
     const sessionId = generateSessionId();
     if (personality) observePersonalityLoad(sessionId, personality);
 
-    const totalMessages = getCanonicalChatHistoryCount(recordPersonalityId, policy.userId);
+    const totalMessages = turnPerformance.measureSync(
+      "canonicalHistoryCount",
+      () => getCanonicalChatHistoryCount(recordPersonalityId, policy.userId),
+    );
 
     const stateFlawRuntime = getStateRuntimeConfig();
-    const stateFlawStep = stepStateFlaws({
+    const stateFlawStep = turnPerformance.measureSync("stateFlawStep", () => stepStateFlaws({
       stateFlaws: personality.stateFlaws,
       userMessage: message,
       turnCount: totalMessages,
       nowMs: Date.now(),
       runtimeConfig: stateFlawRuntime,
-    });
+    }));
     personality.stateFlaws = stateFlawStep.stateFlaws;
     if (Number.isInteger(personalityId) && personalityId > 0) {
       setImmediate(() => {
@@ -1127,7 +1146,7 @@ export async function chatHandler(req, res, next) {
         : { ...moodBaseline };
 
     const perUserMood = userScopedId && moodPersonalityId
-      ? getOrCreateUserMood(moodPersonalityId, userScopedId, fallbackMood)
+      ? turnPerformance.measureSync("userMoodLoad", () => getOrCreateUserMood(moodPersonalityId, userScopedId, fallbackMood))
       : null;
 
     const currentMood =
@@ -1239,10 +1258,10 @@ export async function chatHandler(req, res, next) {
     // ---------------------------------------------------------------------------
     // Fetch recent conversation history before mood stepping so the hybrid
     // adjudicator can use local context on ambiguous or manipulative turns.
-    const history = getRecentChatMessagesForUser(recordPersonalityId, userScopedId, 10).map((m) => ({
+    const history = turnPerformance.measureSync("conversationHistoryLoad", () => getRecentChatMessagesForUser(recordPersonalityId, userScopedId, 10).map((m) => ({
       role: m.role,
       content: m.content,
-    }));
+    })));
 
     // Load persona preferences once per turn — used for mood matching and prompt.
     const personaPreferences = await turnPerformance.measure(
@@ -1251,7 +1270,10 @@ export async function chatHandler(req, res, next) {
     );
 
     // Check whether the user message touches any of the persona's emotional preferences.
-    const preferenceMatches = matchPreferencesInMessage(personaPreferences, message);
+    const preferenceMatches = turnPerformance.measureSync(
+      "preferenceMatching",
+      () => matchPreferencesInMessage(personaPreferences, message),
+    );
     const preferenceDelta = preferenceMatches.allMatches.length > 0
       ? computePreferenceMoodDelta(preferenceMatches, personality)
       : null;
@@ -1264,7 +1286,7 @@ export async function chatHandler(req, res, next) {
 
     // Persist before the LLM call. Signed-in users write personality_user_mood.
     // Anonymous sessions keep the personality row.
-    const steppedMood = await stepAndPersistTurnMood({
+    const steppedMood = await turnPerformance.measure("moodStepAndPersist", () => stepAndPersistTurnMood({
       personality,
       personalityId: moodPersonalityId,
       userId: userScopedId,
@@ -1276,7 +1298,7 @@ export async function chatHandler(req, res, next) {
       preferenceDelta,
       turnId: canonicalTurnId,
       signal: stream.signal,
-    });
+    }));
     const moodStep = steppedMood.moodStep;
     const newMood = steppedMood.newMood;
     turnPerformance.record("moodAppraisal", moodStep.diagnostics?.appraisalDurationMs || 0);
@@ -1384,7 +1406,7 @@ export async function chatHandler(req, res, next) {
         personalityId: visionPersonalityId,
       }));
     }
-    const sharedTurnContext = await prepareSharedTurnContext({
+    const sharedTurnContext = await turnPerformance.measure("sharedTurnContextPreparation", () => prepareSharedTurnContext({
       turnId: canonicalTurnId,
       source: "text",
       personality,
@@ -1397,7 +1419,7 @@ export async function chatHandler(req, res, next) {
       profileDisplayName: req.voxisUser?.displayName,
       personaLimit: MEMORY_RETRIEVAL_LIMIT,
       userLimit: 4,
-    });
+    }));
     const {
       personaMemoryFacts: memoryFacts,
       userMemoryFacts,
@@ -1408,12 +1430,12 @@ export async function chatHandler(req, res, next) {
       rawHistoryPromptSection,
     } = sharedTurnContext;
     const targetedVisionQuestion = sharedTurnContext.targetedVisionQuestion;
-    const interactionCore = buildInteractionCoreContext({
+    const interactionCore = turnPerformance.measureSync("interactionCoreBuild", () => buildInteractionCoreContext({
       message,
       requestedMode: req.body.interactionMode,
       visionObservations: workingVisionObservations,
       allowVisionQuestion: Boolean(targetedVisionQuestion),
-    });
+    }));
     const promptExperiments = {
       realityOverlay: interactionCore.interactionPolicy.realityOverlayEnabled ? "on" : "off",
       moodFraming: getMoodPromptVariant(),
@@ -1441,7 +1463,7 @@ export async function chatHandler(req, res, next) {
     }
     streamedDebugData.userContext = userContext;
 
-    const responseStrategy = classifyResponseStrategy({
+    const responseStrategy = turnPerformance.measureSync("responseStrategyClassification", () => classifyResponseStrategy({
       message,
       history,
       affect: userContext?.affect || null,
@@ -1450,7 +1472,7 @@ export async function chatHandler(req, res, next) {
       goals: personality?.goals,
       memoryFacts,
       enabled: isResponseStrategyEnabled(),
-    });
+    }));
     streamedDebugData.responseStrategy = responseStrategy;
 
     const canonicalTurn = createCanonicalTextTurnSnapshot({
@@ -1526,7 +1548,7 @@ export async function chatHandler(req, res, next) {
       ].filter(Boolean).join("\n\n");
       promptPackage = { prompt: voxisSys, directedText: "", handshake, responseLayer };
     } else {
-      promptPackage = buildPersonaPromptPackage(personality, memoryFacts, message, {
+      promptPackage = turnPerformance.measureSync("personaPromptBuild", () => buildPersonaPromptPackage(personality, memoryFacts, message, {
         currentMoodLabel: moodLabel,
         conversationKey: `${personalityId}:${userScopedId ?? "anon"}`,
         userId: policy.userId,
@@ -1536,7 +1558,7 @@ export async function chatHandler(req, res, next) {
         responseStrategy,
         interactionCore,
         temporalContext,
-      });
+      }));
     }
     const systemPrompt = promptPackage.prompt;
 
@@ -1817,7 +1839,7 @@ export async function chatHandler(req, res, next) {
       }));
     }
 
-    messages.push({ role: "user", content: buildVisionUserContent(message, visionFrames) });
+    messages.push({ role: "user", content: buildVisionUserContent(userPromptContent, visionFrames) });
 
     let driveReads = [];
     let driveSection = "";
@@ -1875,6 +1897,17 @@ export async function chatHandler(req, res, next) {
     }
     const generationStartedAt = performance.now();
     turnPerformance.markContextPrepared();
+    turnPerformance.recordRequestContext?.({
+      messages,
+      historyCount: history.length,
+      personaMemoryCount: memoryFacts.length,
+      userMemoryCount: userMemoryFacts.length,
+      visualMemoryCount: visualObservations.length,
+      sharedMemoryMessageCount: sharedMemoryPromptMessages.length,
+      rawHistoryChars: rawHistoryPromptSection.length,
+      personaPromptChars: systemPrompt.length,
+      injectedMemoryCount: promptPackage.debug?.injectedMemories?.length || 0,
+    });
     const generation = await generateReplyWithRecovery({
       stream,
       messages,
@@ -2243,38 +2276,33 @@ export async function chatHandler(req, res, next) {
     });
     const shouldRunPreferenceExtraction = extractionDecision.shouldExtract;
 
-    const extractPersonaPreferences = async () => {
-      if (stream.signal.aborted) return [];
+    const extractPersonaPreferences = () => {
+      if (stream.signal.aborted) return { status: "skipped", reason: "aborted" };
       if (!Number.isInteger(Number(userScopedId)) || Number(userScopedId) <= 0) {
-        return [];
+        return { status: "skipped", reason: "missing_user_scope" };
       }
       if (!shouldRunPreferenceExtraction) {
-        return [];
+        return { status: "skipped", reason: extractionDecision.reason || "cooldown" };
       }
+
+      const job = enqueuePostTurnLearningJob({
+        taskType: "persona_preferences",
+        turnId: canonicalTurnId,
+        payload: {
+          personality,
+          personalityId,
+          userId: userScopedId,
+          userMessage: message,
+          assistantReply: reply,
+          existingPreferences: personaPreferences,
+        },
+      });
 
       preferenceExtractionState.set(extractionStateKey, {
         atMs: Date.now(),
         turn: totalMessages + 2,
       });
-
-      const newPersonaPrefs = await extractPersonaPreferencesFromConversation({
-        personality,
-        userMessage: message,
-        assistantReply: reply,
-        existingPreferences: personaPreferences,
-      });
-
-      for (const pref of newPersonaPrefs) {
-        upsertPersonaPreference(personalityId, pref.prefType, pref.content, pref.importance, "learned", {
-          userId: userScopedId,
-        });
-      }
-
-      if (newPersonaPrefs.length > 0) {
-        prunePersonaPreferences(personalityId, 80, { userId: userScopedId });
-      }
-
-      return newPersonaPrefs;
+      return job;
     };
 
     const utterancePlan = buildUtterancePlan({
@@ -2339,43 +2367,44 @@ export async function chatHandler(req, res, next) {
         // Backfill is best-effort and should never impact chat flow.
       });
 
-      if (visionFrames.length === 0 && !stream.signal.aborted) {
+      if (visionFrames.length === 0 && !stream.signal.aborted && policy.userId) {
         try {
-          const newFacts = await writeExtractedPersonalityMemories({
-            personality,
-            personalityId,
-            userMessage: message,
-            assistantReply: reply,
-            existingFacts: memoryFacts,
-            memoryLimit: MEMORY_MAX,
-            sourceModality: "text",
-            sourceTurnId: canonicalTurnId,
-            userId: policy.userId,
-            sourceOccurredAt,
-            signal: stream.signal,
+          const memoryJob = enqueuePostTurnLearningJob({
+            taskType: "personality_memory",
+            turnId: canonicalTurnId,
+            payload: {
+              personality,
+              personalityId,
+              userMessage: message,
+              assistantReply: reply,
+              existingFacts: memoryFacts,
+              memoryLimit: MEMORY_MAX,
+              sourceModality: "text",
+              sourceTurnId: canonicalTurnId,
+              userId: policy.userId,
+              sourceOccurredAt,
+            },
           });
-
           stream.write("debug", {
             phase: "memory-write",
             debug: {
               ...debugData,
-              memoryExtracted: newFacts.map((fact) => ({
-                content: fact.content,
-                importance: fact.importance,
-                memoryType: fact.memoryType,
-              })),
+              memoryQueued: ["queued", "running"].includes(memoryJob.status),
+              memoryJobId: memoryJob.jobId,
+              memoryExtracted: [],
             },
           });
-        } catch {
+        } catch (error) {
+          console.warn("[Chat] personality memory enqueue failed", {
+            turnId: canonicalTurnId,
+            error: String(error?.message || error || "unknown"),
+          });
           stream.write("debug", {
             phase: "memory-write",
             debug: {
               ...debugData,
               memoryExtracted: [],
-              flags: {
-                ...debugData.flags,
-                memoryExtractionFailed: true,
-              },
+              flags: { ...debugData.flags, memoryExtractionEnqueueFailed: true },
             },
           });
         }
@@ -2387,7 +2416,8 @@ export async function chatHandler(req, res, next) {
             memoryExtracted: [],
             flags: {
               ...debugData.flags,
-              memoryExtractionSkippedForVision: true,
+              memoryExtractionSkipped: true,
+              memoryExtractionSkippedForVision: visionFrames.length > 0,
             },
           },
         });
@@ -2427,12 +2457,13 @@ export async function chatHandler(req, res, next) {
       }
 
       try {
-        const newPersonaPrefs = await extractPersonaPreferences();
+        const preferenceJob = extractPersonaPreferences();
         stream.write("debug", {
           phase: "preference-write",
           debug: {
             ...debugData,
-            personaPreferencesExtracted: newPersonaPrefs,
+            personaPreferencesQueued: preferenceJob.status === "queued" || preferenceJob.status === "running",
+            preferenceJobId: preferenceJob.jobId || null,
             flags: shouldRunPreferenceExtraction
               ? debugData.flags
               : {
@@ -2444,8 +2475,11 @@ export async function chatHandler(req, res, next) {
                 },
           },
         });
-      } catch {
-        // Preference extraction is additive and non-fatal.
+      } catch (error) {
+        console.warn("[Chat] persona preference enqueue failed", {
+          turnId: canonicalTurnId,
+          error: String(error?.message || error || "unknown"),
+        });
       }
 
       stream.close("done", adaptTextCanonicalResponseToSseDone());

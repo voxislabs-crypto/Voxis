@@ -366,6 +366,24 @@ test("emits playback start, play, and end stages with the turn correlation id", 
   }
 });
 
+test("emits first audible playback once per turn", async () => {
+  const events = [];
+  const { adapter, element } = createPlaybackAdapter({
+    emitStage: (event) => events.push(event),
+  });
+
+  adapter.start("/voice-audio/abc", "turn-audible-1");
+  await flush();
+  element.onplaying();
+  element.onplaying();
+
+  const audibleEvents = events.filter((event) => event.stage === "playback.audible");
+  assert.equal(audibleEvents.length, 1);
+  assert.equal(audibleEvents[0].turnId, "turn-audible-1");
+  assert.equal(typeof audibleEvents[0].durationMs, "number");
+  assert.equal(typeof audibleEvents[0].timestampMs, "number");
+});
+
 test("does not emit playback end stage when playback was interrupted", () => {
   const events = [];
   const { adapter } = createPlaybackAdapter({

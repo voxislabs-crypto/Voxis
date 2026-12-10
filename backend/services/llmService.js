@@ -1,3 +1,5 @@
+import { performance } from "node:perf_hooks";
+
 const DEFAULT_BASE_URL = "https://api.openai.com/v1";
 const DEFAULT_MODEL = "gpt-4o-mini";
 const OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1";
@@ -580,12 +582,19 @@ async function resolveFallbackModel(config) {
   }
 }
 
-async function recoverFromBillingBlock({ failedConfig, messages, temperature, maxTokens, onToken, stream, tools = null, signal = null }) {
+async function recoverFromBillingBlock({ failedConfig, messages, temperature, maxTokens, onToken, stream, tools = null, signal = null, turnPerformance = null, attemptOffset = 1 }) {
   const failures = [];
+  let fallbackAttempt = 0;
   for (const candidate of listBillingFallbackConfigs(failedConfig)) {
+    fallbackAttempt += 1;
+    const attemptMetrics = { attempt: attemptOffset + fallbackAttempt, provider: candidate.provider || "unknown", model: candidate.model || "unknown", outcome: "failure", fallback: true, fallbackReason: "billing_block" };
+    const attemptStartedAt = performance.now();
     const resolved = await resolveFallbackModel(candidate);
     if (!resolved?.model) {
       failures.push(`${candidate.provider || candidate.baseUrl}: no model`);
+      attemptMetrics.errorClass = "FallbackModelUnavailable";
+      attemptMetrics.totalMs = performance.now() - attemptStartedAt;
+      turnPerformance?.recordProviderAttempt?.(attemptMetrics);
       continue;
     }
 
@@ -603,6 +612,7 @@ async function recoverFromBillingBlock({ failedConfig, messages, temperature, ma
           maxTokens,
           onToken,
           config: attemptConfig,
+          attemptMetrics,
           signal,
         })
         : await requestChatCompletionOnce({
@@ -610,6 +620,7 @@ async function recoverFromBillingBlock({ failedConfig, messages, temperature, ma
           temperature,
           maxTokens,
           config: attemptConfig,
+          attemptMetrics,
           tools,
           signal,
         });
@@ -629,9 +640,20 @@ async function recoverFromBillingBlock({ failedConfig, messages, temperature, ma
       console.info(
         `[LLM] ${failedConfig?.provider || failedConfig?.baseUrl} is out of credits. Switched to ${attemptConfig.provider} (${result.model || attemptConfig.model}).`,
       );
+      attemptMetrics.outcome = "success";
+      attemptMetrics.responseModel = result.model || attemptConfig.model;
+      attemptMetrics.inputTokens = result.usage?.prompt_tokens ?? null;
+      attemptMetrics.outputTokens = result.usage?.completion_tokens ?? null;
+      attemptMetrics.totalMs = performance.now() - attemptStartedAt;
+      turnPerformance?.recordProviderAttempt?.(attemptMetrics);
       return result;
     } catch (error) {
       if (signal?.aborted || error?.name === "AbortError" || error?.isAbort) throw error;
+      attemptMetrics.errorClass = error?.name || error?.code || "Error";
+      attemptMetrics.providerStatus = error?.providerStatus || error?.statusCode || null;
+      attemptMetrics.providerStatus = error?.providerStatus || error?.statusCode || null;
+      attemptMetrics.totalMs = performance.now() - attemptStartedAt;
+      turnPerformance?.recordProviderAttempt?.(attemptMetrics);
       failures.push(`${candidate.provider || candidate.baseUrl}: ${error?.providerStatus || error?.statusCode || "failed"}`);
     }
   }
@@ -646,9 +668,25 @@ async function recoverFromBillingBlock({ failedConfig, messages, temperature, ma
   return { error };
 }
 
+function isChatCompletionFallbackModel(model, provider) {
+  const providerId = String(provider || "").trim().toLowerCase();
+  const modelId = String(model || "").trim().toLowerCase();
+  // Aggregator catalogs can include non-chat generation models. These cannot
+  // serve as /chat/completions fallbacks even when they appear in the same
+  // provider model list (for example, Google's Lyria music-generation models).
+  if (/(?:^|[/:_-])(?:lyria|musicgen|stable-audio|music-generation|audio-generation|image-generation|video-generation)(?:$|[/:_-])/i.test(modelId)) {
+    return false;
+  }
+  if (providerId !== "nvidia") return true;
+
+  // NVIDIA's catalog includes embedding, moderation, detection, calibration,
+  // and code-specialized models that are unsafe generic chat fallbacks.
+  return !/(?:starcoder|gliner|embed|embedding|rerank|classifier|classification|detector|guard|safety|pii|calibration)/i.test(modelId);
+}
+
 function getFallbackModels(config) {
   const currentModel = String(config?.model || "").trim();
-  const models = Array.isArray(config?.models) ? config.models.filter((model) => model?.id) : [];
+  const models = Array.isArray(config?.models) ? config.models.filter((model) => model?.id && isChatCompletionFallbackModel(model.id, config?.provider)) : [];
   if (!currentModel || models.length <= 1) {
     return [];
   }
@@ -671,7 +709,14 @@ function getFallbackModels(config) {
     }
   }
 
-  return [...sameTier, ...otherTier];
+  const fallbacks = [...sameTier, ...otherTier];
+  // Auto can route to paid models. Keep its early use explicitly opt-in rather
+  // than silently changing the cost profile when a free endpoint fails.
+  if (isOpenRouterConfig(config) && String(process.env.OPENROUTER_AUTO_FALLBACK_EARLY || "").trim().toLowerCase() === "true") {
+    const autoIndex = fallbacks.indexOf("openrouter/auto");
+    if (autoIndex > 0) fallbacks.unshift(fallbacks.splice(autoIndex, 1)[0]);
+  }
+  return fallbacks;
 }
 
 async function getDynamicFallbackModels(config, failedModel, { discoverProviderModels = false } = {}) {
@@ -777,7 +822,8 @@ function addProviderRequestHints(payload, { messages, provider, model }) {
   return payload;
 }
 
-async function requestChatCompletionOnce({ messages, temperature = 0.85, maxTokens = null, config, tools = null, signal = null }) {
+async function requestChatCompletionOnce({ messages, temperature = 0.85, maxTokens = null, config, tools = null, signal = null, attemptMetrics = null }) {
+  const requestPreparationStartedAt = performance.now();
   const { baseUrl, model, apiKey, provider } = config;
   assertVisionCompatibility(config, messages);
   const requestMessages = normalizeMessagesForProvider(messages, config);
@@ -800,6 +846,8 @@ async function requestChatCompletionOnce({ messages, temperature = 0.85, maxToke
     payload.tool_choice = "auto";
   }
 
+  if (attemptMetrics) attemptMetrics.requestPreparationMs = performance.now() - requestPreparationStartedAt;
+  const requestStartedAt = performance.now();
   const response = await fetch(`${baseUrl}/chat/completions`, {
     method: "POST",
     headers: buildLlmHeaders({ provider, baseUrl, apiKey }),
@@ -807,6 +855,7 @@ async function requestChatCompletionOnce({ messages, temperature = 0.85, maxToke
     signal: signal || undefined,
   });
 
+  if (typeof attemptMetrics !== "undefined" && attemptMetrics && typeof requestStartedAt !== "undefined") attemptMetrics.requestToHeadersMs = performance.now() - requestStartedAt;
   if (!response.ok) {
     throw await createLlmRequestError(response, model);
   }
@@ -857,6 +906,7 @@ async function requestChatCompletion({
   includeMeta = false,
   tools = null,
   allowModelFallback = true,
+  turnPerformance = null,
   signal = null,
 }) {
   const config = getLlmConfig();
@@ -865,6 +915,7 @@ async function requestChatCompletion({
     (model, index, list) => model && list.indexOf(model) === index,
   );
   const attemptedModels = new Set();
+  let attemptNumber = 0;
   let lastError = null;
   let refreshedDynamicFallbacks = false;
   let activeModels = config.models;
@@ -876,6 +927,9 @@ async function requestChatCompletion({
     }
 
     attemptedModels.add(model);
+    attemptNumber += 1;
+    const attemptStartedAt = performance.now();
+    const attemptMetrics = { attempt: attemptNumber, provider: config.provider || "unknown", model, outcome: "failure", fallback: attemptNumber > 1, fallbackReason: attemptNumber > 1 ? "model_fallback" : null };
 
     try {
       const attemptConfig = {
@@ -889,10 +943,17 @@ async function requestChatCompletion({
         temperature,
         maxTokens,
         config: attemptConfig,
+          attemptMetrics,
         tools,
         signal,
       });
 
+      attemptMetrics.outcome = "success";
+      attemptMetrics.responseModel = result.model || model;
+      attemptMetrics.inputTokens = result.usage?.prompt_tokens ?? null;
+      attemptMetrics.outputTokens = result.usage?.completion_tokens ?? null;
+      attemptMetrics.totalMs = performance.now() - attemptStartedAt;
+      turnPerformance?.recordProviderAttempt?.(attemptMetrics);
       persistWorkingModel(config, model, attemptConfig.models);
       if (includeMeta) {
         return {
@@ -906,6 +967,11 @@ async function requestChatCompletion({
       return result.reply;
     } catch (error) {
       if (signal?.aborted || error?.name === "AbortError" || error?.isAbort) throw error;
+      if (attemptMetrics.requestToHeadersMs == null) attemptMetrics.requestToHeadersMs = performance.now() - attemptStartedAt;
+      attemptMetrics.errorClass = error?.name || error?.code || "Error";
+      attemptMetrics.providerStatus = error?.providerStatus || error?.statusCode || null;
+      attemptMetrics.totalMs = performance.now() - attemptStartedAt;
+      turnPerformance?.recordProviderAttempt?.(attemptMetrics);
       lastError = error;
       if (!canFallback) {
         throw error;
@@ -917,6 +983,8 @@ async function requestChatCompletion({
           temperature,
           maxTokens,
           stream: false,
+          turnPerformance,
+          attemptOffset: attemptNumber,
           tools,
           signal,
         });
@@ -964,7 +1032,9 @@ async function requestChatCompletion({
   throw lastError;
 }
 
-async function requestChatCompletionStreamOnce({ messages, temperature = 0.85, maxTokens = null, onToken, config, signal = null }) {
+async function requestChatCompletionStreamOnce({ messages, temperature = 0.85, maxTokens = null, onToken, config, signal = null, attemptMetrics = null }) {
+  const attemptStartedAt = performance.now();
+  const requestPreparationStartedAt = performance.now();
   const { baseUrl, model, apiKey, provider } = config;
   assertVisionCompatibility(config, messages);
   const requestMessages = normalizeMessagesForProvider(messages, config);
@@ -977,6 +1047,8 @@ async function requestChatCompletionStreamOnce({ messages, temperature = 0.85, m
     throw error;
   }
 
+  if (attemptMetrics) attemptMetrics.requestPreparationMs = performance.now() - requestPreparationStartedAt;
+  const requestStartedAt = performance.now();
   const response = await fetch(`${baseUrl}/chat/completions`, {
     method: "POST",
     headers: buildLlmHeaders({ provider, baseUrl, apiKey }),
@@ -989,6 +1061,7 @@ async function requestChatCompletionStreamOnce({ messages, temperature = 0.85, m
     signal: signal || undefined,
   });
 
+  if (typeof attemptMetrics !== "undefined" && attemptMetrics && typeof requestStartedAt !== "undefined") attemptMetrics.requestToHeadersMs = performance.now() - requestStartedAt;
   if (!response.ok) {
     throw await createLlmRequestError(response, model);
   }
@@ -1005,6 +1078,8 @@ async function requestChatCompletionStreamOnce({ messages, temperature = 0.85, m
   let content = "";
   let usage = null;
   let responseModel = String(model || "").trim() || model;
+  let firstRead = true;
+  let lastContentAt = null;
 
   while (true) {
     if (signal?.aborted) {
@@ -1014,7 +1089,14 @@ async function requestChatCompletionStreamOnce({ messages, temperature = 0.85, m
       error.isAbort = true;
       throw error;
     }
+    const readStartedAt = performance.now();
     const { value, done } = await reader.read();
+    const readDuration = performance.now() - readStartedAt;
+    if (attemptMetrics) {
+      attemptMetrics.streamReadWaitMs = (attemptMetrics.streamReadWaitMs || 0) + readDuration;
+      if (firstRead) attemptMetrics.headersToFirstChunkMs = readDuration;
+    }
+    firstRead = false;
     buffer += decoder.decode(value || new Uint8Array(), { stream: !done });
 
     const events = buffer.split("\n\n");
@@ -1055,8 +1137,21 @@ async function requestChatCompletionStreamOnce({ messages, temperature = 0.85, m
         }
 
         content += delta;
+        const contentAt = performance.now();
+        if (attemptMetrics && attemptMetrics.requestToFirstContentMs == null) attemptMetrics.requestToFirstContentMs = contentAt - attemptStartedAt;
+        if (attemptMetrics && lastContentAt !== null) {
+          const gap = contentAt - lastContentAt;
+          attemptMetrics.interTokenGapTotalMs = (attemptMetrics.interTokenGapTotalMs || 0) + gap;
+          attemptMetrics.interTokenGapMaxMs = Math.max(attemptMetrics.interTokenGapMaxMs || 0, gap);
+        }
+        lastContentAt = contentAt;
         if (typeof onToken === "function") {
-          await onToken(delta, content);
+          const callbackStartedAt = performance.now();
+          try {
+            await onToken(delta, content);
+          } finally {
+            if (attemptMetrics) attemptMetrics.tokenCallbackMs = (attemptMetrics.tokenCallbackMs || 0) + performance.now() - callbackStartedAt;
+          }
         }
       }
     }
@@ -1079,13 +1174,14 @@ async function requestChatCompletionStreamOnce({ messages, temperature = 0.85, m
   };
 }
 
-async function requestChatCompletionStream({ messages, temperature = 0.85, maxTokens = null, onToken, includeMeta = false, signal = null }) {
+async function requestChatCompletionStream({ messages, temperature = 0.85, maxTokens = null, onToken, includeMeta = false, signal = null, turnPerformance = null }) {
   const config = getLlmConfig();
   const visionInput = hasVisionInput(messages);
   const candidateModels = [config.model, ...(visionInput ? [] : getFallbackModels(config))].filter(
     (model, index, list) => model && list.indexOf(model) === index,
   );
   const attemptedModels = new Set();
+  let attemptNumber = 0;
   let lastError = null;
   let refreshedDynamicFallbacks = false;
   let activeModels = config.models;
@@ -1098,6 +1194,9 @@ async function requestChatCompletionStream({ messages, temperature = 0.85, maxTo
     }
 
     attemptedModels.add(model);
+    attemptNumber += 1;
+    const attemptStartedAt = performance.now();
+    const attemptMetrics = { attempt: attemptNumber, provider: config.provider || "unknown", model, outcome: "failure", fallback: attemptNumber > 1, fallbackReason: attemptNumber > 1 ? "model_fallback" : null };
 
     try {
       const attemptConfig = {
@@ -1115,9 +1214,16 @@ async function requestChatCompletionStream({ messages, temperature = 0.85, maxTo
           await onToken?.(...args);
         },
         config: attemptConfig,
+          attemptMetrics,
         signal,
       });
 
+      attemptMetrics.outcome = "success";
+      attemptMetrics.responseModel = result.model || model;
+      attemptMetrics.inputTokens = result.usage?.prompt_tokens ?? null;
+      attemptMetrics.outputTokens = result.usage?.completion_tokens ?? null;
+      attemptMetrics.totalMs = performance.now() - attemptStartedAt;
+      turnPerformance?.recordProviderAttempt?.(attemptMetrics);
       persistWorkingModel(config, model, attemptConfig.models);
       if (includeMeta) {
         return {
@@ -1132,6 +1238,11 @@ async function requestChatCompletionStream({ messages, temperature = 0.85, maxTo
       if (error?.name === "AbortError" || error?.isAbort || signal?.aborted) {
         throw error;
       }
+      if (attemptMetrics.requestToHeadersMs == null) attemptMetrics.requestToHeadersMs = performance.now() - attemptStartedAt;
+      attemptMetrics.errorClass = error?.name || error?.code || "Error";
+      attemptMetrics.providerStatus = error?.providerStatus || error?.statusCode || null;
+      attemptMetrics.totalMs = performance.now() - attemptStartedAt;
+      turnPerformance?.recordProviderAttempt?.(attemptMetrics);
       lastError = error;
       if (visionInput) {
         throw error;
@@ -1147,6 +1258,8 @@ async function requestChatCompletionStream({ messages, temperature = 0.85, maxTo
           maxTokens,
           onToken,
           stream: true,
+          turnPerformance,
+          attemptOffset: attemptNumber,
           signal,
         });
         if (recovered?.reply) {
@@ -1724,6 +1837,7 @@ export async function generateChatCompletionWithMeta(messages, options = {}) {
     includeMeta: true,
     allowModelFallback: options?.allowModelFallback !== false,
     signal: options?.signal || null,
+    turnPerformance: options?.turnPerformance || null,
   });
 }
 
@@ -1741,6 +1855,7 @@ export async function generateChatCompletionStreamWithMeta(messages, onToken, op
     onToken,
     includeMeta: true,
     signal: options?.signal || null,
+    turnPerformance: options?.turnPerformance || null,
   });
 }
 
@@ -1886,6 +2001,7 @@ export async function generateEmbedding(input) {
     }),
   });
 
+  if (typeof attemptMetrics !== "undefined" && attemptMetrics && typeof requestStartedAt !== "undefined") attemptMetrics.requestToHeadersMs = performance.now() - requestStartedAt;
   if (!response.ok) {
     const errorText = await response.text();
     const error = new Error(`Embedding request failed with ${response.status}: ${errorText}`);
@@ -2464,7 +2580,9 @@ export function buildPersonaPromptPackage(personality, memoryFacts = [], queryTe
   const userContextSection = buildUserContextPromptSection(options.userContext);
   const responseStrategy = options.responseStrategy || null;
   const responseLengthSection = buildResponseStrategyPromptSection(responseStrategy);
-  const interactionCoreSection = buildInteractionCorePromptSection(options.interactionCore);
+  const interactionCoreSection = options.includeInteractionCore === false
+    ? ""
+    : buildInteractionCorePromptSection(options.interactionCore);
   const temporalConsideration = buildTemporalConsideration(options.temporalContext);
 
   const schemeMemory = schemeFacts.length

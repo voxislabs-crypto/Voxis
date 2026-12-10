@@ -1,5 +1,6 @@
 import { getSpeechProfile } from "./speechProfiles.js";
 import { isValidSfxTag, getAvailableSfxTags, normalizeSfxTag } from "./sfxCacheService.js";
+import { evaluateSfxCue } from "./sfxCueOrchestrator.js";
 
 const DEFAULT_STOP_WORDS = new Set([
   "the",
@@ -663,7 +664,17 @@ export function buildSpeechPacket(rawText, personality = {}, moodOverride = null
   // If the input (after cue normalization) already contains an explicit SFX marker,
   // honor it (LLM wanted the sound) and do not layer an additional random one on this
   // utterance (prevents nesting like [SFX:[SFX:burp]] which breaks stripping).
+  const configuredSfxMode = String(process.env.VOXIS_SFX_ORCHESTRATOR_MODE || "shadow").trim().toLowerCase();
+  const sfxOrchestrationMode = ["shadow", "legacy"].includes(configuredSfxMode)
+    ? configuredSfxMode
+    : "shadow";
   const alreadyHasSfxMarker = /\[SFX:[^\]]+\]/i.test(output);
+  const sfxOrchestration = evaluateSfxCue({
+    text: input,
+    personality: workingPersonality,
+    mood,
+    recentSfxTags: options?.recentSfxTags || [],
+  });
   const sfxInjection = alreadyHasSfxMarker
     ? { text: output, sfxEvents: markerEvents(output) }
     : injectSfxMarkers(output, workingPersonality, rawInput, precisionMode);
@@ -709,6 +720,11 @@ export function buildSpeechPacket(rawText, personality = {}, moodOverride = null
     events,
     overlays: [],
     sfx: sfxEvents,
+    sfxOrchestration: {
+      ...sfxOrchestration,
+      mode: sfxOrchestrationMode,
+      applied: false,
+    },
     gestures: [],
     injectedPhrase,
     tts: {

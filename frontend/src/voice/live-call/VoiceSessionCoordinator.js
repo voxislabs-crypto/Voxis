@@ -413,7 +413,10 @@ export function createLiveKitVoiceSession({
 
   function emitStageEvent(event) {
     try {
-      emitStage?.(event);
+      const timestampedEvent = Number.isFinite(event?.timestampMs)
+        ? event
+        : { ...event, timestampMs: voiceMonotonicNow() };
+      emitStage?.(timestampedEvent);
     } catch {
       /* telemetry must never break the turn */
     }
@@ -610,6 +613,7 @@ export function createLiveKitVoiceSession({
     emitPhase("thinking");
     try {
       const result = await turn({
+        acceptedAt,
         transcript,
         messages,
         turnId,

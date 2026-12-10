@@ -12,6 +12,7 @@ All frontend events use the contract:
   "turnId": "opaque-id",
   "stage": "tts",
   "durationMs": 842,
+  "timestampMs": 18422.5,
   "outcome": "success"
 }
 ```
@@ -20,16 +21,18 @@ All frontend events use the contract:
 |---|---|---|---|
 | `turn.accepted` | `VoiceSessionCoordinator` | Turn accepted at commit boundary, brain turn about to start | commit entry → acceptance |
 | `brain_turn.start` | `phoneBrainAdapter` | Brain turn begins (voice-turn request start) | — |
+| `client.receipt` | `phoneBrainAdapter` | A streamed audio segment is received and converted into a browser Blob URL; use the first event per turn for first-audio latency | `sinceTurnAcceptedMs`: turn acceptance → segment receipt; `durationMs`: brain adapter entry → receipt |
 | `audio_retrieval` | `phoneBrainAdapter` | Audio blob retrieval + object URL creation | retrieval start → retrieval end |
 | `brain_turn.end` | `phoneBrainAdapter` | Brain turn completed (HTTP response + retrieval) | brain start → end |
 | `playback.start` | `PlaybackAdapter` | Phone playback scheduled | — |
 | `playback.play` | `PlaybackAdapter` | Play invoked; outcome success/failure on settle | schedule → play |
+| `playback.audible` | `PlaybackAdapter` | First HTMLAudioElement `playing` event for the turn | playback scheduled → first audible playback |
 | `playback.end` | `PlaybackAdapter` | Playback completion notification (end of playback) | playback start → end |
 
-Playback "actual playback started" is observed through the existing audio element
-play lifecycle: the adapter's `play()` promise settlement (the same observable the
-existing play error path used) stands in for the actual-play event; scheduled vs.
-invoked vs. actual is therefore represented by `playback.start` → `playback.play`.
+The adapter records two distinct playback milestones: `playback.play` when the
+`play()` promise settles, and `playback.audible` on the first audio element `playing`
+event for the turn. The latter is the best browser-native proxy for actual audible
+playback; it is emitted once per turn even when the reply contains multiple clips.
 
 ## Instrumented stages (backend)
 
@@ -52,15 +55,16 @@ invoked vs. actual is therefore represented by `playback.start` → `playback.pl
 
 - Frontend durations use the monotonic clock (`performance.now()` via
   `voiceMonotonicNow`).
+- Every frontend stage event carries `timestampMs`, an absolute timestamp from the same browser monotonic clock. Subtract timestamps to correlate stages across the coordinator, brain adapter, and playback adapter without mixing unrelated `durationMs` origins.
+- `client.receipt.durationMs` is elapsed time from brain adapter entry; `client.receipt.sinceTurnAcceptedMs` is elapsed time from the coordinator's turn-acceptance boundary. Both are monotonic elapsed milliseconds.
 - Backend durations use a monotonic clock (`performance.now()` via
   `voiceMonotonicNow`).
 - Cross-process (frontend→backend) durations are not calculated; no clock sync attempted.
 
 ## Privacy / data boundaries
 
-- Telemetry events contain only: event type, turn id, stage, durationMs, outcome.
-- No transcripts, responses, audio content, personality data, or identifiers are
-  included.
+- Telemetry events contain only: event type, turn id, stage, elapsed durations, monotonic timestamp, and outcome. No content or persona data is included.
+
 
 ## Enablement / viewing
 

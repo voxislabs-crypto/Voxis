@@ -392,7 +392,7 @@ describe("internalChatHandler", () => {
     );
 
     const [llmMessages, options] = mockGenerateChatCompletionWithMeta.mock.calls[0];
-    expect(options).toEqual({ temperature: 0.4, maxTokens: BRIEF_SAFETY_CEILING, signal: null });
+    expect(options).toEqual(expect.objectContaining({ temperature: 0.4, maxTokens: BRIEF_SAFETY_CEILING, signal: null }));
     expect(llmMessages.map((message) => message.role)).toEqual([
       "system",
       "system",
@@ -701,7 +701,7 @@ describe("internalChatHandler", () => {
         }),
       }),
     );
-    expect(mockGenerateChatCompletionWithMeta.mock.calls[0][1]).toEqual({
+    expect(mockGenerateChatCompletionWithMeta.mock.calls[0][1]).toMatchObject({
       temperature: 0.85,
       maxTokens: null,
       signal: null,
@@ -754,7 +754,7 @@ describe("internalChatHandler", () => {
       maxTokensHint: BRIEF_SAFETY_CEILING,
       target: expect.objectContaining({ minSentences: 1, maxSentences: 3 }),
     }));
-    expect(mockGenerateChatCompletionWithMeta.mock.calls[0][1]).toEqual({
+    expect(mockGenerateChatCompletionWithMeta.mock.calls[0][1]).toMatchObject({
       temperature: 0.85,
       maxTokens: BRIEF_SAFETY_CEILING,
       signal: null,
@@ -787,7 +787,7 @@ describe("internalChatHandler", () => {
 
     expect(res.statusCode).toBe(200);
     expect(mockBuildPersonaPromptPackage.mock.calls[0][3].responseStrategy).toBeNull();
-    expect(mockGenerateChatCompletionWithMeta.mock.calls[0][1]).toEqual({
+    expect(mockGenerateChatCompletionWithMeta.mock.calls[0][1]).toMatchObject({
       temperature: 0.85,
       maxTokens: null,
       signal: null,

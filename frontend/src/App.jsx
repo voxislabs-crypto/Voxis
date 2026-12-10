@@ -1130,7 +1130,14 @@ export default function App() {
     if (phase === "memory-write") {
       const extracted = Array.isArray(debug?.memoryExtracted) ? debug.memoryExtracted : [];
       if (!extracted.length) {
-        return null;
+        if (!debug?.memoryQueued) return null;
+        return {
+          id: Date.now() + Math.random(),
+          kind: "updated",
+          title: `Learning queued${personalityLabel}`,
+          location: "Neural Core > Personality Memory",
+          body: "Voxis will review this exchange for durable memories in the background.",
+        };
       }
       const first = extracted[0];
       const more = extracted.length > 1 ? ` +${extracted.length - 1} more` : "";

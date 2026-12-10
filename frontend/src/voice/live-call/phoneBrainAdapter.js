@@ -28,6 +28,58 @@ function abortError() {
   return error;
 }
 
+const SERVER_TIMING_FIELDS = [
+  "llmDispatchOffsetMs",
+  "firstTokenOffsetMs",
+  "firstSpeechSegmentOffsetMs",
+  "firstTtsDispatchOffsetMs",
+  "firstTtsCompleteOffsetMs",
+  "firstAudioDeliveryOffsetMs",
+  "turnCompleteOffsetMs",
+];
+
+function serverTimingEvent(turnId, completion) {
+  const timing = completion?.timing;
+  if (!timing || typeof timing !== "object") {
+    return null;
+  }
+  const serverTiming = {};
+  for (const key of SERVER_TIMING_FIELDS) {
+    const value = Number(timing[key]);
+    if (Number.isFinite(value)) {
+      serverTiming[key] = Math.round(Math.max(0, value));
+    }
+  }
+  if (!Object.keys(serverTiming).length) {
+    return null;
+  }
+  const gaps = Array.isArray(timing.segmentGapMs)
+    ? timing.segmentGapMs
+      .map((value) => Number(value))
+      .filter((value) => Number.isFinite(value))
+      .slice(0, 8)
+      .map((value) => Math.round(Math.max(0, value)))
+    : [];
+  if (gaps.length) {
+    serverTiming.segmentGapMs = gaps;
+  }
+  const model = typeof completion.model === "string" && /^[A-Za-z0-9._:/-]{1,120}$/.test(completion.model)
+    ? completion.model
+    : null;
+  const segmentCount = Number.isInteger(completion.segmentCount) ? completion.segmentCount : null;
+  return {
+    event: "voice.stage",
+    turnId,
+    stage: "server.timing",
+    durationMs: serverTiming.turnCompleteOffsetMs ?? 0,
+    outcome: "success",
+    clock: "server-monotonic-offset",
+    segmentCount,
+    model,
+    serverTiming,
+  };
+}
+
 export function createPhoneBrainAdapter({
   authFetch,
   getPersonalityId,
@@ -54,13 +106,24 @@ export function createPhoneBrainAdapter({
 
   function emitStageEvent(event) {
     try {
-      emitStage?.(event);
+      const timestampedEvent = Number.isFinite(event?.timestampMs)
+        ? event
+        : { ...event, timestampMs: voiceMonotonicNow() };
+      emitStage?.(timestampedEvent);
     } catch {
       /* telemetry must never break the turn */
     }
   }
 
-  async function readNdjson(response, { signal, turnId, myToken, beginSpeaking, onTextDelta }) {
+  async function readNdjson(response, {
+    signal,
+    turnId,
+    myToken,
+    beginSpeaking,
+    onTextDelta,
+    turnStartedAt,
+    turnAcceptedAt,
+  }) {
     const reader = response.body.getReader();
     const decoder = new TextDecoder();
     const reduce = createVoiceTurnEventReducer(turnId);
@@ -91,11 +154,14 @@ export function createPhoneBrainAdapter({
         const bytes = canonicalPcmWav(decodeBase64(event.payload.audioBase64));
         const type = event.payload.contentType || "audio/wav";
         const url = URL.createObjectURL(new Blob([bytes], { type }));
+        const receivedAt = voiceMonotonicNow();
         emitStageEvent({
           event: "voice.stage",
           turnId,
           stage: "client.receipt",
-          durationMs: voiceMonotonicNow(),
+          durationMs: receivedAt - turnStartedAt,
+          sinceTurnAcceptedMs: receivedAt - turnAcceptedAt,
+          timestampMs: receivedAt,
           outcome: "success",
           segmentId: event.segmentId ?? null,
           segmentIndex: event.payload.index,
@@ -181,9 +247,18 @@ export function createPhoneBrainAdapter({
     return completion;
   }
 
-  async function executeVoiceTurn({ transcript, messages, turnId, beginSpeaking, onTextDelta, previousInterruptedTurn } = {}) {
+  async function executeVoiceTurn({
+    transcript,
+    messages,
+    turnId,
+    acceptedAt,
+    beginSpeaking,
+    onTextDelta,
+    previousInterruptedTurn,
+  } = {}) {
     const turnIdValue = turnId ?? null;
     const startedAt = voiceMonotonicNow();
+    const turnAcceptedAt = Number.isFinite(acceptedAt) ? acceptedAt : startedAt;
     const myToken = ++requestToken;
     const controller = new AbortController();
     activeController = controller;
@@ -239,9 +314,15 @@ export function createPhoneBrainAdapter({
           myToken,
           beginSpeaking,
           onTextDelta,
+          turnStartedAt: startedAt,
+          turnAcceptedAt,
         });
         if (!completion) {
           throw new Error("Voice turn ended before the reply was finished.");
+        }
+        const serverTiming = serverTimingEvent(turnIdValue, completion);
+        if (serverTiming) {
+          emitStageEvent(serverTiming);
         }
         emitStageEvent({
           event: "voice.stage",

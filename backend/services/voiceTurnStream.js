@@ -169,6 +169,7 @@ export async function runProgressiveSpeechTurn({
   let generationDone = false;
   let emotionFrame = null;
   let generatedText = "";
+  let responseModel = null;
   const textSegments = [];
   const audioSegments = [];
   const sfxTimeline = [];
@@ -453,7 +454,7 @@ export async function runProgressiveSpeechTurn({
       await sendTerminal("cancelled", { reason: stopReason, deliveredSegments });
       stage("cancel.effective", { outcome: "cancelled" });
       stage("cleanup", { outcome: "cancelled" });
-      return { status: "cancelled", reason: stopReason, deliveredSegments, generatedText };
+      return { status: "cancelled", reason: stopReason, deliveredSegments, generatedText, model: responseModel, timing: timing() };
     }
 
     await writeOrStop(createVoiceTurnStreamEvent({
@@ -506,6 +507,7 @@ export async function runProgressiveSpeechTurn({
       },
     );
     generatedText = String(generation?.reply || generatedText).trim();
+    responseModel = generation?.model || responseModel;
 
     if (!stopReason && !failure) {
       if (batchSpeech) {
@@ -534,7 +536,7 @@ export async function runProgressiveSpeechTurn({
       await sendTerminal("cancelled", { reason: stopReason, deliveredSegments });
       stage("cancel.effective", { outcome: "cancelled" });
       stage("cleanup", { outcome: "cancelled" });
-      return { status: "cancelled", reason: stopReason, deliveredSegments, generatedText };
+      return { status: "cancelled", reason: stopReason, deliveredSegments, generatedText, model: responseModel, timing: timing() };
     }
 
     const text = String(generation?.reply || "").trim();
@@ -549,7 +551,7 @@ export async function runProgressiveSpeechTurn({
         segmentIndex: null,
       });
       stage("cleanup", { outcome: "failure" });
-      return { status: "error", deliveredSegments, generatedText, failureReason, failureStage };
+      return { status: "error", deliveredSegments, generatedText, model: responseModel, timing: timing(), failureReason, failureStage };
     }
 
     try {
@@ -574,6 +576,7 @@ export async function runProgressiveSpeechTurn({
     return {
       status: "complete",
       text,
+      model: responseModel,
       generatedText,
       deliveredSegments,
       timing: timing(),
@@ -595,7 +598,7 @@ export async function runProgressiveSpeechTurn({
       await sendTerminal("cancelled", { reason, deliveredSegments });
       stage("cancel.effective", { outcome: "cancelled" });
       stage("cleanup", { outcome: "cancelled" });
-      return { status: "cancelled", reason, deliveredSegments, generatedText };
+      return { status: "cancelled", reason, deliveredSegments, generatedText, model: responseModel, timing: timing() };
     }
     await sendTerminal("error", {
       message: error?.message || "Voice turn failed.",
@@ -605,7 +608,7 @@ export async function runProgressiveSpeechTurn({
       segmentIndex: null,
     });
     stage("cleanup", { outcome: "failure" });
-    return { status: "error", deliveredSegments, generatedText, error, failureReason: error?.message || "Voice turn failed.", failureStage: error?.stageName || "llm" };
+    return { status: "error", deliveredSegments, generatedText, model: responseModel, timing: timing(), error, failureReason: error?.message || "Voice turn failed.", failureStage: error?.stageName || "llm" };
   } finally {
     if (signal && typeof signal.removeEventListener === "function") {
       signal.removeEventListener("abort", onAbort);

@@ -30,6 +30,7 @@ import { initSfxCache } from "./services/sfxCacheService.js";
 import { getTtsHealthStatus, preloadKokoro } from "./services/ttsService.js";
 import { startCognitionLoop } from "./services/cognitionLoopService.js";
 import { startDualRegulatorSchedulers } from "./services/dualRegulatorScheduler.js";
+import { startPostTurnLearningWorker } from "./services/postTurnLearningQueue.js";
 import { clerkVerify } from "./middleware/requireAuth.js";
 import { createCorsOriginValidator } from "./gatekeeper/corsPolicy.js";
 import {
@@ -240,6 +241,8 @@ async function startServer() {
       intervalMinutes: cognitionStatus.config.intervalMinutes,
       nextRunAt: cognitionStatus.nextRunAt,
     });
+    const learningWorkerStatus = startPostTurnLearningWorker();
+    console.log("[PostTurnLearning] worker", learningWorkerStatus);
     const regulatorStatus = startDualRegulatorSchedulers();
     console.log("[DualRegulator] schedulers", regulatorStatus);
   });

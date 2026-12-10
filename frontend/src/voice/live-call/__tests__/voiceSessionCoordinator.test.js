@@ -416,8 +416,8 @@ test("emits a turn.accepted stage with an opaque turn id and propagates it to th
   const timers = createFakeTimers();
   const accepted = [];
   const turns = [];
-  const turn = async ({ transcript, messages, turnId }) => {
-    turns.push({ transcript, messages, turnId });
+  const turn = async ({ transcript, messages, turnId, acceptedAt }) => {
+    turns.push({ transcript, messages, turnId, acceptedAt });
     return { text: `echo ${transcript}`, audioUrl: "/api/internal/voice-audio/scripted" };
   };
 
@@ -439,12 +439,14 @@ test("emits a turn.accepted stage with an opaque turn id and propagates it to th
   assert.equal(turns.length, 1);
   assert.equal(typeof turns[0].turnId, "string");
   assert.ok(turns[0].turnId.length > 0);
+  assert.equal(typeof turns[0].acceptedAt, "number");
   assert.equal(accepted.length, 1);
   assert.equal(accepted[0].event, "voice.stage");
   assert.equal(accepted[0].stage, "turn.accepted");
   assert.equal(accepted[0].outcome, "success");
   assert.equal(accepted[0].turnId, turns[0].turnId);
   assert.equal(typeof accepted[0].durationMs, "number");
+  assert.equal(typeof accepted[0].timestampMs, "number");
 
   session.stop();
 });

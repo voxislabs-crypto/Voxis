@@ -5,6 +5,7 @@ import { ClerkProvider } from "@clerk/react";
 import App from "./App.jsx";
 import "./styles/futuristic-ui-kit.css";
 import { installRuntimeGuards, reportRuntimeError } from "./lib/runtimeTelemetry.js";
+import "./voice/live-call/liveCallTraceDevBridge.js";
 
 if (typeof document !== "undefined") {
   document.body.classList.add("voxis-futuristic-root");

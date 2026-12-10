@@ -337,6 +337,37 @@ describe("Gateway Fish TTS packet batching", () => {
     expect(isFishTtsBatchEnabled({ FISH_TTS_BATCH: "FALSE" })).toBe(false);
   });
 
+  it("with batchSpeech, synthesis starts only after the full reply exists", async () => {
+    let modelFinished = false;
+    let synthesizedBeforeFinish = false;
+    const { events, result } = await runTurn({
+      batchSpeech: true,
+      generate: async (_messages, onToken) => {
+        await onToken("Hello there. ");
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        await onToken("Second line.");
+        modelFinished = true;
+        return { reply: "Hello there. Second line.", model: "slow-model" };
+      },
+      synthesize: async () => {
+        synthesizedBeforeFinish = !modelFinished;
+        return { buffer: wavBuffer(), contentType: "audio/wav" };
+      },
+    });
+
+    expect(modelFinished).toBe(true);
+    expect(synthesizedBeforeFinish).toBe(false);
+    expect(result.status).toBe("complete");
+    expect(result.model).toBe("slow-model");
+    expect(result.deliveredSegments).toBe(1);
+    const timing = events.at(-1).payload.timing;
+    expect(timing.firstTokenOffsetMs).toBeLessThanOrEqual(timing.firstTtsDispatchOffsetMs);
+    expect(timing.firstTtsDispatchOffsetMs).toBeLessThanOrEqual(timing.firstAudioDeliveryOffsetMs);
+    expect(timing.firstAudioDeliveryOffsetMs).toBeLessThanOrEqual(timing.turnCompleteOffsetMs);
+    expect(events.filter((event) => event.event === "audio_segment")).toHaveLength(1);
+    expect(events.find((event) => event.event === "audio_segment").payload.index).toBe(0);
+  });
+
   it("with batchSpeech, a multi-sentence reply is one TTS call and one audio segment", async () => {
     const synthTexts = [];
     const persisted = [];

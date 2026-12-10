@@ -4028,6 +4028,8 @@ export default function ChatWindow({
       : voiceProfile;
     await ensureTtsPlaybackCache();
     const cachedEntry = readReusableTtsClip(personality.id, text, effectiveProfile, personality);
+    const audioDebugEnabled = new URLSearchParams(window.location.search).get("debug") === "audio";
+    if (audioDebugEnabled) console.info("[VOXIS AUDIO] TTS cache", { personalityId: personality.id, engine: effectiveProfile.engine, result: cachedEntry?.blob instanceof Blob ? "hit" : "miss", chars: String(text || "").length });
     if (cachedEntry?.blob instanceof Blob) {
       const cachedBlob = await playableAudioBlob(cachedEntry.blob);
       return {
@@ -4088,6 +4090,23 @@ export default function ChatWindow({
       error.isHtmlErrorPage = isHtmlErrorPage;
       error.ttsHealthSnapshot = ttsHealthSnapshot;
       throw error;
+    }
+
+    if (audioDebugEnabled) {
+      const decodeDebugHeader = (name) => {
+        const value = response.headers.get(name);
+        if (!value) return "";
+        try { return decodeURIComponent(value); } catch { return value; }
+      };
+      console.info("[VOXIS AUDIO] TTS provider-bound text", {
+        personalityId: personality.id,
+        personalityName: personality.name || personality.displayName || "",
+        requestedEngine: effectiveProfile.engine,
+        actualEngine: response.headers.get("X-Voxis-Tts-Engine") || "",
+        directedText: decodeDebugHeader("X-Voxis-Directed-Text"),
+        synthesisText: decodeDebugHeader("X-Voxis-Synthesis-Text"),
+        sfxTimeline: decodeDebugHeader("X-Voxis-Tts-Sfx-Timeline"),
+      });
     }
 
     if (isSoproSentenceStream(response)) {

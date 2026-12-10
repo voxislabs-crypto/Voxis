@@ -53,6 +53,7 @@ export function createLiveCallPlaybackAdapter({
   let disposed = false;
   let activeTurnId = null;
   let playbackStartedAt = null;
+  let firstAudibleReported = false;
   let mode = "idle";
   let queue = [];
   let queueOpen = false;
@@ -73,7 +74,10 @@ export function createLiveCallPlaybackAdapter({
 
   function emitStageEvent(event) {
     try {
-      emitStage?.(event);
+      const timestampedEvent = Number.isFinite(event?.timestampMs)
+        ? event
+        : { ...event, timestampMs: voiceMonotonicNow() };
+      emitStage?.(timestampedEvent);
     } catch {
       /* telemetry must never break the turn */
     }
@@ -388,6 +392,16 @@ export function createLiveCallPlaybackAdapter({
       if (audio.__voxisPriming) return;
       if (clip === clipSerial && token === playToken) {
         heard = true;
+        if (!firstAudibleReported) {
+          firstAudibleReported = true;
+          emitStageEvent({
+            event: "voice.stage",
+            turnId: turnIdValue,
+            stage: "playback.audible",
+            durationMs: voiceMonotonicNow() - (playbackStartedAt ?? startedAt),
+            outcome: "success",
+          });
+        }
       }
     };
     audio.onended = () => {
@@ -578,6 +592,7 @@ export function createLiveCallPlaybackAdapter({
     const turnIdValue = turnId ?? null;
     activeTurnId = turnIdValue;
     playbackStartedAt = voiceMonotonicNow();
+    firstAudibleReported = false;
     currentUrl = url;
     currentSegment = { turnId: turnIdValue, segmentId: `${turnIdValue}:s0`, index: 0, text };
     segmentBusy = true;
@@ -623,6 +638,7 @@ export function createLiveCallPlaybackAdapter({
       queueOpen = true;
       activeTurnId = turnId;
       playbackStartedAt = voiceMonotonicNow();
+      firstAudibleReported = false;
       nextIndex = 0;
       emitStageEvent({
         event: "voice.stage",

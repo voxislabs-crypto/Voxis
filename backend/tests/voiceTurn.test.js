@@ -20,6 +20,7 @@ const mockMoodToLabel = vi.fn();
 const mockMoodToPromptFragment = vi.fn();
 const mockUpdateMoodState = vi.fn();
 const mockGenerateSpeechAudio = vi.fn();
+const mockResolveSpeechEngine = vi.fn(() => "cartesia");
 const mockGetAuthenticatedActor = vi.fn();
 const mockResolveOwnedPersona = vi.fn();
 const mockAdvanceTurnMood = vi.fn();
@@ -86,6 +87,7 @@ vi.mock("../services/moodEngine.js", () => ({
 vi.mock("../services/ttsService.js", () => ({
   generateSpeechAudio: mockGenerateSpeechAudio,
   isGatewayFishTts: vi.fn(() => false),
+  resolveSpeechEngine: (...args) => mockResolveSpeechEngine(...args),
 }));
 
 vi.mock("../services/turnMood.js", () => ({
@@ -173,6 +175,7 @@ describe("voice turn route", () => {
       model: "llama3.1",
       usage: { total_tokens: 12 },
     });
+    mockResolveSpeechEngine.mockReturnValue("cartesia");
     mockGenerateSpeechAudio.mockResolvedValue({
       buffer: Buffer.from("audio-bytes"),
       contentType: "audio/mpeg",
@@ -264,11 +267,12 @@ describe("voice turn route", () => {
       userId: null,
     }));
     expect(mockGenerateChatCompletionWithMeta).toHaveBeenCalledTimes(1);
-    expect(mockGenerateChatCompletionWithMeta.mock.calls[0][1]).toEqual({
+    expect(mockGenerateChatCompletionWithMeta.mock.calls[0][1]).toEqual(expect.objectContaining({
       temperature: 0.85,
       maxTokens: null,
       signal: expect.any(AbortSignal),
-    });
+    }));
+    expect(typeof mockGenerateChatCompletionWithMeta.mock.calls[0][1].turnPerformance?.recordProviderAttempt).toBe("function");
     const [llmMessages] = mockGenerateChatCompletionWithMeta.mock.calls[0];
     expect(llmMessages.at(-1)).toEqual({ role: "user", content: "what is the harbor plan" });
     expect(llmMessages.some((message) => message.content === "Earlier note.")).toBe(false);
@@ -856,7 +860,17 @@ describe("voice turn route", () => {
 
   it("reports completed streamed voice turns with the shared success outcome", async () => {
     const info = vi.spyOn(console, "info").mockImplementation(() => {});
-    mockGenerateChatCompletionStreamWithMeta.mockImplementation(async (_messages, onToken) => {
+    mockGenerateChatCompletionStreamWithMeta.mockImplementation(async (_messages, onToken, options) => {
+      options.turnPerformance.recordProviderAttempt({
+        provider: "openrouter",
+        model: "meta/muse-ember-1.1:free",
+        attempt: 1,
+        outcome: "success",
+        requestToHeadersMs: 180,
+        headersToFirstChunkMs: 900,
+        requestToFirstContentMs: 4100,
+        totalMs: 6200,
+      });
       await onToken("The harbor can wait.");
       return { reply: "The harbor can wait.", model: "llama3.1", usage: null };
     });
@@ -892,10 +906,31 @@ describe("voice turn route", () => {
       const metric = info.mock.calls.find(([label, payload]) => (
         label === "[turn-performance]" && payload?.channel === "voice"
       ));
+      expect(mockGenerateChatCompletionStreamWithMeta.mock.calls[0][2].turnPerformance).toBeTruthy();
       expect(metric?.[1]).toMatchObject({
         channel: "voice",
         outcome: "success",
+        voicePipeline: expect.objectContaining({
+          batchSpeech: false,
+          ttsEngine: "cartesia",
+          model: "llama3.1",
+          segmentCount: 1,
+        }),
+        providerAttempts: [expect.objectContaining({
+          provider: "openrouter",
+          model: "meta/muse-ember-1.1:free",
+          requestToHeadersMs: 180,
+          requestToFirstContentMs: 4100,
+          totalMs: 6200,
+        })],
       });
+      expect(metric[1].voicePipeline.firstTokenOffsetMs).toEqual(expect.any(Number));
+      expect(metric[1].voicePipeline.firstAudioDeliveryOffsetMs).toBeGreaterThanOrEqual(
+        metric[1].voicePipeline.firstTtsDispatchOffsetMs,
+      );
+      const serialized = JSON.stringify(metric[1]);
+      expect(serialized).not.toContain("The harbor can wait.");
+      expect(serialized).not.toContain("metrics-voice-success");
     } finally {
       info.mockRestore();
     }
@@ -1192,6 +1227,7 @@ describe("voice turn route", () => {
 it("batches a multi-sentence reply into one TTS call on Gateway Fish while keeping delivery acks", async () => {
   const { isGatewayFishTts } = await import("../services/ttsService.js");
   vi.mocked(isGatewayFishTts).mockReturnValue(true);
+  mockResolveSpeechEngine.mockReturnValue("fish");
 
   mockGenerateChatCompletionStreamWithMeta.mockImplementation(async (_messages, onToken) => {
     await onToken("First sentence. ");
