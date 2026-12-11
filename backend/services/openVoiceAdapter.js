@@ -297,25 +297,21 @@ async function synthesizeWithWorker({ text, personalityId, rate, refPath }) {
   }
 }
 
-export async function synthesizeOpenVoice({ text, personalityId, rate = 1 }) {
-  const refPath = path.join(getVoiceCloneDir(personalityId), "openvoice-reference.wav");
-
-  try {
-    await fs.access(refPath);
-  } catch {
-    const err = new Error(
-      "No OpenVoice reference clip found for this persona. Run voice cloning first.",
-    );
-    err.statusCode = 400;
-    throw err;
-  }
-
-  return enqueueOpenVoice(() => synthesizeWithWorker({
-    text,
-    personalityId,
-    rate,
-    refPath,
-  }));
+export function synthesizeOpenVoice({ text, personalityId, rate = 1 }) {
+  // Enqueue synchronously so asynchronous reference checks cannot reorder calls.
+  return enqueueOpenVoice(async () => {
+    const refPath = path.join(getVoiceCloneDir(personalityId), "openvoice-reference.wav");
+    try {
+      await fs.access(refPath);
+    } catch {
+      const err = new Error(
+        "No OpenVoice reference clip found for this persona. Run voice cloning first.",
+      );
+      err.statusCode = 400;
+      throw err;
+    }
+    return synthesizeWithWorker({ text, personalityId, rate, refPath });
+  });
 }
 
 /**
