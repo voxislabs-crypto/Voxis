@@ -118,6 +118,29 @@ describe("voice delivery history", () => {
     expect(messages()[1].deliveryStatus).toBe("complete");
   });
 
+  it("terminalizes a generated reply when playback rejects it before any acknowledgement", () => {
+    store.addSegment({ ...delivery, index: 0, text: "Not heard." });
+    store.generationComplete({ ...delivery, text: "Not heard." });
+
+    expect(db.prepare("SELECT lifecycle, deliveryLifecycle FROM canonical_turns WHERE turnId = 'turn-1'").get())
+      .toEqual({ lifecycle: "generating", deliveryLifecycle: "pending" });
+    expect(store.setStatus({
+      ...delivery,
+      status: "interrupted",
+      stage: "playback",
+      reason: "playback_queue_rejected",
+    })).toBe(true);
+
+    expect(turnStatus().turnStatus).toBe("interrupted");
+    expect(db.prepare("SELECT lifecycle, deliveryLifecycle, terminalReason FROM canonical_turns WHERE turnId = 'turn-1'").get())
+      .toEqual({
+        lifecycle: "aborted",
+        deliveryLifecycle: "interrupted",
+        terminalReason: "playback: playback_queue_rejected",
+      });
+    expect(messages()).toEqual([{ role: "user", content: "Hello", deliveryStatus: "accepted" }]);
+  });
+
   it("records a stage-labelled failure reason without exposing provider credentials", () => {
     expect(store.setStatus({
       ...delivery,

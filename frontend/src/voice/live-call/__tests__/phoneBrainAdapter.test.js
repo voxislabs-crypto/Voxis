@@ -260,6 +260,55 @@ test("forwards streamed draft deltas before an interrupted turn ends", async () 
   assert.deepEqual(deltas, ["A growing draft"]);
 });
 
+test("cancels the stream when the playback queue rejects an audio segment", async () => {
+  const encoder = new TextEncoder();
+  const events = [
+    streamEvent(1, "turn_started", { queueCapacity: 2 }, { turnId: "turn-rejected" }),
+    streamEvent(2, "text_segment", { index: 0, text: "Hello." }, { turnId: "turn-rejected" }),
+    streamEvent(3, "audio_segment", {
+      index: 0,
+      contentType: "audio/wav",
+      encoding: "base64",
+      audioBase64: btoa("audio"),
+      byteLength: 5,
+      independentlyPlayable: true,
+      headerIncluded: true,
+    }, { turnId: "turn-rejected" }),
+  ];
+  const stopped = [];
+  let requestSignal = null;
+  const originalCreateObjectURL = URL.createObjectURL;
+  const originalRevokeObjectURL = URL.revokeObjectURL;
+  URL.createObjectURL = () => "blob:rejected-segment";
+  URL.revokeObjectURL = () => {};
+  try {
+    const adapter = createPhoneBrainAdapter({
+      authFetch: async (_url, options) => {
+        requestSignal = options.signal;
+        return {
+          ok: true,
+          headers: { get: () => "application/x-ndjson" },
+          body: new ReadableStream({
+            start(controller) {
+              controller.enqueue(encoder.encode(events.map((event) => `${JSON.stringify(event)}\n`).join("")));
+              controller.close();
+            },
+          }),
+        };
+      },
+      onAudioSegment: () => false,
+      onStreamStop: (turnId) => stopped.push(turnId),
+    });
+
+    await assert.rejects(adapter({ transcript: "Hello", turnId: "turn-rejected" }), { name: "AbortError" });
+    assert.deepEqual(stopped, ["turn-rejected"]);
+    assert.equal(requestSignal.aborted, true);
+  } finally {
+    URL.createObjectURL = originalCreateObjectURL;
+    URL.revokeObjectURL = originalRevokeObjectURL;
+  }
+});
+
 test("plays the first audio segment before the rest of the stream arrives", async () => {
   const originalCreateObjectURL = URL.createObjectURL;
   URL.createObjectURL = (blob) => `blob:${blob.size}`;

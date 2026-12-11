@@ -179,7 +179,11 @@ export function createPhoneBrainAdapter({
           if (typeof URL.revokeObjectURL === "function") {
             URL.revokeObjectURL(url);
           }
-          return;
+          // A generated segment that the playback queue rejects is not
+          // delivered. Stop the stream so the server can terminalize the
+          // tracked turn instead of leaving it pending without an ack.
+          onStreamStop?.(turnId);
+          throw abortError();
         }
         if (!startedSpeaking) {
           startedSpeaking = true;
@@ -372,6 +376,9 @@ export function createPhoneBrainAdapter({
       return payload;
     } catch (error) {
       const cancelled = error?.name === "AbortError";
+      if (cancelled && !controller.signal.aborted) {
+        controller.abort(error);
+      }
       emitStageEvent({
         event: "voice.stage",
         turnId: turnIdValue,
