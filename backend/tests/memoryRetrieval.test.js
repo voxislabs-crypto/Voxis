@@ -18,7 +18,7 @@ import {
   retrieveMemories,
   upsertMemoryFact,
 } from "../models/memoryModel.js";
-import { getRelevantUserMemory, upsertUserMemory } from "../models/userMemoryModel.js";
+import { getAllUserMemory, getRelevantUserMemory, upsertUserMemory } from "../models/userMemoryModel.js";
 
 const RETRIEVE_ID = 8800011;
 const PRUNE_ID = 8800012;
@@ -166,6 +166,7 @@ describe("temporal memory retrieval", () => {
       8,
       { personalityId: RETRIEVE_ID },
     );
+    const userGlobalId = upsertUserMemory(USER_ID, "scoped global user preference", "preference", 7, { scopeType: "user_global" });
     const userLegacyId = Number(db.prepare(`
       INSERT INTO user_memory (userId, memoryType, content, importance, scopeType)
       VALUES (?, 'fact', 'legacy user quarantine probe', 10, 'legacy_unscoped')
@@ -177,6 +178,10 @@ describe("temporal memory retrieval", () => {
       10,
       { userId: USER_ID },
     );
+    const userGlobalOnly = getAllUserMemory(USER_ID);
+    expect(userGlobalOnly.map((memory) => memory.id)).toContain(userGlobalId);
+    expect(userGlobalOnly.map((memory) => memory.id)).not.toContain(userLegacyId);
+
     const userMemories = await getRelevantUserMemory(
       USER_ID,
       "retrieval control quarantine probe",
@@ -378,22 +383,25 @@ describe("temporal memory retrieval", () => {
     ensurePersonality(PRUNE_ID);
     const ancientIds = [];
     for (let index = 0; index < 5; index += 1) {
-      ancientIds.push(upsertMemoryFact(PRUNE_ID, `ancient normal ledger ${index}`, "note", 5));
+      ancientIds.push(upsertMemoryFact(PRUNE_ID, `ancient normal ledger ${index}`, "note", 5, { userId: USER_ID }));
     }
-    const anchorId = upsertMemoryFact(PRUNE_ID, "ancient anchor ledger", "note", 10);
+    const anchorId = upsertMemoryFact(PRUNE_ID, "ancient anchor ledger", "note", 10, { userId: USER_ID });
     for (let index = 0; index < 50; index += 1) {
-      upsertMemoryFact(PRUNE_ID, `recent ledger ${index}`, "note", 5);
+      upsertMemoryFact(PRUNE_ID, `recent ledger ${index}`, "note", 5, { userId: USER_ID });
     }
+    const quarantinedId = upsertMemoryFact(PRUNE_ID, "preserved legacy quarantine record", "note", 1);
     for (const id of ancientIds) ageMemory(id, NOW - (200 * DAY));
     ageMemory(anchorId, NOW - (200 * DAY));
 
     const removed = pruneMemories(PRUNE_ID, 50, { nowMs: NOW });
     const remaining = db
-      .prepare(`SELECT id, content FROM personality_memory WHERE personalityId = ?`)
+      .prepare(`SELECT id, content, scopeType FROM personality_memory WHERE personalityId = ?`)
       .all(PRUNE_ID);
 
     expect(removed).toBe(6);
-    expect(remaining).toHaveLength(50);
+    expect(remaining).toHaveLength(51);
+    expect(remaining.find((row) => row.id === quarantinedId)?.scopeType).toBe("legacy_unscoped");
+    expect(remaining.filter((row) => row.scopeType === "persona_user")).toHaveLength(50);
     expect(remaining.some((row) => row.id === anchorId)).toBe(true);
     expect(remaining.some((row) => String(row.content).startsWith("ancient normal"))).toBe(false);
     for (const id of ancientIds) {

@@ -30,6 +30,7 @@ const {
 function job(id) {
   return {
     personalityId: id,
+    userId: id + 1000,
     seatId: "gpt",
     roundId: `round-${id}`,
     topic: "batch topic",
@@ -85,6 +86,12 @@ describe("round write queue", () => {
     expect(writer).toHaveBeenCalledTimes(1);
   });
 
+  it("does not create unscoped persona memories when the owner is missing", () => {
+    enqueueRoundJob({ ...job(1), userId: null });
+    flushRoundQueue();
+    expect(upsertMemoryFact).not.toHaveBeenCalled();
+  });
+
   it("writes a batch through one sqlite transaction", () => {
     resetRoundWriteQueue();
     enqueueRoundJob(job(1));
@@ -97,6 +104,7 @@ describe("round write queue", () => {
     expect(transaction).toHaveBeenCalledTimes(1);
     expect(upsertMemoryFact).toHaveBeenCalledTimes(4);
     expect(upsertMemoryFact.mock.calls[0][4]).toEqual(expect.objectContaining({
+      userId: 1001,
       sourceType: "council_round",
       sourceRef: "round-1",
       metadata: expect.objectContaining({

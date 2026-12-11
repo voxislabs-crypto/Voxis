@@ -158,6 +158,7 @@ export async function internalRoundHandler(req, res, next) {
 
       enqueueRoundJob({
         personalityId: personality.id,
+        userId: personality.ownerId,
         seatId: seat.seatId,
         roundId,
         topic,

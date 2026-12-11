@@ -53,6 +53,7 @@ describe("internal context routes", () => {
     mockMoodToLabel.mockReturnValue("focused");
     mockGetPersonalityById.mockReturnValue({
       id: 13,
+      ownerId: 8,
       name: "Jobs Test Persona",
       mood: "focused",
       moodState: { valence: 0.2, arousal: 0.1, dominance: 0.4 },

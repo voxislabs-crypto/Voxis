@@ -16,6 +16,7 @@ let lastFlush = null;
 function roundProvenance(job, artifactType) {
   const roundId = String(job.roundId || "").trim();
   return {
+    userId: Number(job.userId),
     sourceType: "council_round",
     sourceRef: roundId,
     evidence: {
@@ -37,10 +38,13 @@ function roundProvenance(job, artifactType) {
 }
 
 function applyRoundJob(job) {
-  upsertMemoryFact(job.personalityId, job.councilText, "council", 6, roundProvenance(job, "council_outcome"));
-  for (const note of job.notes || []) {
-    if (!note) continue;
-    upsertMemoryFact(job.personalityId, note, "note", 5, roundProvenance(job, "council_note"));
+  const userId = Number(job.userId);
+  if (Number.isInteger(userId) && userId > 0) {
+    upsertMemoryFact(job.personalityId, job.councilText, "council", 6, roundProvenance(job, "council_outcome"));
+    for (const note of job.notes || []) {
+      if (!note) continue;
+      upsertMemoryFact(job.personalityId, note, "note", 5, roundProvenance(job, "council_note"));
+    }
   }
   if (job.nextMood) updateMoodState(job.personalityId, job.nextMood);
 }

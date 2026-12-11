@@ -106,7 +106,7 @@ function listUserMemoryRows(userId, personalityId = null) {
        FROM user_memory
        WHERE userId = ?
        ORDER BY importance DESC, id DESC`,
-    ).all(userId).map(normalizeMemoryRow);
+    ).all(userId).map(normalizeMemoryRow).filter((memory) => memory.scopeType === "user_global");
   }
   return db.prepare(
     `SELECT id, userId, memoryType, content, importance, embedding, embeddingModel,

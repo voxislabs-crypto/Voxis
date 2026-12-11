@@ -51,7 +51,9 @@ export async function createUserMemoryHandler(req, res, next) {
       : "note";
     const importance = Math.min(10, Math.max(1, Number(req.body?.importance) || 5));
 
-    await upsertUserMemoryWithEmbedding(userId, content, memoryType, importance);
+    await upsertUserMemoryWithEmbedding(userId, content, memoryType, importance, {
+      scopeType: "user_global",
+    });
     return res.status(201).json({ user, memory: getAllUserMemory(userId) });
   } catch (error) {
     return next(error);

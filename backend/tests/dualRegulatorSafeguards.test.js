@@ -21,6 +21,7 @@ function memoryDatabase() {
       content TEXT NOT NULL,
       importance INTEGER NOT NULL DEFAULT 5,
       layer TEXT NOT NULL DEFAULT 'working',
+      scopeType TEXT NOT NULL DEFAULT 'persona_user',
       createdAt TEXT,
       lastAccessedAt TEXT
     );
@@ -137,6 +138,20 @@ describe("regulation safeguards", () => {
 
     clearPersonalityMemory(25, database);
     expect(database.prepare(`SELECT COUNT(*) AS count FROM personality_memory WHERE personalityId = 25`).get().count).toBe(0);
+  });
+
+  it("preserves legacy-unscoped rows during both capacity-pruning paths", () => {
+    const database = memoryDatabase();
+    insertMemory(database, { id: 1, personalityId: 25, content: "scoped keep", importance: 6 });
+    insertMemory(database, { id: 2, personalityId: 25, content: "scoped drop", importance: 2 });
+    database.prepare(`INSERT INTO personality_memory (id, personalityId, content, importance, scopeType, layer, createdAt) VALUES (3, 25, 'legacy archive', 1, 'legacy_unscoped', 'working', '2026-01-01 00:00:00')`).run();
+
+    pruneMemories(25, 1, { database, nowMs: Date.parse("2026-12-06T00:00:00Z") });
+    pruneMemory(25, 1, database);
+
+    const remaining = database.prepare(`SELECT id, scopeType FROM personality_memory ORDER BY id`).all();
+    expect(remaining).toContainEqual({ id: 3, scopeType: "legacy_unscoped" });
+    expect(remaining.filter((row) => row.scopeType === "persona_user")).toHaveLength(1);
   });
 
   it("keeps a promoted row out of the temporal prune set", () => {

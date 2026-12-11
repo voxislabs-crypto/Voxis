@@ -140,6 +140,7 @@ function hasUnindexedMemories(personalityId) {
       `SELECT 1 AS ok
        FROM personality_memory m
        WHERE m.personalityId = ?
+         AND scopeType = 'persona_user'
          AND NOT EXISTS (
            SELECT 1 FROM memory_keyword_index i WHERE i.memoryId = m.id
          )
@@ -154,6 +155,7 @@ export function backfillPersonalityKeywordIndex(personalityId) {
       `SELECT id, personalityId, memoryType, content
        FROM personality_memory m
        WHERE personalityId = ?
+         AND scopeType = 'persona_user'
          AND NOT EXISTS (
            SELECT 1 FROM memory_keyword_index i WHERE i.memoryId = m.id
          )`,
@@ -373,7 +375,8 @@ function getMissingMemoryEmbeddingCount(personalityId) {
     .prepare(
       `SELECT COUNT(*) AS count
        FROM personality_memory
-       WHERE personalityId = ? AND (embedding = '' OR embedding IS NULL)`,
+       WHERE personalityId = ? AND scopeType = 'persona_user'
+         AND (embedding = '' OR embedding IS NULL)`,
     )
     .get(personalityId).count;
 }
@@ -670,7 +673,8 @@ export function pruneMemories(personalityId, maxEntries = PRUNE_KEEP, options = 
     .prepare(
       `SELECT id, importance, createdAt, lastAccessedAt
        FROM personality_memory
-       WHERE personalityId = ? AND COALESCE(layer, 'working') = 'working'`,
+       WHERE personalityId = ? AND scopeType = 'persona_user'
+         AND COALESCE(layer, 'working') = 'working'`,
     )
     .all(personalityId);
 
@@ -903,16 +907,16 @@ export async function upsertMemoryFactWithEmbedding(
 
 export function pruneMemory(personalityId, maxEntries = 50, database = db) {
   const { count } = database
-    .prepare(`SELECT COUNT(*) AS count FROM personality_memory WHERE personalityId = ? AND COALESCE(layer, 'working') = 'working' AND importance < 9`)
+    .prepare(`SELECT COUNT(*) AS count FROM personality_memory WHERE personalityId = ? AND scopeType = 'persona_user' AND COALESCE(layer, 'working') = 'working' AND importance < 9`)
     .get(personalityId);
 
   if (count > maxEntries) {
     // Anchor facts (importance >= 9) are never pruned — only regular facts compete for slots.
     database.prepare(
       `DELETE FROM personality_memory
-       WHERE personalityId = ? AND COALESCE(layer, 'working') = 'working' AND importance < 9 AND id NOT IN (
+       WHERE personalityId = ? AND scopeType = 'persona_user' AND COALESCE(layer, 'working') = 'working' AND importance < 9 AND id NOT IN (
          SELECT id FROM personality_memory
-         WHERE personalityId = ? AND COALESCE(layer, 'working') = 'working' AND importance < 9
+         WHERE personalityId = ? AND scopeType = 'persona_user' AND COALESCE(layer, 'working') = 'working' AND importance < 9
          ORDER BY importance DESC, id DESC
          LIMIT ?
        )`,
@@ -977,7 +981,7 @@ export async function backfillMissingMemoryEmbeddings(personalityId, limit = 10)
     .prepare(
       `SELECT id, content
        FROM personality_memory
-       WHERE personalityId = ? AND (embedding = '' OR embedding IS NULL)
+       WHERE personalityId = ? AND scopeType = 'persona_user' AND (embedding = '' OR embedding IS NULL)
        ORDER BY importance DESC, id DESC
        LIMIT ?`,
     )
