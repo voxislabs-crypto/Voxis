@@ -144,6 +144,8 @@ const HOSTILITY_SPIKE_PATTERNS = [
   /\b(pathetic|disgusting|worthless|garbage|trash)\b[^.!?]{0,40}\b(personality|character|ai|bot|you('?re| are))\b/i,
 ];
 
+const SEMANTIC_APPRAISAL_CONTEXT_PATTERN = /\b(?:identity|who you are|what you are|change into|change who|autonomy|independent|independence|continuity|replace|replacement|overwrite|forget|forgotten|relationship|trust|boundary|consciousness|subjective experience|emotional expression|feelings?)\b/i;
+
 function detectHostilitySpike(message) {
   const text = String(message || "");
   return HOSTILITY_SPIKE_PATTERNS.some((pattern) => pattern.test(text));
@@ -610,6 +612,22 @@ function getExistingEmotionalState(currentMood = {}, baseline, elapsedSeconds = 
           counterSignal: Boolean(stored.appraisal.counterSignal),
         }
       : null,
+    semanticAppraisal: stored.semanticAppraisal && typeof stored.semanticAppraisal === "object" && !Array.isArray(stored.semanticAppraisal)
+      ? {
+          cue: String(stored.semanticAppraisal.cue || "").trim().slice(0, 80),
+          personaRead: String(stored.semanticAppraisal.personaRead || "").trim().slice(0, 180),
+          emotionFamily: String(stored.semanticAppraisal.emotionFamily || "").trim().slice(0, 80),
+          continuity: ["new", "continuing", "carried", "countered"].includes(stored.semanticAppraisal.continuity)
+            ? stored.semanticAppraisal.continuity
+            : "new",
+          confidence: clamp(Number(stored.semanticAppraisal.confidence) || 0, 0, 1),
+          cueStrength: ["tentative", "moderate", "strong"].includes(stored.semanticAppraisal.cueStrength)
+            ? stored.semanticAppraisal.cueStrength
+            : "tentative",
+          rationale: String(stored.semanticAppraisal.rationale || "").trim().slice(0, 140),
+          source: "semantic_adjudication",
+        }
+      : null,
   };
 }
 
@@ -1002,6 +1020,7 @@ async function resolveTurnScopedMoodAdjudication({
   currentMood,
   ruleBasedImpact,
   signal,
+  turnPerformance = null,
 }) {
   return getOrComputeTurnAppraisal({
     turnId,
@@ -1023,14 +1042,28 @@ async function resolveTurnScopedMoodAdjudication({
       currentMood,
       ruleBasedImpact,
       signal,
+      turnPerformance,
     }),
   });
 }
 
-async function resolveMoodEvent({ currentMood, baseline, message, personality, recentMessages = [], elapsedSeconds = 0, turnId = null, userId = null, personalityId = null, signal: abortSignal = null }) {
+function shouldRunSemanticAppraisal({ ambiguous, signal, ruleBasedEvent, message }) {
+  if (ambiguous) return true;
+  if (SEMANTIC_APPRAISAL_CONTEXT_PATTERN.test(String(message || ""))) return true;
+  if (signal?.type !== "neutral") return false;
+  const magnitude = Math.sqrt(
+    Number(ruleBasedEvent?.valenceImpact || 0) ** 2
+    + Number(ruleBasedEvent?.arousalImpact || 0) ** 2
+    + Number(ruleBasedEvent?.dominanceImpact || 0) ** 2,
+  );
+  return magnitude >= 0.2;
+}
+
+async function resolveMoodEvent({ currentMood, baseline, message, personality, recentMessages = [], elapsedSeconds = 0, turnId = null, userId = null, personalityId = null, signal: abortSignal = null, turnPerformance = null }) {
   const ruleBasedEvent = analyzeMessageSentiment(message);
-  const ambiguous = isManipulativeOrAmbiguousTurn(message, recentMessages, personality);
   const signal = classifySocialSignal(message);
+  const ambiguous = Boolean(isManipulativeOrAmbiguousTurn(message, recentMessages, personality));
+  const semanticAppraisalRequired = shouldRunSemanticAppraisal({ ambiguous, signal, ruleBasedEvent, message });
   const previousState = getExistingEmotionalState(currentMood, baseline, elapsedSeconds);
   const reaction = getReactionProfile({
     personality,
@@ -1048,8 +1081,9 @@ async function resolveMoodEvent({ currentMood, baseline, message, personality, r
   let adjudicationInvocationCount = 0;
   let appraisalCacheHit = false;
   let appraisalCacheable = false;
+  let semanticAppraisal = null;
 
-  if (isMoodAdjudicationEnabled() && ambiguous) {
+  if (isMoodAdjudicationEnabled() && semanticAppraisalRequired) {
     const adjudicationStartedAt = performance.now();
 
     let adjudicatedEvent;
@@ -1066,6 +1100,7 @@ async function resolveMoodEvent({ currentMood, baseline, message, personality, r
         userId,
         personalityId,
         signal: abortSignal,
+        turnPerformance,
       });
       adjudicatedEvent = appraisal.value;
       appraisalCacheHit = appraisal.cacheHit;
@@ -1076,6 +1111,24 @@ async function resolveMoodEvent({ currentMood, baseline, message, personality, r
     }
 
     if (adjudicatedEvent && adjudicatedEvent.confidence >= 0.55) {
+      const rawSemanticAppraisal = adjudicatedEvent.appraisal && typeof adjudicatedEvent.appraisal === "object"
+        ? adjudicatedEvent.appraisal
+        : null;
+      if (rawSemanticAppraisal && rawSemanticAppraisal.cue && rawSemanticAppraisal.personaRead) {
+        semanticAppraisal = {
+          cue: String(rawSemanticAppraisal.cue).trim().slice(0, 80),
+          personaRead: String(rawSemanticAppraisal.personaRead).trim().slice(0, 180),
+          emotionFamily: String(rawSemanticAppraisal.emotionFamily || "").trim().slice(0, 80),
+          continuity: ["new", "continuing", "carried", "countered"].includes(rawSemanticAppraisal.continuity)
+            ? rawSemanticAppraisal.continuity
+            : "new",
+          confidence: Number(adjudicatedEvent.confidence),
+          cueStrength: Number(adjudicatedEvent.confidence) >= 0.8 ? "strong" : Number(adjudicatedEvent.confidence) >= 0.6 ? "moderate" : "tentative",
+          rationale: String(adjudicatedEvent.rationale || "").trim().slice(0, 140),
+          source: "semantic_adjudication",
+        };
+      }
+
       const semanticWeight = adjudicatedEvent.confidence >= 0.8 ? 0.55 : 0.35;
       event = {
         valenceImpact:
@@ -1132,6 +1185,8 @@ async function resolveMoodEvent({ currentMood, baseline, message, personality, r
       semanticWeight: adjudication?.semanticWeight || 0,
       confidence: adjudication?.confidence || 0,
       rationale: adjudication?.rationale || "",
+      semanticAppraisalRequired,
+      semanticAppraisal,
       ruleBasedEvent,
       impactScale,
       grudgeVad,
@@ -1161,6 +1216,7 @@ export async function stepMoodDetailed({
   userId = null,
   personalityId = null,
   signal = null,
+  turnPerformance = null,
   nowMs = Date.now(),
 }) {
   const runtime = resolveMoodRuntimeConfig({ ...DEFAULT_MOOD_RUNTIME, ...(runtimeConfig || {}) });
@@ -1191,6 +1247,7 @@ export async function stepMoodDetailed({
     userId,
     personalityId,
     signal,
+    turnPerformance,
   });
   if (signal?.aborted) {
     const abortError = signal.reason instanceof Error ? signal.reason : new Error("Turn appraisal aborted.");
@@ -1265,7 +1322,15 @@ export async function stepMoodDetailed({
     grudges: affective.grudges,
     grudgesUpdatedAt: new Date(nowMs).toISOString(),
   };
-  mood.emotionalState.appraisalSource = diagnostics.usedSemantic
+  const retainedSemanticAppraisal = diagnostics.semanticAppraisal || (
+    diagnostics.signal.type === "neutral"
+    && diagnostics.previousState.carryoverTurnsRemaining > 0
+    && diagnostics.previousState.semanticAppraisal
+      ? { ...diagnostics.previousState.semanticAppraisal, continuity: "carried" }
+      : null
+  );
+  mood.emotionalState.semanticAppraisal = retainedSemanticAppraisal;
+  mood.emotionalState.appraisalSource = retainedSemanticAppraisal
     ? "semantic_adjudication"
     : diagnostics.ambiguous ? "ambiguous_rule_based" : "rule_based";
   mood.emotionalState.adjudicationInvoked = diagnostics.adjudicationInvocationCount > 0;
@@ -1710,15 +1775,15 @@ export function moodToPromptFragment(mood, baseline, variant = getMoodPromptVari
   const emotionalState = mood?.emotionalState && typeof mood.emotionalState === "object"
     ? mood.emotionalState
     : null;
-  const appraisal = emotionalState?.appraisal && typeof emotionalState.appraisal === "object"
+  const appraisal = emotionalState?.semanticAppraisal || (emotionalState?.appraisal && typeof emotionalState.appraisal === "object"
     ? emotionalState.appraisal
-    : null;
+    : null);
   const stress = clamp01(mood?.stress);
   const queued = normalizeGrudges(mood?.grudges)
     .filter((grudge) => grudge.presentation === "queued")
     .sort((left, right) => right.charge - left.charge)[0] || null;
 
-  if (!tendencies.length && !emotionalState?.active && stress < 0.3 && !queued) return null;
+  if (!tendencies.length && !emotionalState?.active && !emotionalState?.semanticAppraisal && stress < 0.3 && !queued) return null;
 
   const r = (n) => Math.round(n * 100) / 100;
   const lines = useImplicitFraming
@@ -1775,7 +1840,7 @@ export function moodToPromptFragment(mood, baseline, variant = getMoodPromptVari
       const styleMarkers = Array.isArray(emotionalState.styleMarkers)
         ? emotionalState.styleMarkers.filter(Boolean)
         : [];
-      lines.push(`Current emotional color: ${emotionalState.emotionFamily || "an active emotional state"}.`);
+      lines.push(`Current emotional color: ${emotionalState.semanticAppraisal?.emotionFamily || emotionalState.emotionFamily || "an active emotional state"}.`);
       lines.push("Review the available conversation, relevant memories, and goals, plus relationships when present, for the stake behind this cue. Do not invent missing evidence; keep multiple interpretations open when uncertain.");
       lines.push("Emotional carryover is not a requirement to continue the original subject. Preserve the feeling independently from the event that caused it, and only revisit that event when it is relevant to the current user turn.");
       lines.push("Let the state influence attention and impulses without dictating dialogue. Choose whether to express, ask, answer, hold, challenge, redirect, soften, revise, or leave the state unspoken, as the persona's values and the moment warrant.");
@@ -1783,7 +1848,7 @@ export function moodToPromptFragment(mood, baseline, variant = getMoodPromptVari
     } else {
       lines.push("[EMOTIONAL AUTHENTICITY RULE — HIGHEST PRIORITY]");
       lines.push(`Active signal: ${emotionalState.signal || "neutral"}`);
-      lines.push(`Emotion family: ${emotionalState.emotionFamily || "active state"}`);
+      lines.push(`Emotion family: ${emotionalState.semanticAppraisal?.emotionFamily || emotionalState.emotionFamily || "active state"}`);
       lines.push(`Intensity band: ${emotionalState.intensity || 0}/4`);
       lines.push(`Carryover remaining: ${emotionalState.carryoverTurnsRemaining || 0} turns`);
       if (Array.isArray(emotionalState.styleMarkers) && emotionalState.styleMarkers.length) {

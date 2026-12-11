@@ -48,27 +48,33 @@ export function interpretPersonaEmotion({ mood = {}, personality = {}, message =
   const intensity = active && Number.isFinite(rawIntensity)
     ? Math.max(0, Math.min(1, rawIntensity / 4))
     : spectrum.intensity;
-  const appraisal = state.appraisal && typeof state.appraisal === "object"
+  const semanticAppraisal = state.semanticAppraisal && typeof state.semanticAppraisal === "object"
+    ? state.semanticAppraisal
+    : null;
+  const appraisal = semanticAppraisal || (state.appraisal && typeof state.appraisal === "object"
     ? state.appraisal
-    : {};
+    : {});
 
   return {
     personaName: clean(personality?.name, 80),
-    emotion: clean(active && state.emotionFamily ? state.emotionFamily : spectrum.primaryEmotion, 100),
-    nuance: clean(active ? (state.nuance || spectrum.nuance) : spectrum.nuance, 100),
+    emotion: clean(semanticAppraisal?.emotionFamily || (active && state.emotionFamily)
+      || spectrum.primaryEmotion, 100),
+    nuance: clean(active ? (semanticAppraisal ? "" : state.nuance || spectrum.nuance) : spectrum.nuance, 100),
     signal: clean(state.signal, 60),
     intensity: Math.round(intensity * 1000) / 1000,
     intensityBand: intensityBand(intensity),
     appraisal: {
       cue: clean(appraisal.cue, 80),
-      cueStrength: clean(appraisal.cueStrength, 40),
+      cueStrength: clean(semanticAppraisal
+        ? (Number(semanticAppraisal.confidence) >= 0.8 ? "strong" : Number(semanticAppraisal.confidence) >= 0.6 ? "moderate" : "tentative")
+        : appraisal.cueStrength, 40),
       personaRead: clean(appraisal.personaRead, 180),
       continuity: clean(appraisal.continuity, 50),
     },
     carryoverTurnsRemaining: Number.isFinite(Number(state.carryoverTurnsRemaining))
       ? Math.max(0, Math.round(Number(state.carryoverTurnsRemaining)))
       : 0,
-    source: active ? "emotional_state" : "vad_interpretation",
+    source: semanticAppraisal ? "semantic_appraisal" : active ? "emotional_state" : "vad_interpretation",
     active,
     inquiry: classifyPersonaInquiry(message),
     vad: spectrum.normalized,
@@ -78,6 +84,7 @@ export function interpretPersonaEmotion({ mood = {}, personality = {}, message =
 export function buildPersonaAffectivePrompt({ mood = {}, personality = {}, message = "" } = {}) {
   const interpreted = interpretPersonaEmotion({ mood, personality, message });
   const meaningful = interpreted.active
+    || Boolean(mood?.emotionalState?.semanticAppraisal)
     || interpreted.intensity >= 0.16
     || Number(mood?.stress || 0) >= 0.3
     || (Array.isArray(mood?.grudges) && mood.grudges.some((item) => item?.presentation === "queued"));

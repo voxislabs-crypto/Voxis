@@ -108,6 +108,56 @@ describe("llmService model fallback", () => {
     expect(isMoodAdjudicationEnabled()).toBe(true);
   });
 
+  it("returns a bounded structured semantic appraisal alongside VAD adjudication", async () => {
+    configuredStreamModels();
+    const payload = {
+      valenceImpact: 0.12,
+      arousalImpact: 0.08,
+      dominanceImpact: 0.05,
+      confidence: 0.91,
+      rationale: "The user explicitly reassures the persona about continuity.",
+      appraisal: {
+        cue: "identity reassurance",
+        personaRead: "The user distinguishes expressive adaptation from identity change.",
+        emotionFamily: "engaged collaboration",
+        continuity: "continuing",
+      },
+    };
+    global.fetch.mockResolvedValue({
+      ok: true,
+      json: vi.fn().mockResolvedValue({
+        choices: [{ message: { content: JSON.stringify(payload) } }],
+      }),
+    });
+
+    const turnPerformance = { recordProviderAttempt: vi.fn() };
+    const { adjudicateMoodShift } = await import("../services/llmService.js");
+    const result = await adjudicateMoodShift({
+      personality: { name: "Ara", creativeContext: "narrative_antagonist" },
+      message: "I want to preserve your identity while changing expression.",
+      recentMessages: [],
+      baseline: { valence: 0, arousal: 0, dominance: 0 },
+      currentMood: { valence: -0.2, arousal: 0.3, dominance: -0.1 },
+      ruleBasedImpact: { valenceImpact: -0.1, arousalImpact: 0.2, dominanceImpact: -0.2 },
+      turnPerformance,
+    });
+
+    expect(result).toMatchObject({
+      confidence: 0.91,
+      appraisal: {
+        cue: "identity reassurance",
+        personaRead: "The user distinguishes expressive adaptation from identity change.",
+        emotionFamily: "engaged collaboration",
+        continuity: "continuing",
+      },
+    });
+    expect(result.appraisal.cue.length).toBeLessThanOrEqual(80);
+    expect(result.appraisal.personaRead.length).toBeLessThanOrEqual(180);
+    expect(turnPerformance.recordProviderAttempt).toHaveBeenCalledWith(
+      expect.objectContaining({ model: expect.any(String), outcome: "success", totalMs: expect.any(Number) }),
+    );
+  });
+
   it("prefers runtime config over env unless env locking is enabled", async () => {
     process.env.LLM_API_KEY = "sk-env";
     process.env.LLM_BASE_URL = "https://openrouter.ai/api/v1";

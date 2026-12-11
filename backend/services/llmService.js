@@ -648,7 +648,13 @@ async function recoverFromBillingBlock({ failedConfig, messages, temperature, ma
       turnPerformance?.recordProviderAttempt?.(attemptMetrics);
       return result;
     } catch (error) {
-      if (signal?.aborted || error?.name === "AbortError" || error?.isAbort) throw error;
+      if (signal?.aborted || error?.name === "AbortError" || error?.isAbort) {
+        attemptMetrics.outcome = "cancelled";
+        attemptMetrics.errorClass = error?.name || "AbortError";
+        attemptMetrics.totalMs = performance.now() - attemptStartedAt;
+        turnPerformance?.recordProviderAttempt?.(attemptMetrics);
+        throw error;
+      }
       attemptMetrics.errorClass = error?.name || error?.code || "Error";
       attemptMetrics.providerStatus = error?.providerStatus || error?.statusCode || null;
       attemptMetrics.providerStatus = error?.providerStatus || error?.statusCode || null;
@@ -966,8 +972,13 @@ async function requestChatCompletion({
 
       return result.reply;
     } catch (error) {
-      if (signal?.aborted || error?.name === "AbortError" || error?.isAbort) throw error;
-      if (attemptMetrics.requestToHeadersMs == null) attemptMetrics.requestToHeadersMs = performance.now() - attemptStartedAt;
+      if (signal?.aborted || error?.name === "AbortError" || error?.isAbort) {
+        attemptMetrics.outcome = "cancelled";
+        attemptMetrics.errorClass = error?.name || "AbortError";
+        attemptMetrics.totalMs = performance.now() - attemptStartedAt;
+        turnPerformance?.recordProviderAttempt?.(attemptMetrics);
+        throw error;
+      }
       attemptMetrics.errorClass = error?.name || error?.code || "Error";
       attemptMetrics.providerStatus = error?.providerStatus || error?.statusCode || null;
       attemptMetrics.totalMs = performance.now() - attemptStartedAt;
@@ -1236,9 +1247,12 @@ async function requestChatCompletionStream({ messages, temperature = 0.85, maxTo
       return result.reply;
     } catch (error) {
       if (error?.name === "AbortError" || error?.isAbort || signal?.aborted) {
+        attemptMetrics.outcome = "cancelled";
+        attemptMetrics.errorClass = error?.name || "AbortError";
+        attemptMetrics.totalMs = performance.now() - attemptStartedAt;
+        turnPerformance?.recordProviderAttempt?.(attemptMetrics);
         throw error;
       }
-      if (attemptMetrics.requestToHeadersMs == null) attemptMetrics.requestToHeadersMs = performance.now() - attemptStartedAt;
       attemptMetrics.errorClass = error?.name || error?.code || "Error";
       attemptMetrics.providerStatus = error?.providerStatus || error?.statusCode || null;
       attemptMetrics.totalMs = performance.now() - attemptStartedAt;
@@ -1867,6 +1881,7 @@ export async function adjudicateMoodShift({
   currentMood,
   ruleBasedImpact,
   signal = null,
+  turnPerformance = null,
 }) {
   if (!isMoodAdjudicationEnabled()) {
     return null;
@@ -1891,16 +1906,19 @@ export async function adjudicateMoodShift({
     "Recent exchange context:",
     recentContext,
     `New user turn: ${trimmedMessage}`,
-    "Return JSON only with keys: valenceImpact, arousalImpact, dominanceImpact, confidence, rationale.",
+    "Return JSON only with keys: valenceImpact, arousalImpact, dominanceImpact, confidence, rationale, appraisal.",
     "Interpret sarcasm, veiled threats, manipulation, false vulnerability, and mixed signals.",
     "Impacts must be numbers between -0.6 and 0.6. confidence must be between 0 and 1.",
     "Use rationale as one short sentence.",
+    "Also return appraisal as an object with cue, personaRead, emotionFamily, and continuity. cue names the observable conversational cue; personaRead briefly explains its likely significance to this persona using only supplied evidence; emotionFamily is a concise, provisional in-character affective stance; continuity must be new, continuing, carried, or countered. If the evidence does not support a meaningful interpretation, return appraisal: null.",
+    "Do not claim subjective experience, invent hidden user motives, or treat an interpretation as fact. Preserve uncertainty; confidence applies to the overall appraisal.",
   ].join("\n\n");
 
   try {
     const responseText = await requestChatCompletion({
       temperature: 0.1,
       signal,
+      turnPerformance,
       messages: [
         {
           role: "system",
@@ -1913,12 +1931,24 @@ export async function adjudicateMoodShift({
 
     const parsed = extractJsonObject(responseText);
 
+    const rawAppraisal = parsed.appraisal && typeof parsed.appraisal === "object" && !Array.isArray(parsed.appraisal)
+      ? parsed.appraisal
+      : null;
+    const appraisal = rawAppraisal ? {
+      cue: truncateText(rawAppraisal.cue, 80),
+      personaRead: truncateText(rawAppraisal.personaRead, 180),
+      emotionFamily: truncateText(rawAppraisal.emotionFamily, 80),
+      continuity: ["new", "continuing", "carried", "countered"].includes(rawAppraisal.continuity)
+        ? rawAppraisal.continuity
+        : "new",
+    } : null;
     return {
       valenceImpact: clampNumber(parsed.valenceImpact, -0.6, 0.6, 0),
       arousalImpact: clampNumber(parsed.arousalImpact, -0.6, 0.6, 0),
       dominanceImpact: clampNumber(parsed.dominanceImpact, -0.6, 0.6, 0),
       confidence: clampNumber(parsed.confidence, 0, 1, 0),
       rationale: truncateText(parsed.rationale, 140),
+      appraisal,
     };
   } catch {
     return null;

@@ -97,9 +97,10 @@ export function appendMoodHistory(history, mood, limit = MOOD_HISTORY_LIMIT) {
   const emotionalState = mood?.emotionalState && typeof mood.emotionalState === "object"
     ? mood.emotionalState
     : {};
-  const appraisal = emotionalState.appraisal && typeof emotionalState.appraisal === "object"
+  const ruleBasedAppraisal = emotionalState.appraisal && typeof emotionalState.appraisal === "object"
     ? emotionalState.appraisal
     : {};
+  const appraisal = emotionalState.semanticAppraisal || ruleBasedAppraisal;
   const point = {
     valence: finite(mood?.valence),
     arousal: finite(mood?.arousal),
@@ -112,8 +113,26 @@ export function appendMoodHistory(history, mood, limit = MOOD_HISTORY_LIMIT) {
     cueStrength: String(appraisal.cueStrength || "tentative"),
     appraisalPersonaRead: String(appraisal.personaRead || "").slice(0, 120),
     appraisalContinuity: String(appraisal.continuity || ""),
-    appraisalCounterSignal: Boolean(appraisal.counterSignal),
+    appraisalCounterSignal: Boolean(ruleBasedAppraisal.counterSignal),
+    ruleBasedAppraisal: {
+      cue: String(ruleBasedAppraisal.cue || ""),
+      cueStrength: String(ruleBasedAppraisal.cueStrength || "tentative"),
+      personaRead: String(ruleBasedAppraisal.personaRead || "").slice(0, 120),
+      continuity: String(ruleBasedAppraisal.continuity || ""),
+      counterSignal: Boolean(ruleBasedAppraisal.counterSignal),
+    },
     appraisalSource: String(emotionalState.appraisalSource || "unknown"),
+    semanticAppraisal: emotionalState.semanticAppraisal && typeof emotionalState.semanticAppraisal === "object"
+      ? {
+          cue: String(emotionalState.semanticAppraisal.cue || "").slice(0, 80),
+          personaRead: String(emotionalState.semanticAppraisal.personaRead || "").slice(0, 180),
+          emotionFamily: String(emotionalState.semanticAppraisal.emotionFamily || "").slice(0, 80),
+          continuity: String(emotionalState.semanticAppraisal.continuity || "new"),
+          confidence: finite(emotionalState.semanticAppraisal.confidence),
+          cueStrength: String(emotionalState.semanticAppraisal.cueStrength || "tentative"),
+          rationale: String(emotionalState.semanticAppraisal.rationale || "").slice(0, 140),
+        }
+      : null,
     adjudicationInvoked: Boolean(emotionalState.adjudicationInvoked),
     adjudicationConfidence: finite(emotionalState.adjudicationConfidence),
     at: new Date().toISOString(),

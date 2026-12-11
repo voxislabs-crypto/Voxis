@@ -83,7 +83,7 @@ export function buildEmotionalVoiceInstruction(mood = {}, personality = {}) {
   if (!state?.active || Number(state?.intensity || 0) < 1) return "";
 
   const interpreted = interpretPersonaEmotion({ mood, personality });
-  const family  = String(state.emotionFamily || interpreted.emotion || "").toLowerCase();
+  const family  = String(state.semanticAppraisal?.emotionFamily || state.emotionFamily || interpreted.emotion || "").toLowerCase();
   const signal  = String(state.signal || "").toLowerCase();
   const intensity = Number(state.intensity || 0);
 

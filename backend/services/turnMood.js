@@ -77,6 +77,7 @@ export async function stepAndPersistTurnMood({
   nowMs = Date.now(),
   turnId = null,
   signal = null,
+  turnPerformance = null,
 }) {
   const timedCurrentMood = {
     ...currentMood,
@@ -96,6 +97,7 @@ export async function stepAndPersistTurnMood({
     userId,
     personalityId,
     signal,
+    turnPerformance,
     nowMs,
   });
   const driftElapsedSeconds = elapsedSecondsSince(
@@ -155,7 +157,7 @@ export async function stepAndPersistTurnMood({
 
 // Text chat steps through stepAndPersistTurnMood directly.
 // Council, the live call, and the persona opener use this wrapper.
-export async function advanceTurnMood({ personality, userId = null, message, recentMessages = [], nowMs = Date.now(), turnId = null, signal = null }) {
+export async function advanceTurnMood({ personality, userId = null, message, recentMessages = [], nowMs = Date.now(), turnId = null, signal = null, turnPerformance = null }) {
   const personalityId = positiveId(personality?.id);
   const loaded = loadTurnMood(personality, userId);
   const personaPreferences = personalityId
@@ -185,6 +187,7 @@ export async function advanceTurnMood({ personality, userId = null, message, rec
     nowMs,
     turnId,
     signal,
+    turnPerformance,
   });
 
   return {
