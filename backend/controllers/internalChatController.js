@@ -34,9 +34,10 @@ import {
   buildScientistEvidencePrompt,
   resolvePolicyContext,
 } from "../services/policyService.js";
-import { moodFromLabel, moodToLabel, moodToPromptFragment } from "../services/moodEngine.js";
+import { moodFromLabel, moodToLabel } from "../services/moodEngine.js";
 import { classifyResponseStrategy, isResponseStrategyEnabled } from "../services/responseStrategy.js";
 import { advanceTurnMood } from "../services/turnMood.js";
+import { buildPersonaTurnComposition } from "../services/personaTurnComposition.js";
 import { enqueuePostTurnLearningJob } from "../services/postTurnLearningQueue.js";
 import { runUserContextTurn } from "../services/userContextTurn.js";
 import {
@@ -374,6 +375,7 @@ export async function prepareInternalChatTurn(req) {
     recentMessages,
     turnId,
     signal: req.turnAbortSignal || null,
+    turnPerformance,
   });
   turnPerformance.record("moodAppraisal", stepped.moodStep?.diagnostics?.appraisalDurationMs || 0);
   turnPerformance.record("moodAdjudication", stepped.moodStep?.diagnostics?.adjudicationDurationMs || 0, {
@@ -442,13 +444,23 @@ export async function prepareInternalChatTurn(req) {
     queryText,
     promptOptions,
   );
+  const behaviorComposition = buildPersonaTurnComposition({
+    personality,
+    message: queryText,
+    mood: moodState,
+    moodBaseline,
+    moodLabel,
+    loadedMoodHistory: stepped.loadedMoodHistory,
+    perUserMood: stepped.perUserMood,
+    userId: moodUserId,
+    driftState: stepped.driftState,
+    turnIndex: Math.floor(history.length / 2),
+    sessionKind: moodUserId ? "signed-in" : "anonymous",
+  });
   const llmMessages = buildInternalChatMessages({
     prompt: promptPackage.prompt,
     extraContext,
-    moodFragment: moodToPromptFragment(moodState, moodBaseline, undefined, {
-      personality,
-      message: queryText,
-    }),
+    moodFragment: null,
     sharedMemoryMessages: sharedMemoryPromptMessages,
     rawHistorySection: rawHistoryPromptSection,
     messages,
@@ -457,6 +469,9 @@ export async function prepareInternalChatTurn(req) {
   if (!llmMessages) {
     return { ok: false, status: 400, error: "Vision frames require a user message." };
   }
+  const lastUserMessageIndex = llmMessages.findLastIndex((item) => item.role === "user");
+  const behaviorMessages = behaviorComposition.ordered.map((content) => ({ role: "system", content }));
+  llmMessages.splice(lastUserMessageIndex >= 0 ? lastUserMessageIndex : llmMessages.length, 0, ...behaviorMessages);
   turnPerformance.markContextPrepared();
   const voicePolicySections = [];
   if (policy) {
@@ -503,7 +518,8 @@ export async function prepareInternalChatTurn(req) {
         mood: moodState,
         baseline: moodBaseline,
         userAffect: userContext?.affect,
-        appraisal: moodState?.emotionalState?.appraisal,
+        appraisal: moodState?.emotionalState?.semanticAppraisal || moodState?.emotionalState?.appraisal,
+        ruleBasedAppraisal: moodState?.emotionalState?.appraisal,
         appraisalComputedAt: moodState?.affectUpdatedAt || null,
         carryoverTurnsRemaining: moodState?.emotionalState?.carryoverTurnsRemaining,
       },

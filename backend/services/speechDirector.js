@@ -416,6 +416,27 @@ function buildPersonalityEvents({ injectedPhrase, appendInjectedPhrase, channel,
  * @param {boolean} precisionMode - Whether precision mode is enabled
  * @returns {object} { text: string, sfxEvents: array }
  */
+function injectContextualSfxMarker(text, selected) {
+  const source = String(text || "");
+  const tag = normalizeSfxTag(selected?.tag);
+  if (!source || !tag || !isValidSfxTag(tag)) return { text: source, applied: false };
+  const sentence = String(selected?.sentence || "").trim();
+  const searchable = sentence.replace(/[.!?]+$/, "").trim();
+  let insertAt = searchable ? source.toLowerCase().indexOf(searchable.toLowerCase()) : -1;
+  if (insertAt >= 0) {
+    insertAt += searchable.length;
+    while (insertAt < source.length && /[.!?…]/.test(source[insertAt])) insertAt += 1;
+  } else {
+    insertAt = Math.max(0, Math.min(source.length, Math.round(Number(selected?.progress || 0.5) * source.length)));
+    while (insertAt < source.length && !/\s/.test(source[insertAt])) insertAt += 1;
+  }
+  const marker = ` [SFX:${tag}]`;
+  return {
+    text: `${source.slice(0, insertAt).trimEnd()}${marker}${source.slice(insertAt)}`,
+    applied: true,
+  };
+}
+
 function injectSfxMarkers(text, personality, inputSeed, precisionMode) {
   const vocalMannerisms = personality.vocalMannerisms || {};
   const sfxTags = Array.isArray(vocalMannerisms.sfxTags) ? vocalMannerisms.sfxTags : [];
@@ -665,7 +686,7 @@ export function buildSpeechPacket(rawText, personality = {}, moodOverride = null
   // honor it (LLM wanted the sound) and do not layer an additional random one on this
   // utterance (prevents nesting like [SFX:[SFX:burp]] which breaks stripping).
   const configuredSfxMode = String(process.env.VOXIS_SFX_ORCHESTRATOR_MODE || "shadow").trim().toLowerCase();
-  const sfxOrchestrationMode = ["shadow", "legacy"].includes(configuredSfxMode)
+  const sfxOrchestrationMode = ["shadow", "legacy", "contextual"].includes(configuredSfxMode)
     ? configuredSfxMode
     : "shadow";
   const alreadyHasSfxMarker = /\[SFX:[^\]]+\]/i.test(output);
@@ -675,9 +696,18 @@ export function buildSpeechPacket(rawText, personality = {}, moodOverride = null
     mood,
     recentSfxTags: options?.recentSfxTags || [],
   });
-  const sfxInjection = alreadyHasSfxMarker
-    ? { text: output, sfxEvents: markerEvents(output) }
-    : injectSfxMarkers(output, workingPersonality, rawInput, precisionMode);
+  let contextualApplied = false;
+  let sfxInjection;
+  if (alreadyHasSfxMarker) {
+    sfxInjection = { text: output, sfxEvents: markerEvents(output) };
+  } else if (sfxOrchestrationMode === "contextual" && !precisionMode) {
+    const contextual = injectContextualSfxMarker(output, sfxOrchestration.selected);
+    contextualApplied = contextual.applied;
+    output = contextual.text;
+    sfxInjection = { text: output, sfxEvents: contextualApplied ? markerEvents(output) : [] };
+  } else {
+    sfxInjection = injectSfxMarkers(output, workingPersonality, rawInput, precisionMode);
+  }
   output = sfxInjection.text;
   const sfxEvents = sfxInjection.sfxEvents;
 
@@ -723,7 +753,7 @@ export function buildSpeechPacket(rawText, personality = {}, moodOverride = null
     sfxOrchestration: {
       ...sfxOrchestration,
       mode: sfxOrchestrationMode,
-      applied: false,
+      applied: contextualApplied,
     },
     gestures: [],
     injectedPhrase,

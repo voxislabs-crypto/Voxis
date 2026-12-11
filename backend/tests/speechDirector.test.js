@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { buildSpeechPacket, stylizeSpeech } from "../services/speechDirector.js";
 
@@ -274,5 +274,89 @@ describe("speechDirector buildSpeechPacket", () => {
 
     // Neutral profile with no transforms — expressive text stays null
     expect(packet.expressive.text).toBeNull();
+  });
+});
+afterEach(() => {
+  vi.unstubAllEnvs();
+});
+
+describe("speechDirector contextual SFX activation", () => {
+  it("applies the high-confidence semantic cue only when contextual mode is explicitly enabled", () => {
+    vi.stubEnv("VOXIS_SFX_ORCHESTRATOR_MODE", "contextual");
+    const personality = {
+      name: "Dark Ara",
+      description: "A sultry, teasing companion.",
+      speechStyle: "flirtatious and mischievous",
+      traits: ["teasing", "playful"],
+      vocalMannerisms: {
+        sfxTags: ["low_sultry_laugh"],
+        sfxMode: "contextual",
+      },
+      moodState: { valence: 0.5, arousal: 0.7, dominance: 0.2 },
+      expressionStyle: { energy: "medium", sentenceStyle: "balanced", rules: [] },
+    };
+    const packet = buildSpeechPacket(
+      "You are mischievous, darling, and I am amused by this.",
+      personality,
+      null,
+      { channel: "tts", appendInjectedPhrase: false },
+    );
+
+    expect(packet.sfxOrchestration).toMatchObject({
+      mode: "contextual",
+      applied: true,
+      selected: { tag: "low_sultry_laugh" },
+    });
+    expect(packet.speech).toContain("[SFX:low_sultry_laugh]");
+    expect(packet.sfx).toEqual([
+      expect.objectContaining({ tag: "low_sultry_laugh", position: "inline" }),
+    ]);
+  });
+
+  it("does not auto-inject contextual cues in precision mode", () => {
+    vi.stubEnv("VOXIS_SFX_ORCHESTRATOR_MODE", "contextual");
+    const personality = {
+      name: "Dark Ara",
+      description: "A sultry, teasing companion.",
+      speechStyle: "flirtatious and mischievous",
+      traits: ["teasing", "playful"],
+      vocalMannerisms: { sfxTags: ["low_sultry_laugh"], sfxMode: "contextual" },
+      moodState: { valence: 0.5, arousal: 0.7, dominance: 0.2 },
+      expressionStyle: { energy: "medium", sentenceStyle: "balanced", rules: [] },
+    };
+    const packet = buildSpeechPacket(
+      "You are mischievous, darling, and I am amused by this.",
+      personality,
+      null,
+      { channel: "tts", styleMode: "precision", appendInjectedPhrase: false },
+    );
+
+    expect(packet.sfx).toEqual([]);
+    expect(packet.sfxOrchestration.applied).toBe(false);
+    expect(packet.speech).not.toContain("[SFX:");
+  });
+
+  it("suppresses a contextual cue when the same tag is in the recent SFX history", () => {
+    vi.stubEnv("VOXIS_SFX_ORCHESTRATOR_MODE", "contextual");
+    const personality = {
+      name: "Dark Ara",
+      description: "A sultry, teasing companion.",
+      speechStyle: "flirtatious and mischievous",
+      traits: ["teasing", "playful"],
+      vocalMannerisms: { sfxTags: ["low_sultry_laugh"], sfxMode: "contextual" },
+      moodState: { valence: 0.5, arousal: 0.7, dominance: 0.2 },
+      expressionStyle: { energy: "medium", sentenceStyle: "balanced", rules: [] },
+    };
+    const packet = buildSpeechPacket(
+      "You are mischievous, darling, and I am amused by this.",
+      personality,
+      null,
+      { channel: "tts", appendInjectedPhrase: false, recentSfxTags: ["low_sultry_laugh"] },
+    );
+
+    expect(packet.sfxOrchestration.selected).toBeNull();
+    expect(packet.sfxOrchestration.applied).toBe(false);
+    expect(packet.sfx).toEqual([]);
+    expect(packet.speech).not.toContain("[SFX:");
   });
 });

@@ -173,6 +173,7 @@ export async function runProgressiveSpeechTurn({
   const textSegments = [];
   const audioSegments = [];
   const sfxTimeline = [];
+  const recentSfxTags = [];
   let llmDispatchAt = null;
   let firstTokenAt = null;
   let firstSegmentAt = null;
@@ -350,6 +351,7 @@ export async function runProgressiveSpeechTurn({
             signal,
             index: segment.index,
             segmentId: segment.segmentId,
+            recentSfxTags: [...recentSfxTags],
           });
         } catch (error) {
           if (stopReason || signal?.aborted) {
@@ -383,6 +385,10 @@ export async function runProgressiveSpeechTurn({
         if (Array.isArray(audio?.sfx)) {
           for (const sfx of audio.sfx) {
             addVoiceSfxEvent(sfxTimeline, sfx);
+            if (sfx?.tag) {
+              recentSfxTags.push(String(sfx.tag));
+              if (recentSfxTags.length > 4) recentSfxTags.shift();
+            }
           }
         }
         const wroteAudio = await writeOrStop(createVoiceTurnStreamEvent({

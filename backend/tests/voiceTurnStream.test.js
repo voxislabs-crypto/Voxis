@@ -162,6 +162,24 @@ describe("progressive speech turn", () => {
     expect(audio.segmentId).toBe("turn-1:s0");
   });
 
+  it("carries recent SFX tags across streamed segments for cooldown decisions", async () => {
+    const recentAtDispatch = [];
+    const { events } = await runTurn({
+      synthesize: async (_text, context) => {
+        recentAtDispatch.push(context.recentSfxTags);
+        return {
+          buffer: wavBuffer(),
+          contentType: "audio/wav",
+          sfx: context.index === 0 ? [{ tag: "giggle", position: "inline", progress: 0.5 }] : [],
+        };
+      },
+    });
+
+    expect(recentAtDispatch).toEqual([[], ["giggle"]]);
+    expect(events.filter((event) => event.event === "audio_segment")[0].payload.sfxTimeline)
+      .toEqual([expect.objectContaining({ tag: "giggle" })]);
+  });
+
   it("holds the third segment until synthesis delivers one of the two queued segments", async () => {
     const seen = [];
     let releaseFirst;

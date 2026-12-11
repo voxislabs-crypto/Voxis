@@ -362,6 +362,7 @@ describe("internalChatHandler", () => {
       recentMessages: [{ role: "system", content: "You are the critic seat." }],
       turnId: expect.any(String),
       signal: null,
+      turnPerformance: expect.objectContaining({ recordProviderAttempt: expect.any(Function) }),
     });
     expect(mockRunUserContextTurn).toHaveBeenCalledWith({
       message: "Critique the harbor plan.",
@@ -399,15 +400,17 @@ describe("internalChatHandler", () => {
       "system",
       "system",
       "system",
+      "system",
       "user",
     ]);
     expect(llmMessages[0].content).toContain("== INTERACTION CORE ==");
     expect(llmMessages[0].content).toContain("Soft interaction mode: mixed");
     expect(llmMessages[1].content).toBe("YOU ARE ARA");
     expect(llmMessages[2].content).toContain("Seat A says expand the harbor.");
-    expect(llmMessages[3].content).toBe("MOOD FRAGMENT");
-    expect(llmMessages[4].content).toBe("You are the critic seat.");
-    expect(llmMessages[5].content).toBe("Critique the harbor plan.");
+    expect(llmMessages[3].content).toBe("You are the critic seat.");
+    expect(llmMessages[4].content).toBe("MOOD FRAGMENT");
+    expect(llmMessages[5].content).toContain("[RELATIONAL ENGAGEMENT]");
+    expect(llmMessages[6].content).toBe("Critique the harbor plan.");
     expect(mockCreateChatMessage).not.toHaveBeenCalled();
     expect(res.body).not.toHaveProperty("moodState");
     expect(res.body).not.toHaveProperty("userContext");
@@ -663,6 +666,7 @@ describe("internalChatHandler", () => {
       recentMessages: [{ role: "assistant", content: "Earlier note." }],
       turnId: expect.any(String),
       signal: null,
+      turnPerformance: expect.objectContaining({ recordProviderAttempt: expect.any(Function) }),
     });
     expect(mockMoodToPromptFragment).toHaveBeenCalledWith(
       { valence: -0.4, arousal: 0.6, dominance: 0.2 },

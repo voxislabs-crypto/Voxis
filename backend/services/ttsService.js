@@ -152,13 +152,14 @@ function isAllowedTtsEngine(engine) {
   return getAllowedTtsEngines().includes(String(engine || "").trim().toLowerCase());
 }
 
-function buildTtsResponseCacheKey({ personality, text, voiceProfile, speechHint, directedText, adjustedVoiceProfile, surface = "" }) {
+function buildTtsResponseCacheKey({ personality, text, voiceProfile, speechHint, directedText, adjustedVoiceProfile, surface = "", recentSfxTags = [] }) {
   return JSON.stringify({
     personalityId: Number(personality?.id || 0),
     soproChat: surface === "chat" && (getRequestedEngine(voiceProfile) === "sopro" || soproChatEnabled()) ? 1 : 0,
     moodState: personality?.moodState ?? null,
     expressionStyle: personality?.expressionStyle ?? null,
     vocalMannerisms: personality?.vocalMannerisms ?? null,
+    recentSfxTags: Array.isArray(recentSfxTags) ? recentSfxTags : [],
     prosodyTemplate: personality?.prosodyTemplate ?? null,
     voiceSampleAnalysis: personality?.voiceSampleAnalysis ?? null,
     prosodyUpdatedAt: personality?.prosodyUpdatedAt ?? null,
@@ -1165,7 +1166,7 @@ export function deriveMoodVoiceParams(mood = {}, prosodyEnvelope = {}) {
   return { rate, pitchShift };
 }
 
-export function prepareSpeechSynthesis({ personality, text, voiceProfile, speechHint }) {
+export function prepareSpeechSynthesis({ personality, text, voiceProfile, speechHint, recentSfxTags = [] }) {
   const mood = resolveMood(personality);
   const speechContext = classifySpeechContext({ text, speechHint, personality });
   const resolvedEngine = resolveSpeechEngine(voiceProfile, personality);
@@ -1180,9 +1181,10 @@ export function prepareSpeechSynthesis({ personality, text, voiceProfile, speech
     channel: "tts",
     appendInjectedPhrase: false,
     ttsEngine: resolvedEngine,
+    recentSfxTags,
   });
-  if (speechPacket?.sfxOrchestration?.mode === "shadow") {
-    console.info("[VOXIS SFX ORCHESTRATOR] shadow", {
+  if (["shadow", "contextual"].includes(speechPacket?.sfxOrchestration?.mode)) {
+    console.info("[VOXIS SFX ORCHESTRATOR]", speechPacket.sfxOrchestration.mode, {
       personalityId: personality?.id ?? null,
       reason: speechPacket.sfxOrchestration.reason,
       selectedTag: speechPacket.sfxOrchestration.selected?.tag || null,
@@ -2456,13 +2458,14 @@ function resolveRequestedVoiceModel(engine, voiceProfile = {}) {
   return String(voiceProfile?.providerModel || "").trim();
 }
 
-function buildSpeechAliasCacheKey({ personality, text, engine, voiceId, model }) {
+function buildSpeechAliasCacheKey({ personality, text, engine, voiceId, model, recentSfxTags = [] }) {
   return JSON.stringify({
     alias: "chosen-engine",
     personalityId: Number(personality?.id || 0),
     engine: String(engine || "").trim().toLowerCase(),
     voiceId: String(voiceId || ""),
     model: String(model || ""),
+    recentSfxTags: Array.isArray(recentSfxTags) ? recentSfxTags : [],
     prosodyTemplate: personality?.prosodyTemplate ?? null,
     voiceSampleAnalysis: personality?.voiceSampleAnalysis ?? null,
     prosodyUpdatedAt: personality?.prosodyUpdatedAt ?? null,
@@ -2506,7 +2509,7 @@ function cachedSpeechMatchesRequest(requested, cached) {
   return Boolean(cached?.telemetry?.fallbackUsed);
 }
 
-function rememberServerSpeech(cacheKey, requested, response, personality, text) {
+function rememberServerSpeech(cacheKey, requested, response, personality, text, recentSfxTags = []) {
   const chosenEngine = String(response?.telemetry?.chosenEngine || response?.engine || "").trim().toLowerCase();
   if (chosenEngine === "sopro" && response?.buffer) {
     setCachedTtsResponse(cacheKey, response);
@@ -2529,6 +2532,7 @@ function rememberServerSpeech(cacheKey, requested, response, personality, text) 
     engine: chosen,
     voiceId: String(response?.telemetry?.chosenVoiceId || resolveRequestedVoiceId(chosen, profile) || ""),
     model: resolveRequestedVoiceModel(chosen, profile),
+    recentSfxTags,
   });
   setCachedTtsResponse(aliasKey, response);
 }
@@ -2647,7 +2651,7 @@ function isElevenLabsQuotaFailure(error) {
   );
 }
 
-export async function generateSpeechAudio({ personality, text, voiceProfile, speechHint, userId = null, surface = null, signal = null }) {
+export async function generateSpeechAudio({ personality, text, voiceProfile, speechHint, userId = null, surface = null, signal = null, recentSfxTags = [] }) {
   personality = withSpeechMood(personality, userId);
   if (!isTtsConfigured(voiceProfile)) {
     const wanted = getRequestedEngine(voiceProfile);
@@ -2673,6 +2677,7 @@ export async function generateSpeechAudio({ personality, text, voiceProfile, spe
     text,
     voiceProfile,
     speechHint,
+    recentSfxTags,
   });
   const cacheKey = buildTtsResponseCacheKey({
     personality,
@@ -2682,6 +2687,7 @@ export async function generateSpeechAudio({ personality, text, voiceProfile, spe
     directedText,
     adjustedVoiceProfile,
     surface,
+    recentSfxTags,
   });
   const cachedResponse = getCachedTtsResponse(cacheKey);
   if (cacheHitMatches(requested, engine, cachedResponse)) {
@@ -2700,6 +2706,7 @@ export async function generateSpeechAudio({ personality, text, voiceProfile, spe
       engine: requested,
       voiceId: resolveRequestedVoiceId(requested, adjustedVoiceProfile || voiceProfile),
       model: resolveRequestedVoiceModel(requested, adjustedVoiceProfile || voiceProfile),
+      recentSfxTags,
     });
     const aliasHit = getCachedTtsResponse(aliasKey);
     if (cacheHitMatches(requested, engine, aliasHit)) {
@@ -2963,7 +2970,7 @@ export async function generateSpeechAudio({ personality, text, voiceProfile, spe
       sfx,
       cached: false,
     };
-    rememberServerSpeech(cacheKey, requested, response, personality, text);
+    rememberServerSpeech(cacheKey, requested, response, personality, text, recentSfxTags);
     return response;
   } catch (primaryError) {
     // For explicit engine requests, we normally avoid silent fallback.
@@ -3029,7 +3036,7 @@ export async function generateSpeechAudio({ personality, text, voiceProfile, spe
           sfx,
           cached: false,
         };
-        rememberServerSpeech(cacheKey, requested, response, personality, text);
+        rememberServerSpeech(cacheKey, requested, response, personality, text, recentSfxTags);
         return response;
       } catch {
         // Continue to next fallback.

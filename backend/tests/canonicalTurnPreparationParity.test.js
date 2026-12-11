@@ -16,7 +16,12 @@ const resolvedMood = {
   arousal: -0.1,
   dominance: 0.3,
   emotionalState: {
-    appraisal: { cue: "warmth", continuity: "continuing" },
+    appraisal: { cue: "warmth", continuity: "new" },
+    semanticAppraisal: {
+      cue: "identity-preservation repeat",
+      continuity: "continuing",
+      source: "semantic_adjudication",
+    },
     carryoverTurnsRemaining: 3,
   },
 };
@@ -278,6 +283,7 @@ describe("independent text and voice preparation parity", () => {
     expect(voicePrepared.ok).toBe(true);
     expect(textSnapshot.identity).toEqual(voicePrepared.canonicalTurn.identity);
     expect(textSnapshot.context).toEqual(voicePrepared.canonicalTurn.context);
+    expect(textSnapshot.context.affect.appraisal).toEqual(resolvedMood.emotionalState.semanticAppraisal);
     expect(textSnapshot.turn).toMatchObject({ channel: "text", turnId: "text-integration-001" });
     expect(voicePrepared.canonicalTurn.turn).toMatchObject({ channel: "voice", turnId: "voice-integration-001" });
     expect(textSnapshot.channelContext).toEqual({});

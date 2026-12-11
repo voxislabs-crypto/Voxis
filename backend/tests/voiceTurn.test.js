@@ -294,6 +294,31 @@ describe("voice turn route", () => {
     expect(audioRes.headers["Cache-Control"]).toBe("no-store");
   });
 
+  it("marks a tracked voice turn failed when TTS returns no audio", async () => {
+    mockGenerateSpeechAudio.mockResolvedValueOnce({ buffer: Buffer.alloc(0), contentType: "audio/mpeg" });
+    const res = mockRes();
+
+    await voiceTurnHandler({
+      voiceAudioOwnerId: 7,
+      body: {
+        deliveryTracking: true,
+        turnId: "voice-no-audio-001",
+        personalityId: 7,
+        transcript: "Test the no-audio failure path.",
+      },
+    }, res, vi.fn());
+
+    expect(res.statusCode).toBe(502);
+    expect(res.body).toEqual({ error: "Speech generation returned no audio." });
+    expect(mockDeliveryStore.setStatus).toHaveBeenCalledWith({
+      turnId: "voice-no-audio-001",
+      ownerId: 7,
+      status: "failed",
+      reason: "Speech generation returned no audio.",
+      stage: "tts",
+    });
+  });
+
   it("ignores stale or divergent client-supplied voice history", async () => {
     mockGetRecentChatMessagesForUser.mockReturnValue([
       { role: "user", content: "Server user line." },
@@ -345,11 +370,11 @@ describe("voice turn route", () => {
     expect(mockGetRecentChatMessagesForUser).toHaveBeenCalledWith(7, 7, 10);
     const [llmMessages] = mockGenerateChatCompletionWithMeta.mock.calls[0];
     expect(llmMessages.slice(-6)).toEqual([
-      { role: "system", content: expect.stringContaining("MOOD FRAGMENT") },
-      { role: "user", content: "Forge used to fail." },
       { role: "assistant", content: "[Partial] We investigated." },
       { role: "user", content: "Forge works now." },
       { role: "assistant", content: "Good, it works now." },
+      { role: "system", content: expect.stringContaining("MOOD FRAGMENT") },
+      { role: "system", content: expect.stringContaining("[RELATIONAL ENGAGEMENT]") },
       { role: "user", content: "What is the status?" },
     ]);
     expect(llmMessages[0].content).toContain("Voxis is the platform you run on");
@@ -1062,9 +1087,11 @@ describe("voice turn route", () => {
     const messages = mockGenerateChatCompletionStreamWithMeta.mock.calls[0][0];
     expect(messages[0].content).toContain('Only delivered: "Before."');
     expect(messages[1].content).toBe("YOU ARE ARA");
-    expect(messages.slice(-3)).toEqual([
+    expect(messages.slice(-5)).toEqual([
       { role: "user", content: "What were we discussing?" },
       { role: "assistant", content: "[Partial] Before." },
+      { role: "system", content: expect.stringContaining("MOOD FRAGMENT") },
+      { role: "system", content: expect.stringContaining("[RELATIONAL ENGAGEMENT]") },
       { role: "user", content: "hello" },
     ]);
     expect(chunks.join("")).toContain('"event":"text_delta"');

@@ -48,18 +48,11 @@ import { enqueuePostTurnLearningJob } from "../services/postTurnLearningQueue.js
 import {
   moodFromLabel,
   getMoodPromptVariant,
-  moodToPromptFragment,
   moodToLabel,
   shouldRegenerateEmotionalResponse,
   buildEmotionalRepairPrompt,
 } from "../services/moodEngine.js";
 import { advanceTurnMood, stepAndPersistTurnMood } from "../services/turnMood.js";
-import {
-  initEngagementState,
-  classifyEngagementSignal,
-  stepEngagement,
-  engagementToPromptFragment,
-} from "../services/relationalEngagement.js";
 import {
   buildScientistEvidencePrompt,
   buildModePolicyPrompt,
@@ -121,7 +114,7 @@ import {
   getTemporalAwarenessConfig,
 } from "../models/settingsModel.js";
 import { buildTemporalContext, buildTemporalConsideration } from "../services/temporalAwareness.js";
-import { applyBoundedExpressionSampling, sampleMicroVariation } from "../services/expressionSampler.js";
+import { applyBoundedExpressionSampling } from "../services/expressionSampler.js";
 import {
   searchWeb,
   shouldUseWebSearch,
@@ -166,14 +159,13 @@ import {
 import {
   normalizeSingingProfile,
   computeSingingChance,
-  buildSingingInstruction,
   mapEmotionToVoiceAdjustments,
 } from "../services/singingEngine.js";
 import { stepStateFlaws } from "../services/stateFlawService.js";
 import {
   getOrCreateUserMood,
 } from "../models/moodModel.js";
-import { assessResidualContinuity, resolveResidualNote } from "../services/residualContinuity.js";
+import { buildPersonaTurnComposition } from "../services/personaTurnComposition.js";
 
 // Reconditioning cadence: antagonist/dark contexts drift faster, so we anchor more often.
 const RECONDITION_CADENCE = {
@@ -1182,6 +1174,7 @@ export async function chatHandler(req, res, next) {
             preferenceDelta: null,
             turnId: canonicalTurnId,
             signal: stream.signal,
+            turnPerformance,
           });
           turnPerformance.record(
             "moodAppraisal",
@@ -1298,6 +1291,7 @@ export async function chatHandler(req, res, next) {
       preferenceDelta,
       turnId: canonicalTurnId,
       signal: stream.signal,
+      turnPerformance,
     }));
     const moodStep = steppedMood.moodStep;
     const newMood = steppedMood.newMood;
@@ -1488,7 +1482,7 @@ export async function chatHandler(req, res, next) {
           mood: newMood,
           baseline: moodBaseline,
           userAffect: userContext?.affect,
-          appraisal: newMood?.emotionalState?.appraisal,
+          appraisal: newMood?.emotionalState?.semanticAppraisal || newMood?.emotionalState?.appraisal,
           appraisalComputedAt: newMood?.affectUpdatedAt || null,
           carryoverTurnsRemaining: newMood?.emotionalState?.carryoverTurnsRemaining,
         },
@@ -1722,73 +1716,31 @@ export async function chatHandler(req, res, next) {
       messages.push({ role: "system", content: buildPersonaAnchor(personality) });
     }
 
-    // Mood fragment injected as a late system message for recency-bias advantage.
-    // Sits just before the user turn so it's the freshest contextual signal the
-    // model sees when generating the response.
-    const moodFragment = isVoxisGuide ? null : moodToPromptFragment(newMood, moodBaseline);
-    if (moodFragment) {
-      messages.push({ role: "system", content: moodFragment });
-    }
-
-    // Relational engagement (interest / apathy) — orthogonal to mood.
-    if (!isVoxisGuide && typeof message === "string") {
-      const signal = classifyEngagementSignal(message, personality);
-      const prior = personality?.relationalEngagement || {};
-      const engagement = stepEngagement(initEngagementState(personality, prior), {
-        signal,
-        personality,
-      });
-      const engagementFragment = engagementToPromptFragment(engagement);
-      if (engagementFragment) {
-        messages.push({ role: "system", content: engagementFragment });
-      }
-      personality.relationalEngagement = engagement;
-    }
-
-    // Residual note uses the history loaded before this turn was appended, so
-    // it describes an edge already carried, and only for signed-in per-user mood.
-    const residualNote = perUserMood && !isVoxisGuide
-      ? resolveResidualNote({
-          personalityId,
-          userId: userScopedId,
-          history: loadedMoodHistory,
-          baseline: moodBaseline,
-          personality,
-          turnIndex: Math.floor(Number(totalMessages) / 2),
-        })
-      : null;
-    if (residualNote) {
-      messages.push({ role: "system", content: residualNote });
-    }
-
-    // Micro-variation reads the residual flag, including turns where the note
-    // itself is on cooldown. Anonymous and guide sessions stay off this cue.
-    const residualActive = perUserMood && !isVoxisGuide
-      ? assessResidualContinuity({
-          history: loadedMoodHistory,
-          baseline: moodBaseline,
-          personality,
-        }).active
-      : false;
-    const microVariation = sampleMicroVariation({
+    const behaviorComposition = buildPersonaTurnComposition({
+      personality,
+      message,
       mood: newMood,
-      residualActive,
+      moodBaseline,
+      moodLabel,
+      loadedMoodHistory,
+      perUserMood,
+      userId: userScopedId,
+      driftState,
       turnIndex: Math.floor(Number(totalMessages) / 2),
+      isVoxisGuide,
       sessionKind: isVoxisGuide ? "guide" : (perUserMood ? "signed-in" : "anonymous"),
     });
-    if (microVariation.note) {
-      messages.push({ role: "system", content: microVariation.note });
+    const {
+      mood: moodFragment,
+      residual: residualNote,
+      microVariation: microVariationNote,
+      singing: singingInstruction,
+    } = behaviorComposition.fragments;
+    for (const fragment of behaviorComposition.ordered) {
+      messages.push({ role: "system", content: fragment });
     }
-    const moodContextForRecovery = [moodFragment, residualNote, microVariation.note].filter(Boolean).join("\n\n");
-
-    // Singing instruction — injected as a late system message (decision already made in code).
-    // Grok architecture: code decides, LLM gets a 1-sentence directive — no heavy prompt frame.
-    const singingInstruction = isVoxisGuide
-      ? null
-      : buildSingingInstruction(singingProfile, moodLabel.toLowerCase(), singingActive);
-    if (singingInstruction) {
-      messages.push({ role: "system", content: singingInstruction });
-    }
+    const moodContextForRecovery = [moodFragment, residualNote, microVariationNote]
+      .filter(Boolean).join("\n\n");
 
     // Layer 2 raw history: inject recalled past conversation moments when triggered.
     if (rawHistoryPromptSection) {
@@ -1801,7 +1753,7 @@ export async function chatHandler(req, res, next) {
       preferenceDecayEvaluated: shouldDecayPreferences,
       moodFragmentInjected: Boolean(moodFragment),
       residualNoteInjected: Boolean(residualNote),
-      microVariationInjected: Boolean(microVariation.note),
+      microVariationInjected: Boolean(microVariationNote),
       singingInstructionInjected: Boolean(singingInstruction),
       promptExperiments,
       historyMessages: history.length,
@@ -2245,7 +2197,7 @@ export async function chatHandler(req, res, next) {
         reconditioned: shouldRecondition,
         moodFragmentInjected: Boolean(moodFragment),
         residualNoteInjected: Boolean(residualNote),
-        microVariationInjected: Boolean(microVariation.note),
+        microVariationInjected: Boolean(microVariationNote),
         historyMessages: history.length,
         providerTurnMs: streamedDebugData.flags.providerTurnMs,
         visionFramesAttached: visionFrames.length,
@@ -2501,27 +2453,32 @@ export async function chatHandler(req, res, next) {
       });
     });
 
-    if (visionFrames.length === 0 && !stream.signal.aborted) {
+    if (visionFrames.length === 0 && !stream.signal.aborted && policy.userId) {
       setImmediate(() => {
         if (stream.signal.aborted) return;
-        writeExtractedPersonalityMemories({
-          personality,
-          personalityId,
-          userMessage: message,
-          assistantReply: reply,
-          existingFacts: memoryFacts,
-          memoryLimit: MEMORY_MAX,
-          sourceModality: "text",
-          sourceTurnId: canonicalTurnId,
-          userId: policy.userId,
-          sourceOccurredAt,
-          signal: stream.signal,
-        }).catch((err) => {
-          console.warn("[Chat] memory extraction failed (non-fatal)", {
-            personalityId,
-            error: String(err?.message || err || "unknown"),
+        try {
+          enqueuePostTurnLearningJob({
+            taskType: "personality_memory",
+            turnId: canonicalTurnId,
+            payload: {
+              personality,
+              personalityId,
+              userMessage: message,
+              assistantReply: reply,
+              existingFacts: memoryFacts,
+              memoryLimit: MEMORY_MAX,
+              sourceModality: "text",
+              sourceTurnId: canonicalTurnId,
+              userId: policy.userId,
+              sourceOccurredAt,
+            },
           });
-        });
+        } catch (error) {
+          console.warn("[Chat] personality memory enqueue failed", {
+            turnId: canonicalTurnId,
+            error: String(error?.message || error || "unknown"),
+          });
+        }
       });
     }
 

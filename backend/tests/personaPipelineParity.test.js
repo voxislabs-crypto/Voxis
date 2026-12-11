@@ -94,7 +94,7 @@ vi.mock("../models/chatModel.js", () => ({
 }));
 
 vi.mock("../models/memoryModel.js", () => ({
-  backfillMissingMemoryEmbeddings: vi.fn(),
+  backfillMissingMemoryEmbeddings: vi.fn(async () => undefined),
   getRelevantPersonalityMemory: vi.fn(async () => personaFacts),
   getPersonalityMemoryByType: vi.fn(() => privateThoughts),
   recordPersonalityMemoryRetrievalAudit: vi.fn(),
@@ -144,6 +144,29 @@ vi.mock("../services/llmService.js", async (importOriginal) => {
     generateChatCompletionStreamWithMeta: vi.fn(captureAndStop),
   };
 });
+
+vi.mock("../services/ttsService.js", () => ({
+  generateSpeechAudio: vi.fn(async () => {
+    const data = Buffer.from([0, 0]);
+    const header = Buffer.alloc(44);
+    header.write("RIFF", 0);
+    header.writeUInt32LE(36 + data.length, 4);
+    header.write("WAVE", 8);
+    header.write("fmt ", 12);
+    header.writeUInt32LE(16, 16);
+    header.writeUInt16LE(1, 20);
+    header.writeUInt16LE(1, 22);
+    header.writeUInt32LE(22050, 24);
+    header.writeUInt32LE(44100, 28);
+    header.writeUInt16LE(2, 32);
+    header.writeUInt16LE(16, 34);
+    header.write("data", 36);
+    header.writeUInt32LE(data.length, 40);
+    return { buffer: Buffer.concat([header, data]), contentType: "audio/wav" };
+  }),
+  isGatewayFishTts: () => false,
+  resolveSpeechEngine: () => "cartesia",
+}));
 
 vi.mock("../services/turnMood.js", () => ({
   advanceTurnMood: vi.fn(async () => ({
@@ -215,8 +238,15 @@ vi.mock("../services/temporalAwareness.js", () => ({
   buildTemporalConsideration: () => "TEMPORAL FIXTURE: morning",
 }));
 vi.mock("../services/stateFlawService.js", () => ({
+  normalizeStateFlaws: () => ({
+    intoxication: { level: 0 },
+    fatigue: { level: 0 },
+    agitation: { level: 0 },
+    focus: { level: 0 },
+  }),
   stepStateFlaws: () => ({ stateFlaws: [], diagnostics: {}, snapshot: {}, stabilityIndex: 1, directives: [] }),
   buildStateFlawPromptSection: () => "",
+  buildStateDriftDirectives: () => ({}),
 }));
 vi.mock("../services/singingEngine.js", () => ({
   normalizeSingingProfile: () => ({ archetype: "none", baseSingingAffinity: 0 }),
@@ -258,7 +288,11 @@ vi.mock("../services/brainObserver.js", () => ({
 
 const { chatHandler } = await import("../controllers/chatController.js");
 const { prepareInternalChatTurn } = await import("../controllers/internalChatController.js");
-const { buildPersonaPromptPackage } = await import("../services/llmService.js");
+const { buildPersonaPromptPackage, generateChatCompletionWithMeta, generateChatCompletionStreamWithMeta } = await import("../services/llmService.js");
+const { voiceTurnHandler, voiceDeliveryAckHandler } = await import("../controllers/voiceTurnController.js");
+const { canonicalTurnStore } = await import("../models/canonicalTurnModel.js");
+const { default: db } = await import("../db/db.js");
+const { enqueuePostTurnLearningJob } = await import("../services/postTurnLearningQueue.js");
 
 function makeResponse() {
   const res = { statusCode: 200, writableEnded: false };
@@ -269,6 +303,27 @@ function makeResponse() {
   res.end = vi.fn(() => { res.writableEnded = true; });
   res.on = vi.fn();
   return res;
+}
+
+function makeVoiceStreamResponse() {
+  const chunks = [];
+  return {
+    statusCode: 200,
+    headers: {},
+    headersSent: false,
+    writableEnded: false,
+    socket: { setNoDelay() {} },
+    status(code) { this.statusCode = code; return this; },
+    setHeader(name, value) { this.headers[name] = value; this.headersSent = true; },
+    flushHeaders() { this.headersSent = true; },
+    write(chunk) { chunks.push(String(chunk)); return true; },
+    end() { this.writableEnded = true; },
+    json(body) { this.body = body; return this; },
+    on() {},
+    once() {},
+    off() {},
+    chunks,
+  };
 }
 
 function section(prompt, header, nextHeader) {
@@ -378,6 +433,12 @@ describe("persona pipeline parity (real prompt construction, captured model-boun
 
     const textSystem = textMessages.filter((m) => m.role === "system").map((m) => m.content).join("\n");
     const voiceSystem = voiceMessages.filter((m) => m.role === "system").map((m) => m.content).join("\n");
+    const textEngagement = textMessages.filter((m) => m.role === "system" && m.content.includes("[RELATIONAL ENGAGEMENT]"))
+      .map((m) => m.content);
+    const voiceEngagement = voiceMessages.filter((m) => m.role === "system" && m.content.includes("[RELATIONAL ENGAGEMENT]"))
+      .map((m) => m.content);
+    expect(textEngagement).toHaveLength(1);
+    expect(voiceEngagement).toEqual(textEngagement);
     for (const fixture of [USER_MEMORY_SECTION, PERSONA_PREFERENCES_SECTION, USER_EMOTIONAL_SECTION, "We spoke about reply length."]) {
       expect(textSystem, `text missing ${fixture}`).toContain(fixture);
       expect(voiceSystem, `voice missing ${fixture}`).toContain(fixture);
@@ -511,5 +572,175 @@ describe("persona pipeline parity (real prompt construction, captured model-boun
 
     // Configurations must not collapse into one generic prompt.
     expect(new Set([companionPrompt, storytellerPrompt, antagonistPrompt, expressivePrompt]).size).toBe(4);
+  });
+
+  it("routes non-streaming text memory learning through the shared durable queue", async () => {
+    const turnId = "audit-text-memory-queue-001";
+    enqueuePostTurnLearningJob.mockClear();
+    const reply = "A stable answer for the memory queue test.";
+    generateChatCompletionWithMeta.mockResolvedValue({
+      reply,
+      model: "test-model",
+      usage: { total_tokens: 12 },
+    });
+    generateChatCompletionStreamWithMeta.mockImplementation(async (_messages, onToken) => {
+      await onToken?.(reply, reply);
+      return { reply, model: "test-model", usage: { total_tokens: 12 } };
+    });
+
+    const res = makeResponse();
+    const next = vi.fn();
+    await chatHandler({
+      body: { personalityId: activePersona.id, message: MESSAGE, turnId, timeZone: "UTC" },
+      voxisUser: { id: 7, displayName: "Kai" },
+    }, res, next);
+    await new Promise((resolve) => setImmediate(resolve));
+
+    expect(next.mock.calls.map(([error]) => String(error?.stack || error || ""))).toEqual([]);
+    expect(res.body).toBeDefined();
+    expect(enqueuePostTurnLearningJob).toHaveBeenCalledWith(expect.objectContaining({
+      taskType: "personality_memory",
+      turnId,
+      payload: expect.objectContaining({
+        sourceModality: "text",
+        sourceTurnId: turnId,
+        userId: 7,
+        sourceOccurredAt: expect.any(String),
+      }),
+    }));
+  });
+
+  it("accepts text and tracked voice through equivalent context and terminal lifecycle", async () => {
+    activePersona = makePersona(705);
+    db.prepare(`
+      INSERT INTO personalities (id, name, description, traits, quirks, mood, systemPrompt, ownerId)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      activePersona.id,
+      activePersona.name,
+      activePersona.description,
+      JSON.stringify(activePersona.traits),
+      JSON.stringify(activePersona.quirks),
+      activePersona.mood,
+      "You are a deterministic test persona.",
+      7,
+    );
+    enqueuePostTurnLearningJob.mockClear();
+    const textTurnId = "cross-modal-text-001";
+    const voiceTurnId = "cross-modal-voice-001";
+    const reply = "A shared answer for both channels.";
+    let textMessages = null;
+    let voiceMessages = null;
+
+    generateChatCompletionWithMeta.mockImplementation(async (messages) => {
+      textMessages = messages;
+      return { reply, model: "test-model", usage: { total_tokens: 12 } };
+    });
+    generateChatCompletionStreamWithMeta.mockImplementation(async (messages, onToken) => {
+      voiceMessages = messages;
+      await onToken?.(reply, reply);
+      return { reply, model: "test-model", usage: { total_tokens: 12 } };
+    });
+
+    const textRes = makeResponse();
+    const textNext = vi.fn();
+    await chatHandler({
+      body: { personalityId: activePersona.id, message: MESSAGE, turnId: textTurnId, timeZone: "UTC" },
+      voxisUser: { id: 7, displayName: "Kai" },
+    }, textRes, textNext);
+    await new Promise((resolve) => setImmediate(resolve));
+
+    expect(textNext).not.toHaveBeenCalled();
+    expect(textRes.body).toBeDefined();
+    const textTurn = canonicalTurnStore.get(textTurnId, 7);
+    expect(textTurn).toMatchObject({
+      ownerId: 7,
+      personalityId: activePersona.id,
+      channel: "text",
+      lifecycle: "completed",
+      deliveryLifecycle: "completed",
+    });
+    expect(canonicalTurnStore.events(textTurnId, 7).map((event) => event.toState))
+      .toEqual(["accepted", "generating", "completed"]);
+
+    const voiceRes = makeVoiceStreamResponse();
+    const voiceNext = vi.fn();
+    await voiceTurnHandler({
+      voiceAudioOwnerId: 7,
+      body: {
+        stream: true,
+        deliveryTracking: true,
+        personalityId: activePersona.id,
+        transcript: MESSAGE,
+        turnId: voiceTurnId,
+        timeZone: "UTC",
+      },
+      on() {},
+    }, voiceRes, voiceNext);
+
+    expect(voiceNext).not.toHaveBeenCalled();
+    const voiceBeforeAck = canonicalTurnStore.get(voiceTurnId, 7);
+    expect(voiceBeforeAck).toMatchObject({
+      ownerId: 7,
+      personalityId: activePersona.id,
+      channel: "voice",
+      lifecycle: "generating",
+      deliveryLifecycle: "pending",
+    });
+    const pendingDelivery = db.prepare(
+      "SELECT turnStatus, generationFinished, acknowledged FROM voice_delivery_turns WHERE turnId = ? AND ownerId = ?",
+    ).get(voiceTurnId, 7);
+    expect(pendingDelivery).toEqual({ turnStatus: "generated", generationFinished: 1, acknowledged: 0 });
+
+    const events = voiceRes.chunks
+      .map((line) => line.trim())
+      .filter(Boolean)
+      .map((line) => JSON.parse(line));
+    expect(events.some((event) => event.event === "audio_segment")).toBe(true);
+    expect(voiceMessages).not.toBeNull();
+
+    const ackRes = makeResponse();
+    const ackNext = vi.fn();
+    voiceDeliveryAckHandler({
+      voiceAudioOwnerId: 7,
+      body: { turnId: voiceTurnId, index: 0 },
+    }, ackRes, ackNext);
+
+    expect(ackNext).not.toHaveBeenCalled();
+    expect(ackRes.body).toEqual({ ok: true });
+    const voiceTurn = canonicalTurnStore.get(voiceTurnId, 7);
+    expect(voiceTurn).toMatchObject({
+      ownerId: 7,
+      personalityId: activePersona.id,
+      channel: "voice",
+      lifecycle: "completed",
+      deliveryLifecycle: "completed",
+    });
+    expect(canonicalTurnStore.events(voiceTurnId, 7).map((event) => event.toState))
+      .toEqual(["accepted", "generating", "completed"]);
+
+    expect(textTurn.snapshot.context).toEqual(voiceTurn.snapshot.context);
+    const textPrompt = textMessages[0].content;
+    const voicePrompt = voiceMessages[1].content;
+    const voiceSystem = voiceMessages.filter((message) => message.role === "system")
+      .map((message) => message.content).join("\n");
+    expect(textPrompt).toContain("== INTERACTION CORE ==");
+    expect(voiceSystem).toContain("== INTERACTION CORE ==");
+    for (const [header, nextHeader] of SHARED_SECTIONS) {
+      expect(section(voicePrompt, header, nextHeader), `voice section ${header} must match text`)
+        .toBe(section(textPrompt, header, nextHeader));
+    }
+
+    const learningJobs = enqueuePostTurnLearningJob.mock.calls.map(([job]) => job);
+    expect(learningJobs).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        turnId: textTurnId,
+        payload: expect.objectContaining({ sourceModality: "text", sourceTurnId: textTurnId, userId: 7 }),
+      }),
+      expect.objectContaining({
+        turnId: voiceTurnId,
+        payload: expect.objectContaining({ sourceModality: "voice", sourceTurnId: voiceTurnId, userId: 7 }),
+      }),
+    ]));
   });
 });

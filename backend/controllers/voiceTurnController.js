@@ -272,13 +272,22 @@ export async function voiceTurnHandler(req, res, next) {
         turnId: voiceTurnTurnId,
         stage: "tts",
         durationMs: ttsDurationMs,
-        outcome: ttsOutcome,
+        outcome: audio?.buffer?.length > 0 ? ttsOutcome : "failure",
       });
     } catch {
       /* telemetry must never break the turn */
     }
 
     if (!audio?.buffer || audio.buffer.length === 0) {
+      if (req.body?.deliveryTracking === true) {
+        voiceDeliveryStore.setStatus({
+          turnId: req.body.turnId,
+          ownerId: req.voiceAudioOwnerId ?? null,
+          status: "failed",
+          reason: "Speech generation returned no audio.",
+          stage: "tts",
+        });
+      }
       return res.status(502).json({ error: "Speech generation returned no audio." });
     }
 
@@ -518,6 +527,7 @@ async function handleStreamingVoiceTurn(req, res, next) {
         voiceProfile,
         userId: req.voiceAudioOwnerId ?? null,
         signal: context?.signal || null,
+        recentSfxTags: context?.recentSfxTags || [],
       }),
       persist: tracking
         ? (_prepared, text) => finishDelivery(voiceDeliveryStore.generationComplete({ ...delivery, text }))
