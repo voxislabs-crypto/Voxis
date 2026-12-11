@@ -173,9 +173,6 @@ export async function prepareSharedTurnContext({
   if (!shouldLoadMemory) {
     turnPerformance?.record("personaMemoryRetrieval", 0, { invocationCount: 0 });
     if (hasUserScope) turnPerformance?.record("userMemoryRetrieval", 0, { invocationCount: 0 });
-    if (!suppliedPersonaPreferences) {
-      turnPerformance?.record("personaPreferencesRetrieval", 0, { invocationCount: 0 });
-    }
   }
   if (!shouldLoadWorkingVision) {
     turnPerformance?.record("workingVisionRetrieval", 0, { invocationCount: 0 });
@@ -217,11 +214,11 @@ export async function prepareSharedTurnContext({
       ),
     )
     : [];
-  const personaPreferences = suppliedPersonaPreferences || (shouldLoadMemory ? await retrieveTurnMemorySafely(
+  const personaPreferences = suppliedPersonaPreferences || await retrieveTurnMemorySafely(
     "personaPreferencesRetrieval",
     measure,
     () => getPersonaPreferences(personalityId, { userId: hasUserScope ? Number(userId) : null }),
-  ) : []);
+  );
   const sharedMemorySections = buildSharedMemoryPromptSections({
     userMemoryFacts,
     visualObservations,

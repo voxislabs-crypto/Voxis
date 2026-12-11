@@ -197,7 +197,9 @@ describe("turn memory context service", () => {
       expect(context.shouldLoadWorkingVision).toBe(false);
       expect(mocks.getRelevantPersonalityMemory).not.toHaveBeenCalled();
       expect(mocks.getRelevantUserMemory).not.toHaveBeenCalled();
-      expect(mocks.getPersonaPreferences).not.toHaveBeenCalled();
+      expect(mocks.getPersonaPreferences).toHaveBeenCalledWith(42, { userId: 7 });
+      expect(context.sharedMemoryPromptMessages).toHaveLength(5);
+      expect(context.sharedMemorySections.personaPreferencesSection).toBe("persona-preferences:1");
       expect(context.shouldLoadRawHistory).toBe(false);
       expect(context.shouldLoadVisualMemory).toBe(false);
       expect(turnPerformance.record).toHaveBeenCalledWith(
@@ -210,6 +212,35 @@ describe("turn memory context service", () => {
         0,
         { invocationCount: 0 },
       );
+  });
+
+  it("provides identical persona preference context to text and voice for the same turn", async () => {
+    mocks.shouldRetrieveVisualMemory.mockReturnValue(false);
+    const input = {
+      personality: { goals: [] },
+      personalityId: 42,
+      userId: 7,
+      query: "I want to preserve your identity while changing how you express yourself. How do you interpret that?",
+    };
+
+    const textContext = await prepareSharedTurnContext({
+      ...input,
+      turnId: "text-preference-parity",
+      source: "text",
+    });
+    const voiceContext = await prepareSharedTurnContext({
+      ...input,
+      turnId: "voice-preference-parity",
+      source: "voice",
+    });
+
+    expect(textContext.personaPreferences).toEqual(voiceContext.personaPreferences);
+    expect(textContext.sharedMemorySections.personaPreferencesSection)
+      .toBe(voiceContext.sharedMemorySections.personaPreferencesSection);
+    expect(textContext.sharedMemoryPromptMessages)
+      .toEqual(voiceContext.sharedMemoryPromptMessages);
+    expect(mocks.getPersonaPreferences).toHaveBeenNthCalledWith(1, 42, { userId: 7 });
+    expect(mocks.getPersonaPreferences).toHaveBeenNthCalledWith(2, 42, { userId: 7 });
   });
 
   it("records retrieval duration and invocation counts for active and skipped stages", async () => {
@@ -266,7 +297,6 @@ describe("turn memory context service", () => {
       "visualMemoryRetrieval",
       "rawHistoryRetrieval",
       "workingVisionRetrieval",
-      "personaPreferencesRetrieval",
     ]) {
       expect(skippedStages[stage]).toMatchObject({
         durationMs: 0,
@@ -274,6 +304,10 @@ describe("turn memory context service", () => {
         failures: 0,
       });
     }
+    expect(skippedStages.personaPreferencesRetrieval).toMatchObject({
+      invocationCount: 1,
+      failures: 0,
+    });
   });
 
   it("preserves measured persona preference retrieval when preferences are supplied", async () => {
