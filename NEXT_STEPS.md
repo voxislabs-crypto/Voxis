@@ -305,3 +305,32 @@ The plan is in `docs/dual-regulator/`:
 Cognition may generate. Councils may evaluate. Policy may constrain. The system applies only validated changes. A council failure must leave ordinary chat and the fast loop running.
 
 Counsel of Echoes does not implement this. The sidecar stays `POST /api/internal/context` and `POST /api/internal/round`. The boundary note is in Counsel of Echoes `NEXT_STEPS.md` under "Voxis dual-regulator boundary."
+
+---
+
+## Persona Research Library + Council Delegation (2026-12-11)
+
+**Status: Added to next steps — not yet implemented.**
+
+Objective: give Voxis personas a persistent, source-attributed research library that can be retrieved through the existing RAG/memory context pipeline. Initial use case: the comparative theological and esoteric study persona (Christianity, Gnosticism, and occult traditions); design the capability for reuse by other personas.
+
+### Work sequence
+
+1. **Architecture audit (first):** inspect the live database schema, embedding provider/configuration, memory retrieval and ranking, research-service call paths, and current chat/voice context assembly. Confirm which components are reusable before designing new storage.
+2. **Define repository boundary:** add a dedicated persona-scoped research-document store and ingestion/indexing lifecycle. Keep original source material, extracted text/chunks, research notes, interpretations, and synthesized hypotheses distinct. Do not overload `personality_memory` with full research documents.
+3. **Connect RAG:** index document chunks with embeddings and metadata; retrieve relevant passages alongside persona memory; preserve source URL/document ID, author/title, acquisition time, passage location, and confidence/provenance in the returned context.
+4. **Delegate deliberative research to Counsel of Echoes:** use its existing three-seat chamber and research adapters for bounded source gathering, competing interpretations, critique, and synthesis. Return a structured evidence/research packet to Voxis.
+5. **Keep ownership separated:** Voxis owns persona identity, permissions, durable knowledge storage, indexing, retrieval, and any decision to retain research. Counsel of Echoes owns per-run deliberation and evidence evaluation; it does not become a persona-memory database or a fourth Voxis seat. Forge remains the separately authorized implementation executor.
+6. **Add human-governed persistence:** distinguish source evidence from seat claims, interpretations, and hypotheses. Record provenance and revisions; do not automatically promote council conclusions into durable persona memory. Require explicit policy/approval for retention where appropriate.
+7. **Integrate both interaction paths:** make the same authorized research corpus available to standard chat and live voice, with bounded retrieval, source attribution, and graceful behavior if CoE or retrieval is unavailable.
+8. **Test:** retrieval relevance, source traceability, contradictory evidence, tenant/persona isolation, duplicate ingestion, stale/revised documents, voice/chat parity, and graceful degradation.
+
+### Division of responsibility
+
+- **Voxis:** persona-scoped repository, ingestion, embeddings/indexes, retrieval, access control, long-term retention, and memory governance.
+- **Counsel of Echoes:** optional research-on evidence gathering, three-seat comparison/critique, uncertainty analysis, and structured research recommendations. No direct writes to Voxis' durable repository.
+- **Forge:** code changes only after an explicit implementation request/authorization; a council verdict or research packet does not authorize code promotion.
+
+### First deliverable
+
+A bounded architecture audit and interface proposal covering the repository schema, ingestion contract, retrieval contract, CoE request/response packet, provenance model, and failure boundaries. No implementation or production activation is implied by adding this item to the roadmap.
