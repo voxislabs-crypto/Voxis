@@ -686,9 +686,23 @@ export function buildSpeechPacket(rawText, personality = {}, moodOverride = null
   // honor it (LLM wanted the sound) and do not layer an additional random one on this
   // utterance (prevents nesting like [SFX:[SFX:burp]] which breaks stripping).
   const configuredSfxMode = String(process.env.VOXIS_SFX_ORCHESTRATOR_MODE || "shadow").trim().toLowerCase();
-  const sfxOrchestrationMode = ["shadow", "legacy", "contextual"].includes(configuredSfxMode)
+  const requestedSfxMode = ["shadow", "legacy", "contextual"].includes(configuredSfxMode)
     ? configuredSfxMode
     : "shadow";
+  const contextualPersonalityIds = new Set(
+    String(process.env.VOXIS_SFX_CONTEXTUAL_PERSONALITY_IDS || "")
+      .split(",")
+      .map((value) => Number(value.trim()))
+      .filter((id) => Number.isSafeInteger(id) && id > 0),
+  );
+  const personalityId = Number(workingPersonality.id);
+  const isContextualPersonality = Number.isSafeInteger(personalityId)
+    && contextualPersonalityIds.has(personalityId);
+  // Contextual mode is fail-closed: a process-wide mode flag is not enough.
+  // Only explicitly allowlisted personality IDs may activate semantic cues.
+  const sfxOrchestrationMode = requestedSfxMode === "contextual" && !isContextualPersonality
+    ? "shadow"
+    : requestedSfxMode;
   const alreadyHasSfxMarker = /\[SFX:[^\]]+\]/i.test(output);
   const sfxOrchestration = evaluateSfxCue({
     text: input,

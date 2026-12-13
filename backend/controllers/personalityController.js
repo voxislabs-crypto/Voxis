@@ -189,6 +189,13 @@ function clamp01(value, fallback = 0.5) {
   return Math.min(1, Math.max(0, n));
 }
 
+function sanitizeMoodSensitivity(value, fallback = 1.0) {
+  const isMissing = value === undefined || value === null || value === "";
+  const parsed = isMissing ? Number(fallback) : Number(value);
+  const resolved = Number.isFinite(parsed) ? parsed : 1.0;
+  return Math.min(3.0, Math.max(0.1, resolved));
+}
+
 function hasMatchingConfirmation(existingName, confirmName) {
   return String(confirmName || "").trim() === String(existingName || "").trim();
 }
@@ -545,6 +552,7 @@ function sanitizeResponseFocusProfile(input) {
   const profile = input && typeof input === "object" ? input : {};
   const lenses = Array.isArray(profile.lenses) ? profile.lenses : [];
   const sanitizedLenses = [];
+  const seenLensIds = new Set();
 
   for (const rawLens of lenses.slice(0, 8)) {
     if (!rawLens || typeof rawLens !== "object") {
@@ -552,10 +560,11 @@ function sanitizeResponseFocusProfile(input) {
     }
 
     const id = String(rawLens.id || rawLens.label || "").trim().toLowerCase();
-    if (!id) {
+    if (!id || seenLensIds.has(id)) {
       continue;
     }
 
+    seenLensIds.add(id);
     const triggers = rawLens.triggers && typeof rawLens.triggers === "object"
       ? rawLens.triggers
       : {};
@@ -576,7 +585,10 @@ function sanitizeResponseFocusProfile(input) {
     });
   }
 
-  const defaultLens = String(profile.defaultLens || "balanced").trim().toLowerCase() || "balanced";
+  const requestedDefaultLens = String(profile.defaultLens || "balanced").trim().toLowerCase() || "balanced";
+  const defaultLens = sanitizedLenses.some((lens) => lens.id === requestedDefaultLens)
+    ? requestedDefaultLens
+    : sanitizedLenses.find((lens) => lens.id === "balanced")?.id || sanitizedLenses[0]?.id || "balanced";
   return {
     defaultLens,
     lenses: sanitizedLenses,
@@ -803,8 +815,8 @@ export function createPersonalityHandler(req, res, next) {
     const expressionStyle = mergeExpressionStyle(hybridTuning?.expressionStyle, expressionStyleInput);
 
     const moodSensitivity = hasDefinedValue(req.body.moodSensitivity)
-      ? Math.min(3.0, Math.max(0.1, Number(req.body.moodSensitivity) || 1.0))
-      : hybridTuning?.moodSensitivity || 1.0;
+      ? sanitizeMoodSensitivity(req.body.moodSensitivity, hybridTuning?.moodSensitivity ?? 1.0)
+      : sanitizeMoodSensitivity(hybridTuning?.moodSensitivity, 1.0);
 
     let moodBaseline = hybridTuning?.moodBaseline || moodFromLabel(mood);
     let bigFiveForCreate = bigFiveProfile;
@@ -1036,8 +1048,8 @@ export function updatePersonalityHandler(req, res, next) {
 
     const moodSensitivity =
       req.body.moodSensitivity !== undefined
-        ? Math.min(3.0, Math.max(0.1, Number(req.body.moodSensitivity) || 1.0))
-        : hybridTuning?.moodSensitivity || Math.min(3.0, Math.max(0.1, Number(existing.moodSensitivity) || 1.0));
+        ? sanitizeMoodSensitivity(req.body.moodSensitivity, hybridTuning?.moodSensitivity ?? 1.0)
+        : sanitizeMoodSensitivity(hybridTuning?.moodSensitivity ?? existing.moodSensitivity, 1.0);
 
     const moodChanged = mood !== String(existing.mood || "").trim();
     const moodBaseline = hybridTuning?.moodBaseline

@@ -623,7 +623,6 @@ const forgeStyles = `
   }
 
   .orbital-trait:hover {
-    --orb-scale: 1.03;
     border-color: rgba(var(--trait-rgb-soft), 0.96);
     box-shadow:
       0 0 24px rgba(var(--trait-rgb), 0.55),
@@ -631,6 +630,7 @@ const forgeStyles = `
       inset 0 0 24px rgba(var(--trait-rgb), 0.28),
       inset 0 0 44px rgba(255, 255, 255, 0.1);
     color: #fff;
+    filter: brightness(1.32) saturate(1.18);
     background:
       radial-gradient(circle at 32% 30%, rgba(var(--trait-rgb-soft), 0.56), rgba(var(--trait-rgb), 0.2) 34%, transparent 70%),
       radial-gradient(circle at 68% 70%, rgba(var(--trait-rgb), 0.3), transparent 62%),
@@ -691,7 +691,7 @@ const forgeStyles = `
   }
 
   .orbital-trait:hover.has-flare {
-    --orb-scale: calc(1.03 + var(--flare) * 0.05);
+    --orb-scale: calc(1 + var(--flare) * 0.08);
   }
 
   .orbital-empty {
@@ -1578,6 +1578,7 @@ function OrbitalArray({
   const trailCanvasRef = useRef(null);
   const [size, setSize] = useState({ w: 360, h: 360 });
   const rotationRef = useRef(0);
+  const isOrbHoveredRef = useRef(false);
   const [, forceUpdate] = useState(0);
 
   // ensure the prop is available (defensive for scope during edits)
@@ -1603,11 +1604,13 @@ function OrbitalArray({
       if (cancelled) return;
       const dt = last ? Math.min(t - last, 60) : 16;
       last = t;
-      rotationRef.current += dt * 0.00015;
-      frameBudget += dt;
-      if (frameBudget >= 33) {
-        frameBudget = 0;
-        forceUpdate((v) => (v + 1) % 1000000);
+      if (!isOrbHoveredRef.current) {
+        rotationRef.current += dt * 0.00015;
+        frameBudget += dt;
+        if (frameBudget >= 33) {
+          frameBudget = 0;
+          forceUpdate((v) => (v + 1) % 1000000);
+        }
       }
       raf = requestAnimationFrame(loop);
     };
@@ -1822,6 +1825,8 @@ function OrbitalArray({
                 "--flare": eased.toFixed(3),
                 ...orbVisual,
               }}
+              onMouseEnter={() => { isOrbHoveredRef.current = true; }}
+              onMouseLeave={() => { isOrbHoveredRef.current = false; }}
               onClick={() => onSelectTrait(p.trait)}
             >
               <span className="orbital-trait-label">{p.trait}</span>
@@ -1844,6 +1849,7 @@ export default function VoxisTab({
 }) {
   const authFetch = useAuthFetch();
   const [activeTrait, setActiveTrait] = useState(null);
+  const [toneDraft, setToneDraft] = useState(null);
   const [pendingSeed, setPendingSeed] = useState("");
   const [refinements, setRefinements] = useState([]);
   const [refinePrompt, setRefinePrompt] = useState("");
@@ -2020,6 +2026,7 @@ export default function VoxisTab({
     }
     const options = lookupRefinements(trait);
     setActiveTrait(trait);
+    setToneDraft(stats[getTraitCategory(trait)] ?? 50);
     setPendingSeed(trait);
     setRefinements(options);
     setRefinePrompt(
@@ -2032,6 +2039,7 @@ export default function VoxisTab({
 
   const clearRefinements = () => {
     setActiveTrait(null);
+    setToneDraft(null);
     setRefinements([]);
     setPendingSeed("");
     setRefinePrompt("");
@@ -3380,15 +3388,48 @@ export default function VoxisTab({
       </div>
 
       <div className="forge-body">
-        <section className={`forge-panel refine-panel ${refinements.length === 0 ? "is-hidden" : ""}`}>
+        <section className={`forge-panel refine-panel ${!activeTrait ? "is-hidden" : ""}`}>
           <h3 className="forge-panel-title">Refine</h3>
-          {refinements.length === 0 ? (
+          {!activeTrait ? (
             <p className="forge-panel-empty">
               Click a trait orb on the right to summon refinement options.
             </p>
           ) : (
             <>
               <div className="refine-prompt">{refinePrompt}</div>
+              <div className="refine-prompt">
+                <strong>{getTraitCategory(activeTrait).toUpperCase()} TONE</strong>
+                <div style={{ display: "flex", justifyContent: "space-between", fontSize: "0.72rem", margin: "8px 0 4px" }}>
+                  <span>Subtle</span><strong>{toneDraft ?? stats[getTraitCategory(activeTrait)] ?? 50}%</strong><span>Pronounced</span>
+                </div>
+                <input
+                  type="range"
+                  min="0"
+                  max="100"
+                  step="1"
+                  value={toneDraft ?? stats[getTraitCategory(activeTrait)] ?? 50}
+                  onChange={(event) => setToneDraft(Number(event.target.value))}
+                  aria-label={`Set ${getTraitCategory(activeTrait)} tone`}
+                  style={{ width: "100%", accentColor: "#26ffff" }}
+                />
+                <div style={{ fontSize: "0.7rem", opacity: 0.72, marginTop: 5 }}>
+                  Preview only. The matching stat updates in the matrix; ask the Guide to turn this direction into a proposed persona change.
+                </div>
+                <button
+                  type="button"
+                  className="refine-lock-btn"
+                  style={{ marginTop: 9 }}
+                  disabled={busy || toneDraft === null}
+                  onClick={() => {
+                    const stat = getTraitCategory(activeTrait);
+                    void sendForgeMessage(
+                      `For ${activeTrait}, adjust the ${stat} dimension toward ${toneDraft}% intensity. Explain the behavioral implications and propose the corresponding persona change for review. Do not apply it without confirmation.`
+                    );
+                  }}
+                >
+                  Send tone direction to Guide
+                </button>
+              </div>
               <div className="refine-options">
                 {refinements.map((r) => {
                   const checked = checkedRefinements.has(r.label);
@@ -3469,9 +3510,9 @@ export default function VoxisTab({
               <div className="stat-row" key={key}>
                 <div className="stat-label">{key}</div>
                 <div className="stat-bar">
-                  <div className="stat-bar-fill" style={{ width: `${value}%` }} />
+                  <div className="stat-bar-fill" style={{ width: `${key === getTraitCategory(activeTrait) && toneDraft !== null ? toneDraft : value}%` }} />
                 </div>
-                <div className="stat-value">{value}.{((key.length * value) % 9)}%</div>
+                <div className="stat-value">{key === getTraitCategory(activeTrait) && toneDraft !== null ? toneDraft : value}%</div>
               </div>
             ))}
           </div>

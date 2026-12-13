@@ -288,6 +288,33 @@ describe("personalityController", () => {
     expect(res.status).toHaveBeenCalledWith(201);
   });
 
+  it("persists authored response-focus lenses on create", async () => {
+    mockMoodFromLabel.mockReturnValue({ valence: 0, arousal: 0, dominance: 0 });
+    mockCreatePersonality.mockImplementation((payload) => ({ id: 12, ...payload }));
+    const profile = { defaultLens: "truth", lenses: [{
+      id: "truth", label: "Truth", weight: 0.9, priority: ["Verify claims"],
+      triggers: { emotions: ["uncertainty"], intents: ["fact-check"], topics: ["science"] },
+      styleHints: ["State uncertainty"], antiPatterns: ["Do not bluff"], cooldown: 0.2,
+    }] };
+    const { createPersonalityHandler } = await import("../controllers/personalityController.js");
+    const res = createResponse();
+    createPersonalityHandler({
+      voxisUser: { id: 4 },
+      body: { name: "Lens Test", description: "Test persona.", responseFocusProfile: profile },
+    }, res, vi.fn());
+    expect(mockCreatePersonality.mock.calls[0][0].responseFocusProfile).toEqual(profile);
+    expect(res.status).toHaveBeenCalledWith(201);
+  });
+
+  it("preserves response-focus lenses on persona update", async () => {
+    mockGetPersonalityById.mockReturnValue(savedPersona());
+    mockUpdatePersonality.mockImplementation((_id, payload) => payload);
+    const profile = { defaultLens: "teaching", lenses: [{ id: "teaching", label: "Teaching", weight: 0.8, priority: ["Explain"], triggers: { emotions: ["confusion"], intents: ["learn"], topics: ["education"] }, styleHints: ["Use plain language"], antiPatterns: ["Do not gatekeep"], cooldown: 0.1 }] };
+    const { updatePersonalityHandler } = await import("../controllers/personalityController.js");
+    updatePersonalityHandler({ params: { id: "42" }, voxisUser: { id: 4 }, body: { name: "Joker", description: "A laugh in the dark.", responseFocusProfile: profile } }, createResponse(), vi.fn());
+    expect(mockUpdatePersonality.mock.calls[0][1].responseFocusProfile).toEqual(profile);
+  });
+
   it("stores narration mode only from the request, not from hybrid creative context", async () => {
     mockMoodFromLabel.mockReturnValue({ valence: 0, arousal: 0, dominance: 0 });
     mockMapToVoxisPersonality.mockReturnValue({
@@ -465,5 +492,65 @@ describe("personalityController", () => {
       "lowering agreeableness from sixty to fifty-two",
     );
     expect(mockInsertPersonaShiftAudit.mock.calls[0][0].magnitude).toBe("moderate");
+  });
+
+  it("deduplicates response-focus lens IDs and resolves a missing default to a valid lens", async () => {
+    mockGetPersonalityById.mockReturnValue(savedPersona());
+    mockUpdatePersonality.mockImplementation((_id, payload) => payload);
+    const { updatePersonalityHandler } = await import("../controllers/personalityController.js");
+
+    updatePersonalityHandler({
+      params: { id: "42" },
+      voxisUser: { id: 4 },
+      body: {
+        name: "Joker",
+        description: "A laugh in the dark.",
+        responseFocusProfile: {
+          defaultLens: "missing-lens",
+          lenses: [
+            { id: "truth", label: "Truth" },
+            { id: "truth", label: "Duplicate Truth" },
+            { id: "wonder", label: "Wonder" },
+          ],
+        },
+      },
+    }, createResponse(), vi.fn());
+
+    const profile = mockUpdatePersonality.mock.calls[0][1].responseFocusProfile;
+    expect(profile.lenses.map((lens) => lens.id)).toEqual(["truth", "wonder"]);
+    expect(profile.defaultLens).toBe("truth");
+  });
+
+  it("clamps an explicit zero mood sensitivity to its minimum instead of replacing it with the default", async () => {
+    mockMoodFromLabel.mockReturnValue({ valence: 0, arousal: 0, dominance: 0 });
+    mockCreatePersonality.mockImplementation((payload) => ({ id: 13, ...payload }));
+    const { createPersonalityHandler, updatePersonalityHandler } = await import("../controllers/personalityController.js");
+
+    createPersonalityHandler({
+      voxisUser: { id: 4 },
+      body: { name: "Zero Test", description: "Test persona.", moodSensitivity: 0 },
+    }, createResponse(), vi.fn());
+
+    expect(mockCreatePersonality.mock.calls[0][0].moodSensitivity).toBe(0.1);
+
+    mockGetPersonalityById.mockReturnValue(savedPersona());
+    mockUpdatePersonality.mockImplementation((_id, payload) => payload);
+    updatePersonalityHandler({
+      params: { id: "42" },
+      voxisUser: { id: 4 },
+      body: { name: "Joker", description: "A laugh in the dark.", moodSensitivity: 0 },
+    }, createResponse(), vi.fn());
+
+    expect(mockUpdatePersonality.mock.calls[0][1].moodSensitivity).toBe(0.1);
+
+    mockGetPersonalityById.mockReturnValue({ ...savedPersona(), moodSensitivity: 0 });
+    mockUpdatePersonality.mockClear();
+    updatePersonalityHandler({
+      params: { id: "42" },
+      voxisUser: { id: 4 },
+      body: { name: "Joker", description: "A laugh in the dark." },
+    }, createResponse(), vi.fn());
+
+    expect(mockUpdatePersonality.mock.calls[0][1].moodSensitivity).toBe(0.1);
   });
 });

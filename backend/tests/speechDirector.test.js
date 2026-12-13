@@ -283,7 +283,9 @@ afterEach(() => {
 describe("speechDirector contextual SFX activation", () => {
   it("applies the high-confidence semantic cue only when contextual mode is explicitly enabled", () => {
     vi.stubEnv("VOXIS_SFX_ORCHESTRATOR_MODE", "contextual");
+    vi.stubEnv("VOXIS_SFX_CONTEXTUAL_PERSONALITY_IDS", "24");
     const personality = {
+      id: 24,
       name: "Dark Ara",
       description: "A sultry, teasing companion.",
       speechStyle: "flirtatious and mischievous",
@@ -313,9 +315,31 @@ describe("speechDirector contextual SFX activation", () => {
     ]);
   });
 
+  it("keeps non-allowlisted personas in shadow mode", () => {
+    vi.stubEnv("VOXIS_SFX_ORCHESTRATOR_MODE", "contextual");
+    vi.stubEnv("VOXIS_SFX_CONTEXTUAL_PERSONALITY_IDS", "24");
+    const packet = buildSpeechPacket(
+      "You are mischievous, darling, and I am amused by this.",
+      {
+        id: 910435, name: "Dark Ara Temp", description: "A sultry, teasing companion.",
+        speechStyle: "flirtatious and mischievous", traits: ["teasing", "playful"],
+        vocalMannerisms: { sfxTags: ["low_sultry_laugh"], sfxMode: "contextual", sfxFrequency: 0 },
+        moodState: { valence: 0.5, arousal: 0.7, dominance: 0.2 },
+        expressionStyle: { energy: "medium", sentenceStyle: "balanced", rules: [] },
+      },
+      null,
+      { channel: "tts", appendInjectedPhrase: false },
+    );
+    expect(packet.sfxOrchestration.mode).toBe("shadow");
+    expect(packet.sfxOrchestration.applied).toBe(false);
+    expect(packet.speech).not.toContain("[SFX:low_sultry_laugh]");
+  });
+
   it("does not auto-inject contextual cues in precision mode", () => {
     vi.stubEnv("VOXIS_SFX_ORCHESTRATOR_MODE", "contextual");
+    vi.stubEnv("VOXIS_SFX_CONTEXTUAL_PERSONALITY_IDS", "24");
     const personality = {
+      id: 24,
       name: "Dark Ara",
       description: "A sultry, teasing companion.",
       speechStyle: "flirtatious and mischievous",
@@ -338,7 +362,9 @@ describe("speechDirector contextual SFX activation", () => {
 
   it("suppresses a contextual cue when the same tag is in the recent SFX history", () => {
     vi.stubEnv("VOXIS_SFX_ORCHESTRATOR_MODE", "contextual");
+    vi.stubEnv("VOXIS_SFX_CONTEXTUAL_PERSONALITY_IDS", "24");
     const personality = {
+      id: 24,
       name: "Dark Ara",
       description: "A sultry, teasing companion.",
       speechStyle: "flirtatious and mischievous",

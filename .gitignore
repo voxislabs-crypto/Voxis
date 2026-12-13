@@ -18,3 +18,21 @@ backend/.env_bak
 *key*.txt
 /dont commit
 voice-services/
+
+# Local model caches, private persona/voice data, and recovery artifacts
+.cache/
+backend/logs/
+backend/recovery/*.sqlite*
+backend/recovery/**/*.sqlite*
+backend/recovery/*.mp3
+backend/recovery/**/*.mp3
+backend/voice-samples/
+backend/rvc-voice-packs/
+backend/**/__pycache__/
+backend/*.sqlite*
+frontend/tmp/
+frontend/NUL.css
+vision/photos/profiles/self/
+Persona Export/
+Music/desktop.ini
+Videos/desktop.ini

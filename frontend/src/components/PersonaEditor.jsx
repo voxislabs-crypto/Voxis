@@ -319,6 +319,9 @@ function textToList(value) {
 }
 
 function toNumber(value, fallback = 0) {
+  if (value === "" || value === null || value === undefined) {
+    return fallback;
+  }
   const num = Number(value);
   return Number.isFinite(num) ? num : fallback;
 }
@@ -615,6 +618,7 @@ export default function PersonaEditor({ personality, onUpdated, onStatus, initia
         sfxEarlyOffset: normalizeRatio(draft.sfxEarlyOffset, 0.2),
       },
       stateFlaws: {
+        _meta: { ...(personality.stateFlaws?._meta || {}) },
         intoxication: {
           enabled: parseBoolean(draft.intoxicationEnabled),
           level: normalizeRatio(draft.intoxicationLevel, 0),

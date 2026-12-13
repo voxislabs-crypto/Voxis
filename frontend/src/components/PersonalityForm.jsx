@@ -664,6 +664,7 @@ const initialForm = {
   behaviorRules: "",
   goals: "",
   values: "",
+  responseFocusProfile: { defaultLens: "balanced", lenses: [] },
   moodSensitivity: 1.0,
   sourceQuery: "",
   sourceUrls: "",
@@ -764,6 +765,7 @@ function mapPersonalityToForm(personality) {
   const expressionProfile = personality.expressionProfile || {};
   const bigFiveProfile = personality.bigFiveProfile || {};
   const alignmentProfile = personality.alignmentProfile || {};
+  const responseFocusProfile = personality.responseFocusProfile || { defaultLens: "balanced", lenses: [] };
   const expressionStyle = personality.expressionStyle || {};
   const cadenceRegulator = expressionStyle.cadenceRegulator || {};
   const intoxication = personality.stateFlaws?.intoxication || {};
@@ -782,6 +784,7 @@ function mapPersonalityToForm(personality) {
     behaviorRules: toLineList(personality.behaviorRules),
     goals: toCommaList(personality.goals),
     values: toCommaList(personality.values),
+    responseFocusProfile,
     moodSensitivity: String(Number(personality.moodSensitivity ?? 1.0)),
     sourceQuery: personality.sourceQuery || "",
     sourceUrls: toLineList(personality.sourceUrls),
@@ -902,6 +905,14 @@ function splitLineSeparated(value) {
     .split("\n")
     .map((item) => item.trim())
     .filter(Boolean);
+}
+
+function toFiniteNumber(value, fallback) {
+  if (value === "" || value === null || value === undefined) {
+    return fallback;
+  }
+  const number = Number(value);
+  return Number.isFinite(number) ? number : fallback;
 }
 
 function hashForPreview(str) {
@@ -1270,16 +1281,16 @@ export default function PersonalityForm({
             items: splitLineSeparated(form.vocalMannerismItems),
             frequency: Number(form.vocalMannerismFrequency) || 0,
             sfxTags: splitCommaSeparated(form.sfxTags),
-            sfxFrequency: Number(form.sfxFrequency) || 0.25,
+            sfxFrequency: toFiniteNumber(form.sfxFrequency, 0.25),
             sfxPlacement: form.sfxPlacement || "random",
-            sfxEarlyOffset: Number(form.sfxEarlyOffset) || 0.2,
+            sfxEarlyOffset: toFiniteNumber(form.sfxEarlyOffset, 0.2),
           },
           stateFlaws: {
             intoxication: {
               enabled: Boolean(form.intoxicationEnabled),
               level: Number(form.intoxicationLevel) || 0,
-              decayPerTurn: Number(form.intoxicationDecayPerTurn) || 0.02,
-              triggerGain: Number(form.intoxicationTriggerGain) || 0.12,
+              decayPerTurn: toFiniteNumber(form.intoxicationDecayPerTurn, 0.02),
+              triggerGain: toFiniteNumber(form.intoxicationTriggerGain, 0.12),
               triggerKeywords: splitCommaSeparated(form.intoxicationTriggerKeywords),
               triggerProfile: {
                 keywordWeight: Number(form.intoxicationKeywordWeight) || 0,
@@ -1290,10 +1301,10 @@ export default function PersonalityForm({
             },
             fatigue: {
               enabled: Boolean(form.fatigueEnabled),
-              level: Number(form.fatigueLevel) || 0.1,
-              decayPerTurn: Number(form.fatigueDecayPerTurn) || 0.01,
-              passiveGainPerTurn: Number(form.fatiguePassiveGainPerTurn) || 0.015,
-              triggerGain: Number(form.fatigueTriggerGain) || 0.08,
+              level: toFiniteNumber(form.fatigueLevel, 0.1),
+              decayPerTurn: toFiniteNumber(form.fatigueDecayPerTurn, 0.01),
+              passiveGainPerTurn: toFiniteNumber(form.fatiguePassiveGainPerTurn, 0.015),
+              triggerGain: toFiniteNumber(form.fatigueTriggerGain, 0.08),
               triggerKeywords: splitCommaSeparated(form.fatigueTriggerKeywords),
               triggerProfile: {
                 keywordWeight: Number(form.fatigueKeywordWeight) || 0,
@@ -1305,8 +1316,8 @@ export default function PersonalityForm({
             agitation: {
               enabled: Boolean(form.agitationEnabled),
               level: Number(form.agitationLevel) || 0,
-              decayPerTurn: Number(form.agitationDecayPerTurn) || 0.03,
-              triggerGain: Number(form.agitationTriggerGain) || 0.1,
+              decayPerTurn: toFiniteNumber(form.agitationDecayPerTurn, 0.03),
+              triggerGain: toFiniteNumber(form.agitationTriggerGain, 0.1),
               triggerKeywords: splitCommaSeparated(form.agitationTriggerKeywords),
               triggerProfile: {
                 keywordWeight: Number(form.agitationKeywordWeight) || 0,
@@ -1317,10 +1328,10 @@ export default function PersonalityForm({
             },
             focus: {
               enabled: Boolean(form.focusEnabled),
-              level: Number(form.focusLevel) || 0.75,
-              decayPerTurn: Number(form.focusDecayPerTurn) || 0.015,
-              recoveryPerTurn: Number(form.focusRecoveryPerTurn) || 0.03,
-              triggerGain: Number(form.focusTriggerGain) || 0.08,
+              level: toFiniteNumber(form.focusLevel, 0.75),
+              decayPerTurn: toFiniteNumber(form.focusDecayPerTurn, 0.015),
+              recoveryPerTurn: toFiniteNumber(form.focusRecoveryPerTurn, 0.03),
+              triggerGain: toFiniteNumber(form.focusTriggerGain, 0.08),
               triggerKeywords: splitCommaSeparated(form.focusTriggerKeywords),
               triggerProfile: {
                 keywordWeight: Number(form.focusKeywordWeight) || 0,
@@ -1333,9 +1344,10 @@ export default function PersonalityForm({
           behaviorRules: splitLineSeparated(form.behaviorRules),
           goals: splitCommaSeparated(form.goals),
           values: splitCommaSeparated(form.values),
+          responseFocusProfile: form.responseFocusProfile,
           creativeContext: form.creativeContext,
           narrativeMode: Boolean(form.narrativeMode),
-          moodSensitivity: Number(form.moodSensitivity) || 1.0,
+          moodSensitivity: toFiniteNumber(form.moodSensitivity, 1.0),
           researchSources: researchSources.filter((source) => source.selected),
           voiceProfile: {
             enabled: form.voiceEnabled,
@@ -2339,6 +2351,128 @@ export default function PersonalityForm({
               value={form.values}
               onChange={updateField}
             />
+          </div>
+
+          <div className="field full" style={{ border: "1px solid rgba(0,180,255,0.18)", borderRadius: 14, padding: 14, background: "rgba(0,180,255,0.035)" }}>
+            <div style={{ display: "flex", justifyContent: "space-between", gap: 12, alignItems: "center", flexWrap: "wrap" }}>
+              <div>
+                <label style={{ display: "block" }}>Response focus profile</label>
+                <small>Define how this persona prioritizes different kinds of responses. These lenses are runtime guidance, not personality scores.</small>
+              </div>
+              <button
+                type="button"
+                className="secondary-button"
+                disabled={(form.responseFocusProfile?.lenses || []).length >= 8}
+                onClick={() => setForm((current) => ({
+                  ...current,
+                  responseFocusProfile: {
+                    ...current.responseFocusProfile,
+                    lenses: [...(current.responseFocusProfile?.lenses || []), {
+                      id: `lens-${(current.responseFocusProfile?.lenses || []).length + 1}`,
+                      label: "New lens",
+                      weight: 0.5,
+                      priority: [],
+                      triggers: { emotions: [], intents: [], topics: [] },
+                      styleHints: [],
+                      antiPatterns: [],
+                      cooldown: 0.15,
+                    }],
+                  },
+                }))}
+              >
+                + Add response lens
+              </button>
+            </div>
+            <div className="field" style={{ marginTop: 12 }}>
+              <label htmlFor="responseFocusDefaultLens">Default lens ID</label>
+              <input
+                id="responseFocusDefaultLens"
+                value={form.responseFocusProfile?.defaultLens || "balanced"}
+                onChange={(event) => setForm((current) => ({
+                  ...current,
+                  responseFocusProfile: { ...current.responseFocusProfile, defaultLens: event.target.value },
+                }))}
+                placeholder="balanced"
+              />
+              <small>Must match a lens ID below to select a custom default. If no custom lenses are defined, Voxis derives its standard profile.</small>
+            </div>
+            {(form.responseFocusProfile?.lenses || []).map((lens, index) => {
+              const updateLens = (patch) => setForm((current) => ({
+                ...current,
+                responseFocusProfile: {
+                  ...current.responseFocusProfile,
+                  lenses: current.responseFocusProfile.lenses.map((item, itemIndex) =>
+                    itemIndex === index ? { ...item, ...patch } : item
+                  ),
+                },
+              }));
+              const updateTrigger = (key, value) => updateLens({
+                triggers: { ...(lens.triggers || {}), [key]: value },
+              });
+              return (
+                <div key={`${lens.id || "lens"}-${index}`} style={{ marginTop: 14, padding: 12, borderRadius: 12, border: "1px solid rgba(0,180,255,0.14)", background: "rgba(0,0,0,0.16)" }}>
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+                    <strong>Response lens {index + 1}</strong>
+                    <button
+                      type="button"
+                      className="secondary-button"
+                      onClick={() => setForm((current) => ({
+                        ...current,
+                        responseFocusProfile: {
+                          ...current.responseFocusProfile,
+                          lenses: current.responseFocusProfile.lenses.filter((_, itemIndex) => itemIndex !== index),
+                        },
+                      }))}
+                    >
+                      Remove
+                    </button>
+                  </div>
+                  <div className="creator-grid" style={{ marginTop: 10 }}>
+                    <div className="field">
+                      <label>Lens ID</label>
+                      <input value={lens.id || ""} onChange={(event) => updateLens({ id: event.target.value.toLowerCase().replace(/\s+/g, "-") })} placeholder="truth" />
+                    </div>
+                    <div className="field">
+                      <label>Display label</label>
+                      <input value={lens.label || ""} onChange={(event) => updateLens({ label: event.target.value })} placeholder="Truth and accuracy" />
+                    </div>
+                    <div className="field">
+                      <label>Weight: {Number(lens.weight ?? 0.5).toFixed(2)}</label>
+                      <input className="voice-slider" type="range" min="0" max="1" step="0.01" value={Number(lens.weight ?? 0.5)} onChange={(event) => updateLens({ weight: Number(event.target.value) })} />
+                    </div>
+                    <div className="field">
+                      <label>Cooldown: {Number(lens.cooldown ?? 0.15).toFixed(2)}</label>
+                      <input className="voice-slider" type="range" min="0" max="1" step="0.01" value={Number(lens.cooldown ?? 0.15)} onChange={(event) => updateLens({ cooldown: Number(event.target.value) })} />
+                    </div>
+                    <div className="field full">
+                      <label>Priorities (one per line)</label>
+                      <textarea className="compact" value={(lens.priority || []).join("\n")} onChange={(event) => updateLens({ priority: event.target.value.split("\n").map((value) => value.trim()).filter(Boolean) })} placeholder="Verify claims before asserting them" />
+                    </div>
+                    <div className="field">
+                      <label>Emotion triggers</label>
+                      <textarea className="compact" value={(lens.triggers?.emotions || []).join("\n")} onChange={(event) => updateTrigger("emotions", event.target.value.split("\n").map((value) => value.trim()).filter(Boolean))} placeholder="uncertainty\nfrustration" />
+                    </div>
+                    <div className="field">
+                      <label>Intent triggers</label>
+                      <textarea className="compact" value={(lens.triggers?.intents || []).join("\n")} onChange={(event) => updateTrigger("intents", event.target.value.split("\n").map((value) => value.trim()).filter(Boolean))} placeholder="fact-checking\ndecision support" />
+                    </div>
+                    <div className="field">
+                      <label>Topic triggers</label>
+                      <textarea className="compact" value={(lens.triggers?.topics || []).join("\n")} onChange={(event) => updateTrigger("topics", event.target.value.split("\n").map((value) => value.trim()).filter(Boolean))} placeholder="history\nscience" />
+                    </div>
+                    <div className="field">
+                      <label>Style hints (one per line)</label>
+                      <textarea className="compact" value={(lens.styleHints || []).join("\n")} onChange={(event) => updateLens({ styleHints: event.target.value.split("\n").map((value) => value.trim()).filter(Boolean) })} placeholder="State uncertainty explicitly" />
+                    </div>
+                    <div className="field full">
+                      <label>Anti-patterns (one per line)</label>
+                      <textarea className="compact" value={(lens.antiPatterns || []).join("\n")} onChange={(event) => updateLens({ antiPatterns: event.target.value.split("\n").map((value) => value.trim()).filter(Boolean) })} placeholder="Do not present speculation as established fact" />
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+            <small style={{ display: "block", marginTop: 10 }}>Up to eight lenses. Each lens supports priorities, emotional/intent/topic triggers, style hints, anti-patterns, weight, and cooldown. Empty lens lists retain Voxis's existing derived-default behavior.</small>
           </div>
 
           <div className="field full">

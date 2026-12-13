@@ -1,4 +1,5 @@
 import db from "../db/db.js";
+import { normalizeInterruptionRate } from "../services/personalityFieldNormalization.js";
 
 function parseJsonArray(value) {
   if (Array.isArray(value)) {
@@ -92,7 +93,7 @@ function normalizeRow(row) {
       const shaped = {
         ...style,
         sentenceStyle: String(style.sentenceStyle || "").trim(),
-        interruptionRate: Number(style.interruptionRate) || 0.3,
+        interruptionRate: normalizeInterruptionRate(style.interruptionRate),
         energy: String(style.energy || "medium").trim() || "medium",
         rules: parseJsonArray(style.rules),
       };

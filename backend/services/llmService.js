@@ -2736,14 +2736,21 @@ export function buildPersonaPromptPackage(personality, memoryFacts = [], queryTe
     prompt = prompt.replace(`${alignmentBlock}\n`, "");
   }
 
-  const finalPrompt = prompt.length > promptBudget ? truncateText(prompt, promptBudget) : prompt;
+  const promptWasTruncated = prompt.length > promptBudget;
+  const promptSourceCharCount = prompt.length;
+  const finalPrompt = promptWasTruncated ? truncateText(prompt, promptBudget) : prompt;
 
   return {
     prompt: finalPrompt,
     activeGoal: personalizedActiveGoal,
     activeResponseLens,
     debug: {
-      promptBudget: describePersonaPromptBudget(personality, finalPrompt),
+      promptBudget: {
+        ...describePersonaPromptBudget(personality, finalPrompt),
+        sourceCharCount: promptSourceCharCount,
+        truncated: promptWasTruncated,
+        truncatedChars: Math.max(0, promptSourceCharCount - finalPrompt.length),
+      },
       responseLens: activeResponseLens,
       sections: {
         traits: {
