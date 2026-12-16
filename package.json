@@ -6,7 +6,7 @@
     "frontend"
   ],
   "scripts": {
-    "dev": "concurrently -n backend,frontend,sidecar -c cyan,magenta,green \"npm run dev --workspace backend\" \"wait-on http://localhost:3101/health && npm run dev --workspace frontend\" \"npm run sidecar\"",
+    "dev": "concurrently -n backend,frontend,sidecar -c cyan,magenta,green \"npm run dev --workspace backend\" \"wait-on http://127.0.0.1:3101/health && npm run dev --workspace frontend\" \"npm run sidecar\"",
     "sidecar": "node scripts/live-audio-sidecar.mjs",
     "build": "npm run build --workspace frontend"
   },

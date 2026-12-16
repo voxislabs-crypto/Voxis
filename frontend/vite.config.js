@@ -2,7 +2,10 @@ import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import path from "path";
 
-const backendUrl = "http://localhost:3101";
+// Bind and proxy over IPv4. "localhost" also resolves to ::1, and a second
+// Vite can listen there on 3101 while the API holds 127.0.0.1:3101. Node then
+// connects to both and the extra Vite proxies back into itself.
+const backendUrl = "http://127.0.0.1:3101";
 const clerkMockPath = path.resolve(__dirname, "./src/mocks/clerk.jsx");
 
 export default defineConfig(({ command }) => ({
@@ -26,7 +29,9 @@ export default defineConfig(({ command }) => ({
         : {},
   },
   server: {
+    host: "127.0.0.1",
     port: 3100,
+    strictPort: true,
     fs: {
       allow: [path.resolve(__dirname, "..")],
     },

@@ -17,12 +17,13 @@ export async function getBackendUrl() {
     }
 
     const data = await res.json();
-    cachedBackendUrl = `http://localhost:${data.backend}`;
+    cachedBackendUrl = `http://127.0.0.1:${data.backend}`;
     return cachedBackendUrl;
   } catch (error) {
     console.error("[getBackendUrl] Failed to fetch port config:", error);
-    // Fallback to default port
-    return "http://localhost:3101";
+    // Fallback to default port. Use IPv4 so this does not also match a
+    // stray listener on ::1.
+    return "http://127.0.0.1:3101";
   }
 }
 
