@@ -39,6 +39,7 @@ describe("response length strategy", () => {
     });
     expect(strategy.maxTokensHint).toBe(BRIEF_SAFETY_CEILING);
     expect(BRIEF_SAFETY_CEILING).toBeGreaterThan(strategy.target.maxTokens);
+    expect(BRIEF_SAFETY_CEILING).toBeGreaterThanOrEqual(1024);
     const section = buildResponseStrategyPromptSection(strategy);
     expect(section).toContain("== RESPONSE LENGTH ==");
     expect(section).toContain("Aim for 1–3 sentences, about 40–100 tokens.");

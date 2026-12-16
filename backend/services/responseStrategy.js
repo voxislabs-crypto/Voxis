@@ -12,9 +12,11 @@ const SOFT_TARGETS = {
   expansive: { minSentences: 4, maxSentences: 10, minTokens: 160, maxTokens: 360 },
 };
 
-// Brief is the only length that still sends max_tokens. This sits above the
-// soft window so a short reply can finish. It is not the length target.
-export const BRIEF_SAFETY_CEILING = 320;
+// Brief is the only length that still sends max_tokens. The soft window stays
+// 40–80 tokens. This backstop is high enough that a short follow-up can finish
+// its sentence when a provider counts hidden reasoning toward the cap. It is
+// not the length target.
+export const BRIEF_SAFETY_CEILING = 1024;
 
 const FINISH_CLEANLY = "Finish the thought cleanly, then stop. Do not pad toward a longer reply. Do not stop mid-sentence.";
 

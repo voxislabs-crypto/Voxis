@@ -11,7 +11,7 @@ import {
   piperUseCase,
 } from "../utils/piperVoiceLabel.js";
 import {
-  collectTwoPartSpeech,
+  collectFishSpeechPieces,
   collectTwoSentenceSpeech,
   createSpeechSession,
   normalizeSpeechChunk,
@@ -3467,7 +3467,7 @@ export default function ChatWindow({
     if (decision.action === "reconcile") {
       const generation = speechSessionRef.current.generation;
       const finalSpeechChunks = String(voiceProfile.engine || "").toLowerCase() === "fish"
-        ? collectTwoPartSpeech(latestAssistantSpeechText)
+        ? collectFishSpeechPieces(latestAssistantSpeechText)
         : collectTwoSentenceSpeech(latestAssistantSpeechText);
       const plan = reconcileFinalSpeech(
         speechSessionRef.current,
@@ -3487,7 +3487,8 @@ export default function ChatWindow({
       return;
     }
 
-    // Keep short replies in one clip; long replies use a two-part playlist.
+    // A short reply stays one clip. Fish speaks a long answer as pieces of
+    // about 480 characters. Other engines stay in sentence pairs.
     clearStreamingAutoplayQueues({ revokeQueuedAudio: true });
     streamAutoplayUsedRef.current = false;
     void generateAudio(latestAssistantSpeechText, { silentAutoplayBlock: true });
@@ -4707,7 +4708,7 @@ export default function ChatWindow({
     clearStreamingAutoplayQueues({ revokeQueuedAudio: true });
     const generationAtStart = speechSessionRef.current.generation;
     const replayChunks = String(voiceProfile.engine || "").toLowerCase() === "fish"
-      ? collectTwoPartSpeech(text)
+      ? collectFishSpeechPieces(text)
       : collectTwoSentenceSpeech(text);
 
     if (new URLSearchParams(window.location.search).get("debug") === "audio") {

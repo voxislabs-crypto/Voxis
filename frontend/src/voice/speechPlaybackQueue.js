@@ -17,6 +17,10 @@ const MAX_SPEECH_ATTEMPTS = 3;
 const PROCESSOR_RETRY_CAP = MAX_SPEECH_ATTEMPTS - 1;
 
 const MAX_STREAM_SENTENCE_CHARS = 220;
+// Matches backend FISH_PARAGRAPH_CHAR_BUDGET. A Fish request around this size
+// finishes inside the provider budget. A larger block is the clip that stops
+// partway through a long answer.
+export const FISH_SPEECH_CHAR_BUDGET = 480;
 const DOT_PLACEHOLDER = "__VOXIS_DOT__";
 const COMMON_ABBREVIATIONS = [
   "Mr.",
@@ -163,30 +167,35 @@ export function collectTwoSentenceSpeech(text, { includeTrailing = true } = {}) 
   return chunks.filter(Boolean);
 }
 
-export function collectTwoPartSpeech(text) {
+// Pack sentence chunks into Fish requests of at most FISH_SPEECH_CHAR_BUDGET
+// characters. Short text stays one piece. A long answer stays in order and is
+// covered in full, so playback can speak every piece.
+export function collectFishSpeechPieces(text, maxChars = FISH_SPEECH_CHAR_BUDGET) {
+  const limit = Number.isFinite(Number(maxChars)) && Number(maxChars) >= 80
+    ? Math.round(Number(maxChars))
+    : FISH_SPEECH_CHAR_BUDGET;
   const chunks = collectSpeechChunks(text);
-  if (chunks.length <= 2) {
-    return chunks;
-  }
+  const pieces = [];
+  let group = "";
 
-  const totalLength = chunks.reduce((sum, chunk) => sum + chunk.length, 0) + chunks.length - 1;
-  let splitAt = 1;
-  let bestImbalance = Infinity;
-  let leftLength = 0;
-  for (let index = 1; index < chunks.length; index += 1) {
-    leftLength += chunks[index - 1].length + (index > 1 ? 1 : 0);
-    const rightLength = totalLength - leftLength - 1;
-    const imbalance = Math.abs(leftLength - rightLength);
-    if (imbalance < bestImbalance) {
-      bestImbalance = imbalance;
-      splitAt = index;
+  for (const chunk of chunks) {
+    if (chunk.length > limit) {
+      if (group) pieces.push(group);
+      group = "";
+      pieces.push(...splitLongSpeechChunk(chunk, limit));
+      continue;
+    }
+    const next = group ? `${group} ${chunk}` : chunk;
+    if (group && next.length > limit) {
+      pieces.push(group);
+      group = chunk;
+    } else {
+      group = next;
     }
   }
 
-  return [
-    chunks.slice(0, splitAt).join(" "),
-    chunks.slice(splitAt).join(" "),
-  ];
+  if (group) pieces.push(group);
+  return pieces;
 }
 
 export function createSpeechSession() {
