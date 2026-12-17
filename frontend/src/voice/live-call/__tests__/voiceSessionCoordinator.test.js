@@ -12,8 +12,8 @@ import {
   stripWake,
   textAfterWake,
 } from "../VoiceSessionCoordinator.js";
-
 // Minimal manual clock wired into the coordinator through its injectable
+// timer hooks, mirroring the fake-timer behavior the backend session tests use. wired into the coordinator through its injectable
 // timer hooks, mirroring the fake-timer behavior the backend session tests use.
 function createFakeTimers() {
   let nowMs = 0;
@@ -985,4 +985,120 @@ test("keeps the wake alias and interruption policy contract intact", () => {
     }),
     true,
   );
+});
+
+test("a stale speech_start cannot interrupt an active assistant turn", async () => {
+  const timers = createFakeTimers();
+  let interrupts = 0;
+  const session = createLiveKitVoiceSession({
+    turn: async () => ({ text: "reply", audioUrl: "/a" }),
+    onInterrupt: () => {
+      interrupts += 1;
+    },
+    policy: { wakePhrase: "" },
+    sessionId: "live-call",
+    setTimer: timers.setTimer,
+    clearTimer: timers.clearTimer,
+    now: timers.now,
+  });
+
+  session.noteTranscript({ text: "hello", final: true, endpointed: true });
+  timers.advance(0);
+  await flushMicrotasks();
+  assert.equal(session.getPhase(), "speaking");
+
+  session.setMuted(true);
+  session.setMuted(false); // current epoch is now 2
+  assert.equal(session.noteSpeechStart({ sessionId: "live-call", muteEpoch: 1 }), false);
+  assert.equal(session.noteSpeechStart({ sessionId: "older-call", muteEpoch: 2 }), false);
+  assert.equal(interrupts, 0, "a stale speech_start must not cancel the live reply");
+  assert.equal(session.getPhase(), "speaking");
+
+  assert.equal(session.noteSpeechStart({ sessionId: "live-call", muteEpoch: 2 }), true);
+  assert.equal(interrupts, 1);
+  assert.equal(session.getPhase(), "listening");
+  session.stop();
+});
+
+test("an old-epoch endpoint cannot commit a turn after mute/unmute", async () => {
+  const timers = createFakeTimers();
+  const transcripts = [];
+  const session = createLiveKitVoiceSession({
+    turn: async ({ transcript }) => {
+      transcripts.push(transcript);
+      return { text: "ok", audioUrl: "/a" };
+    },
+    policy: { wakePhrase: "" },
+    sessionId: "sess-1",
+    setTimer: timers.setTimer,
+    clearTimer: timers.clearTimer,
+    now: timers.now,
+  });
+
+  session.noteSpeechStart({ utteranceId: 1, sessionId: "sess-1" });
+  session.noteSegment({ text: "open the door", utteranceId: 1, final: true, sessionId: "sess-1" });
+
+  assert.equal(session.setMuted(true), 1);
+  assert.equal(session.setMuted(false), 2);
+
+  // An endpoint from the pre-mute epoch is rejected before it can commit.
+  session.noteSegment({
+    text: "and the window",
+    utteranceId: 2,
+    final: true,
+    sessionId: "sess-1",
+    muteEpoch: 1,
+  });
+  timers.advance(600);
+  await flushMicrotasks();
+
+  assert.deepEqual(transcripts, ["open the door"]);
+  session.stop();
+});
+
+test("two sessions do not share mute state or epochs", () => {
+  const timers = createFakeTimers();
+  const aStatuses = [];
+  const bStatuses = [];
+  const common = {
+    policy: { wakePhrase: "" },
+    setTimer: timers.setTimer,
+    clearTimer: timers.clearTimer,
+    now: timers.now,
+  };
+  const a = createLiveKitVoiceSession({
+    ...common,
+    turn: async () => ({ text: "a", audioUrl: "/a" }),
+    sessionId: "sess-a",
+    onStatus: (event) => aStatuses.push(event),
+  });
+  const b = createLiveKitVoiceSession({
+    ...common,
+    turn: async () => ({ text: "b", audioUrl: "/b" }),
+    sessionId: "sess-b",
+    onStatus: (event) => bStatuses.push(event),
+  });
+
+  a.setMuted(true);
+  assert.equal(a.setMuted(false), 2);
+  assert.equal(b.setMuted(true), 1);
+  assert.equal(a.getMuteState().muted, false);
+  assert.equal(b.getMuteState().muted, true);
+
+  // b rejects a's epoch and a's session, then accepts its own epoch.
+  b.noteSpeechStart({ sessionId: "sess-b", muteEpoch: 2 });
+  b.noteSpeechStart({ sessionId: "sess-a", muteEpoch: 1 });
+  b.noteSpeechStart({ sessionId: "sess-b", muteEpoch: 1 });
+  assert.equal(bStatuses.length, 2);
+  assert.match(bStatuses[0].message, /stale mute epoch/);
+  assert.match(bStatuses[1].message, /stale session/);
+
+  // a's own epoch still works and b's mute never touched it.
+  a.noteSpeechStart({ sessionId: "sess-a", muteEpoch: 2 });
+  assert.equal(aStatuses.length, 0);
+  assert.equal(a.getMuteState().muteEpoch, 2);
+
+  a.stop();
+  b.stop();
+  timers.advance(1000);
 });

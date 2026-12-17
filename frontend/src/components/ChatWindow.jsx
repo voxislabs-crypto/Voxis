@@ -31,7 +31,7 @@ import { isSoproSentenceStream, readSoproSentenceStream } from "../voice/soproSe
 import { playableAudioBlob } from "../voice/playableWav.js";
 import { beginClipPlayback as startPreparedClip } from "../voice/clipPlayback.js";
 import { sfxPauseBeforeMs, sfxTargetSeconds, shouldInterruptSpeechForSfx } from "../voice/sfxSchedule.js";
-import { getPersonaSfxTags, isPersonaSfxAllowed } from "../voice/sfxTagPolicy.js";
+import { getPersonaSfxTags, isPersonaSfxAllowed, SFX_TEMPORARILY_DISABLED } from "../voice/sfxTagPolicy.js";
 import DriveReadList from "./DriveReadList.jsx";
 import VisionCapture from "./VisionCapture.jsx";
 import VisualMemoryPanel from "./VisualMemoryPanel.jsx";
@@ -600,6 +600,25 @@ const chatStyles = `
     align-items: center;
     justify-content: space-between;
     gap: 10px;
+  }
+
+  .live-call-mute-btn {
+    padding: 4px 12px;
+    border-radius: 999px;
+    border: 1px solid rgba(120, 206, 255, 0.4);
+    background: rgba(10, 32, 58, 0.72);
+    color: #cfeaff;
+    font-size: 0.68rem;
+    font-weight: 800;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    cursor: pointer;
+  }
+
+  .live-call-mute-btn.muted {
+    border-color: rgba(255, 132, 132, 0.6);
+    background: rgba(120, 24, 24, 0.65);
+    color: #ffd7d7;
   }
 
   .live-call-status {
@@ -2447,6 +2466,7 @@ export default function ChatWindow({
   const [isRecording, setIsRecording] = useState(false);
   const [isLiveCallActive, setIsLiveCallActive] = useState(false);
   const [phonePhase, setPhonePhase] = useState("idle");
+  const [liveCallMuted, setLiveCallMuted] = useState(false);
   const [liveCallDraft, setLiveCallDraft] = useState("");
   const [isDragging, setIsDragging] = useState(false);
   const [voiceProfile, setVoiceProfile] = useState({
@@ -2523,6 +2543,7 @@ export default function ChatWindow({
   const recordingRequestedRef = useRef(false);
   const phoneSessionRef = useRef(null);
   const phoneActiveRef = useRef(false);
+  const liveCallMutedRef = useRef(false);
   const phoneHearingRef = useRef(null);
   const phoneReplyTextRef = useRef("");
   const phonePersonalityIdRef = useRef(personality?.id ?? null);
@@ -2548,7 +2569,7 @@ export default function ChatWindow({
   const streamPlaybackActiveRef = useRef(false);
   const [lastMessageSfx, setLastMessageSfx] = useState([]);
   const activeSfxInterruptCountRef = useRef(0); // for pausing main speech audio during SFX
-  const sfxScheduleRef = useRef([]); // precomputed {tag, targetTime, event, played} 
+  const sfxScheduleRef = useRef([]); // precomputed {tag, targetTime, event, played}
   const sfxAfterRef = useRef([]);
   const sfxCheckerRef = useRef(null);
   const sfxClockRef = useRef(null);
@@ -3055,7 +3076,7 @@ export default function ChatWindow({
   const neuralSignal = useMemo(() => {
     const debugMood = liveSteppedMood || displayDebug?.mood?.after;
     const personalityMood = personality?.moodState;
-    
+
     // Parse personality.moodState if it's a JSON string
     let parsedPersonalityMood = personalityMood;
     if (typeof personalityMood === 'string') {
@@ -3065,7 +3086,7 @@ export default function ChatWindow({
         parsedPersonalityMood = {};
       }
     }
-    
+
     const mood = debugMood || parsedPersonalityMood || { valence: 0, arousal: 0, dominance: 0 };
     const memoryActive = ((displayDebug?.memoryInjected || []).length + (displayDebug?.userMemoryRetrieved || []).length) > 0;
     const intentActive = Boolean(displayDebug?.goal?.goal);
@@ -3083,7 +3104,7 @@ export default function ChatWindow({
   const avatarMood = useMemo(() => {
     const debugMood = liveSteppedMood || displayDebug?.mood?.after;
     const personalityMood = personality?.moodState;
-    
+
     // Parse personality.moodState if it's a JSON string
     let parsedPersonalityMood = personalityMood;
     if (typeof personalityMood === 'string') {
@@ -3093,7 +3114,7 @@ export default function ChatWindow({
         parsedPersonalityMood = {};
       }
     }
-    
+
     return debugMood || parsedPersonalityMood || { valence: 0, arousal: 0, dominance: 0 };
   }, [displayDebug, liveSteppedMood, personality?.moodState]);
 
@@ -3509,7 +3530,7 @@ export default function ChatWindow({
   useEffect(() => {
     const debugMood = latestAssistantDebug?.mood?.after;
     const personalityMood = personality?.moodState;
-    
+
     // Parse personality.moodState if it's a JSON string
     let parsedPersonalityMood = personalityMood;
     if (typeof personalityMood === 'string') {
@@ -3519,7 +3540,7 @@ export default function ChatWindow({
         parsedPersonalityMood = {};
       }
     }
-    
+
     const valence = Number(debugMood?.valence ?? parsedPersonalityMood?.valence ?? 0);
     const canNarrate =
       activeMode === "kids" &&
@@ -3851,6 +3872,7 @@ export default function ChatWindow({
   }
 
   function playSfxTag(tag, mainAudio = null, event = null) {
+    if (SFX_TEMPORARILY_DISABLED) return;
     const normalized = String(tag || "").trim().toLowerCase();
     if (!normalized) {
       return;
@@ -4176,7 +4198,7 @@ export default function ChatWindow({
     const ttsSfxTimelineHeader = response.headers.get("X-Voxis-Tts-Sfx-Timeline");
     const ttsSfxHeader = response.headers.get("X-Voxis-Tts-Sfx");
     let parsedSfxTimeline = [];
-    
+
     // Try new timeline header first, fall back to old header for backward compatibility
     if (ttsSfxTimelineHeader) {
       try {
@@ -5453,6 +5475,8 @@ export default function ChatWindow({
     setIsLiveCallActive(false);
     setPhonePhase("idle");
     setLiveCallDraft("");
+    liveCallMutedRef.current = false;
+    setLiveCallMuted(false);
   }
 
   useEffect(() => {
@@ -5485,6 +5509,11 @@ export default function ChatWindow({
   function startPhoneSession() {
     const sidecarCapture = liveCallUsesSidecar();
     const sessionPersonalityId = personalityIdRef.current;
+    // One identifier for the whole call, shared by the coordinator and the
+    // capture adapter so every event is attributable to this session.
+    const liveCallSessionId = `lc-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+    liveCallMutedRef.current = false;
+    setLiveCallMuted(false);
     if (!sidecarCapture && !("webkitSpeechRecognition" in window) && !("SpeechRecognition" in window)) {
       onStatus?.({ type: "error", message: "Speech recognition is not supported in this browser." });
       return;
@@ -5497,9 +5526,17 @@ export default function ChatWindow({
     phoneCaptureRef.current = sidecarCapture
       ? createSidecarCaptureAdapter({
         active: () => phoneActiveRef.current,
+        sessionId: liveCallSessionId,
         onStatus,
         onError: () => {
           stopPhoneSession();
+        },
+        onMute: ({ muted }) => {
+          if (!phoneActiveRef.current) {
+            return;
+          }
+          liveCallMutedRef.current = Boolean(muted);
+          setLiveCallMuted(Boolean(muted));
         },
         onSpeechStart: (event) => {
           if (!phoneActiveRef.current) {
@@ -5513,8 +5550,12 @@ export default function ChatWindow({
           if (!phoneActiveRef.current) {
             return;
           }
+          // Preserve the event's originating session and mute epoch so the
+          // coordinator can reject a stale partial instead of accepting it.
           phoneSessionRef.current?.notePartial(event?.text || "", {
             utteranceId: event?.utteranceId,
+            sessionId: event?.sessionId,
+            muteEpoch: event?.muteEpoch,
           });
         },
         onEndpoint: (event) => {
@@ -5522,11 +5563,11 @@ export default function ChatWindow({
             return;
           }
           // A sidecar endpoint is one speech segment. The session appends it
-          // and commits only after the turn-finalization delay.
+          // and commits only after the turn-finalization delay. Spread the
+          // event so sessionId/muteEpoch survive the hand-off.
           phoneSessionRef.current?.noteSegment({
+            ...event,
             text: event?.text || "",
-            utteranceId: event?.utteranceId,
-            speechMs: event?.speechMs,
             final: true,
           });
         },
@@ -5610,6 +5651,8 @@ export default function ChatWindow({
     phoneBrainRef.current = brain;
     phoneSessionRef.current = createLiveKitVoiceSession({
       turn: (args) => brain(args),
+      sessionId: liveCallSessionId,
+      onStatus,
       initialMessages: messages,
       trackDelivery: true,
       onDeliveredReply: ({ text, complete }) => onRecordLiveExchange?.({
@@ -5686,6 +5729,28 @@ export default function ChatWindow({
       return;
     }
     startPhoneSession();
+  }
+
+  function toggleLiveCallMute() {
+    if (!phoneActiveRef.current) {
+      return;
+    }
+    const next = !liveCallMutedRef.current;
+    // The coordinator owns the epoch. Both capture adapters update local state,
+    // and the sidecar adapter sends the outbound control frame.
+    const epoch = phoneSessionRef.current?.setMuted?.(next);
+    phoneCaptureRef.current?.setMuted?.(next, epoch);
+    // Holding input discards any captured-but-uncommitted speech and cancels
+    // its endpoint timer, so a pre-mute utterance cannot commit after muting.
+    // The browser-recognition adapter also aborts the live recognition session.
+    if (next) {
+      phoneSessionRef.current?.holdInput?.();
+      setLiveCallDraft("");
+    } else {
+      phoneSessionRef.current?.releaseInput?.();
+    }
+    liveCallMutedRef.current = next;
+    setLiveCallMuted(next);
   }
 
   if (!personality) {
@@ -6923,6 +6988,16 @@ export default function ChatWindow({
                     <span />
                     <span />
                   </div>
+                  <button
+                    type="button"
+                    className={`live-call-mute-btn ${liveCallMuted ? "muted" : ""}`}
+                    onClick={toggleLiveCallMute}
+                    aria-pressed={liveCallMuted}
+                    aria-label={liveCallMuted ? "Unmute live-call listening" : "Mute live-call listening"}
+                    title={liveCallMuted ? "Unmute live-call listening" : "Mute live-call listening"}
+                  >
+                    {liveCallMuted ? "Unmute" : "Mute"}
+                  </button>
                 </div>
               </div>
             ) : null}

@@ -1,0 +1,138 @@
+{
+  "generated_at": "2026-12-17T00:32:04.218Z",
+  "projects": [
+    {
+      "project_id": "57ede20b-cad7-4cc0-9b0a-b01af9f29bd0",
+      "slug": "cerebrus",
+      "name": "Cerebrus",
+      "summary": "Nextep Technologies operating division/venture. Its product scope, technical architecture, target market, budget, records, and commercialization strategy have not yet been captured in the current portfolio record; no capabilities are assumed.",
+      "status": "Idea",
+      "layout_id": "315f37e1-4f39-4217-b427-243d409f713c",
+      "layout_version": 1,
+      "positions": []
+    },
+    {
+      "project_id": "a178a748-984e-42a1-b787-3cd6b7d749b6",
+      "slug": "counsel-of-echoes",
+      "name": "Counsel of Echoes",
+      "summary": "Secondary application that extends the Voxis ecosystem through multi-agent orchestration. CoE has two strategic experiences: a theatrical Round Table where users select expressive Voxis personas to debate any topic, and a serious Engineering Council where three heterogeneous LLMs analyze code/architecture, challenge alternatives, and produce actionable recommendations for human-authorized Forge execution. Current implementation remains a three-seat deliberation system with typed proposals, critique, synthesis, conversation routing, optional evidence gathering, evaluation, and streamed UI; dynamic persona loading and adaptive conversational orchestration are planned.",
+      "status": "In progress",
+      "layout_id": "e6ac257b-e1f5-4846-954c-9b87beb3867b",
+      "layout_version": 2,
+      "positions": []
+    },
+    {
+      "project_id": "416e08e5-2dcd-44ba-9da4-29fd8cdb4b67",
+      "slug": "echo-companion",
+      "name": "Echo — Embodied Voxis Companion",
+      "summary": "Concept-stage physical embodiment of Voxis: a mobile mechanical companion that carries a Voxis persona into the physical world. The concept includes modular mobility, docking/power, perception, and optional task-specific sensor payloads such as LiDAR, visual/thermal sensing, environmental monitoring, or fishing sonar. Hardware capabilities and field-safety claims remain unvalidated.",
+      "status": "Idea",
+      "layout_id": "4c547a4a-d84f-4c74-94c9-1b55897bef5e",
+      "layout_version": 1,
+      "positions": []
+    },
+    {
+      "project_id": "bd1505f5-e447-434e-add9-fbf68fab8b3d",
+      "slug": "merlin",
+      "name": "Merlin",
+      "summary": "Personal Oracle and personalized life-weather application with astrology/transit calculations, MBTI/personality fusion, Oracle chat, forecasting, voice, and account infrastructure. Long-term role in the Voxis ecosystem is to provide a specialized personal-context and guidance experience that can inform consented personalization of Voxis interactions. Current application and data stores remain separate; a read-only integration audit and adapter proposal must precede any code or schema changes.",
+      "status": "In progress",
+      "layout_id": "b4d44019-d25a-4e5a-990d-4f09f7efb911",
+      "layout_version": 1,
+      "positions": []
+    },
+    {
+      "project_id": "b857d9db-5880-4281-9244-0f024c1cb89f",
+      "slug": "nextep-technologies",
+      "name": "Nextep Technologies",
+      "summary": "Master portfolio and strategic architecture for Nextep Technologies as the intended parent organization. Voxis Labs, Cerebrus, vertical agriculture, and future ventures are operating divisions/brands rather than subsidiaries; each retains its own roadmap, budget, records, and commercialization strategy. Shared platforms such as Voxis provide reusable infrastructure where appropriate without forcing every venture into one dependency model.",
+      "status": "In progress",
+      "layout_id": "d35b35ea-487a-482a-9b61-9193204de98b",
+      "layout_version": 1,
+      "positions": []
+    },
+    {
+      "project_id": "d925dd55-08bc-44ba-bb31-d19ee162b7b1",
+      "slug": "project-atlas",
+      "name": "Project Atlas",
+      "summary": "Local-first project portfolio and roadmap desktop application. SQLite is authoritative; the app renders nested bubble maps, project stages, evidence, append-only history, and typed cross-project relationships, with authenticated local MCP access.",
+      "status": "In progress",
+      "layout_id": "f9ac200e-de17-44be-af7b-20a3999f8183",
+      "layout_version": 1,
+      "positions": []
+    },
+    {
+      "project_id": "bf62f794-0ded-477f-ab16-ecdb2e0e0370",
+      "slug": "vertical-agriculture",
+      "name": "Vertical Agriculture",
+      "summary": "Nextep Technologies operating division/venture focused on vertical agriculture. Specific production model, crop strategy, facilities, economics, target market, roadmap, and commercialization plan remain to be documented; no operating capabilities are assumed.",
+      "status": "Idea",
+      "layout_id": "bd00c593-29d1-4203-a993-cf5245e05ab5",
+      "layout_version": 1,
+      "positions": []
+    },
+    {
+      "project_id": "a5192dee-10da-4ecd-b910-ec3de73eea30",
+      "slug": "voxis",
+      "name": "Voxis",
+      "summary": "Foundational, provider-independent persona and intelligence platform for creating, tuning, testing, hosting, and serving portable AI identities across websites, applications, games, voice systems, councils, and physical devices. Voxis owns identity/personality, cognition, memory, voice, capabilities, runtime, and API distribution. Phase 12 conversational integrity and memory lifecycle acceptance was completed and owner-signed on 2026-12-17; legacy-memory migration remains deferred and Dual-Regulator Phase 9 remains separately disarmed and unauthorized. Active engineering tracks include V2 persona identity, voice/prosody, memory governance, Mirror research, vision, multimodal interaction, and external API distribution.",
+      "status": "In progress",
+      "layout_id": "823850cb-2db2-4fad-9147-9c092454f085",
+      "layout_version": 89,
+      "positions": []
+    },
+    {
+      "project_id": "933949e9-5c47-48a5-ae3b-08010cb8f218",
+      "slug": "voxis-forge",
+      "name": "Voxis Forge",
+      "summary": "Guarded AI engineering orchestrator with task packet generation, staged pipeline, repository-aware analysis, verification, review/repair, and containment controls. Higher-authority Increment 2 remains explicitly unauthorized pending prerequisite qualification.",
+      "status": "In progress",
+      "layout_id": "fe317a71-3936-47b5-b316-1a4343f59d30",
+      "layout_version": 1,
+      "positions": []
+    }
+  ],
+  "relationships": [
+    {
+      "relationship_id": "f19872da-81ed-4fa0-8477-e52c03517bca",
+      "source_project_id": "a5192dee-10da-4ecd-b910-ec3de73eea30",
+      "target_project_id": "416e08e5-2dcd-44ba-9da4-29fd8cdb4b67",
+      "relationship_type": "potential_convergence",
+      "maturity": "identified",
+      "confidence": 95,
+      "rationale": "Owner-defined concept: Echo is a physical/mobile embodiment that uses Voxis personas and intelligence through an API. Hardware, autonomy, sensors, and safety feasibility remain unvalidated.",
+      "created_at": "2026-12-14T08:52:23.858Z",
+      "updated_at": "2026-12-14T08:52:23.858Z",
+      "version": 1
+    },
+    {
+      "relationship_id": "f86d59b4-b15d-46bb-98ca-b29f981615bc",
+      "source_project_id": "a5192dee-10da-4ecd-b910-ec3de73eea30",
+      "target_project_id": "bd1505f5-e447-434e-add9-fbf68fab8b3d",
+      "relationship_type": "potential_convergence",
+      "maturity": "proposed",
+      "confidence": 95,
+      "rationale": "Owner-defined future integration: Merlin provides specialized personal-context and guidance capabilities to inform consented Voxis personalization. A read-only architecture audit and adapter proposal must precede implementation; data stores remain separate initially.",
+      "created_at": "2026-12-14T08:52:22.502Z",
+      "updated_at": "2026-12-14T08:52:22.502Z",
+      "version": 1
+    },
+    {
+      "relationship_id": "870100a1-2e23-4136-bc12-3faf47e196d6",
+      "source_project_id": "a178a748-984e-42a1-b787-3cd6b7d749b6",
+      "target_project_id": "a5192dee-10da-4ecd-b910-ec3de73eea30",
+      "relationship_type": "active_dependency",
+      "maturity": "active",
+      "confidence": 95,
+      "rationale": "Counsel of Echoes documents Voxis as a localhost context sidecar/context supplier. It explicitly is not a fourth council seat and does not fetch external research evidence. This is an operational context dependency, not an additional deliberation participant.",
+      "created_at": "2026-12-13T19:10:54.419Z",
+      "updated_at": "2026-12-13T19:10:54.419Z",
+      "version": 1
+    }
+  ],
+  "portfolio_layout": {
+    "layout_id": "de4267d7-d378-4f30-bbbf-4760b255563f",
+    "version": 1,
+    "positions": []
+  }
+}

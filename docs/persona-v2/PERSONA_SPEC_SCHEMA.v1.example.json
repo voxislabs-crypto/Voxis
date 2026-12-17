@@ -1,0 +1,235 @@
+{
+  "schemaVersion": 1,
+  "personaId": null,
+  "revision": null,
+  "spec": {
+    "identity": {
+      "name": "Example Persona",
+      "description": "A neutral example used to verify the Persona V2 schema.",
+      "mood": "calm",
+      "gender": "",
+      "creativeContext": "default",
+      "narrativeMode": false,
+      "sourceQuery": "",
+      "sourceUrls": [],
+      "researchSummary": "",
+      "researchSources": []
+    },
+    "behavior": {
+      "traits": [],
+      "quirks": [],
+      "speechStyle": "",
+      "notablePhrases": [],
+      "behaviorRules": [],
+      "goals": [],
+      "values": []
+    },
+    "cognition": {
+      "bigFiveProfile": {
+        "openness": 0.5,
+        "conscientiousness": 0.5,
+        "extraversion": 0.5,
+        "agreeableness": 0.5,
+        "neuroticism": 0.5
+      },
+      "alignmentProfile": {
+        "enabled": false,
+        "alignment": "true_neutral"
+      },
+      "responseFocusProfile": {
+        "mode": "auto",
+        "defaultLens": "balanced",
+        "lenses": []
+      }
+    },
+    "expression": {
+      "expressionProfile": {
+        "preset": "auto",
+        "calmness": 0.5,
+        "intensity": 0.5,
+        "blinkRate": 0.5,
+        "gazeDrift": 0.5
+      },
+      "expressionStyle": {
+        "sentenceStyle": "",
+        "interruptionRate": 0.3,
+        "energy": "medium",
+        "rules": [],
+        "cadenceRegulator": {
+          "mode": "adaptive",
+          "teasingFrequency": 0.2,
+          "variability": "high",
+          "repetitionPenalty": "strong",
+          "cooldownTurns": 2,
+          "windowTurns": 6
+        }
+      }
+    },
+    "state": {
+      "moodBaseline": {
+        "valence": 0,
+        "arousal": 0,
+        "dominance": 0
+      },
+      "moodSensitivity": 1,
+      "stateFlaws": {}
+    },
+    "voice": {
+      "profile": {},
+      "singingProfile": {
+        "archetype": "none",
+        "baseSingingAffinity": 0,
+        "emotionalAmplifiers": {},
+        "lyricalStyle": "none",
+        "voiceBreakRule": "never"
+      }
+    },
+    "presentation": {
+      "avatarImageUrl": ""
+    }
+  },
+  "provenance": {
+    "identity.name": {
+      "origin": "system_default",
+      "confidence": 1,
+      "evidence": [],
+      "note": "Schema fixture only."
+    },
+    "identity.description": {
+      "origin": "system_default",
+      "confidence": 1,
+      "evidence": [],
+      "note": "Schema fixture only."
+    },
+    "identity.mood": {
+      "origin": "system_default",
+      "confidence": 1,
+      "evidence": []
+    },
+    "identity.gender": {
+      "origin": "system_default",
+      "confidence": 1,
+      "evidence": []
+    },
+    "identity.creativeContext": {
+      "origin": "system_default",
+      "confidence": 1,
+      "evidence": []
+    },
+    "identity.narrativeMode": {
+      "origin": "system_default",
+      "confidence": 1,
+      "evidence": []
+    },
+    "identity.sourceQuery": {
+      "origin": "system_default",
+      "confidence": 1,
+      "evidence": []
+    },
+    "identity.sourceUrls": {
+      "origin": "system_default",
+      "confidence": 1,
+      "evidence": []
+    },
+    "identity.researchSummary": {
+      "origin": "system_default",
+      "confidence": 1,
+      "evidence": []
+    },
+    "identity.researchSources": {
+      "origin": "system_default",
+      "confidence": 1,
+      "evidence": []
+    },
+    "behavior.traits": {
+      "origin": "system_default",
+      "confidence": 1,
+      "evidence": []
+    },
+    "behavior.quirks": {
+      "origin": "system_default",
+      "confidence": 1,
+      "evidence": []
+    },
+    "behavior.speechStyle": {
+      "origin": "system_default",
+      "confidence": 1,
+      "evidence": []
+    },
+    "behavior.notablePhrases": {
+      "origin": "system_default",
+      "confidence": 1,
+      "evidence": []
+    },
+    "behavior.behaviorRules": {
+      "origin": "system_default",
+      "confidence": 1,
+      "evidence": []
+    },
+    "behavior.goals": {
+      "origin": "system_default",
+      "confidence": 1,
+      "evidence": []
+    },
+    "behavior.values": {
+      "origin": "system_default",
+      "confidence": 1,
+      "evidence": []
+    },
+    "cognition.bigFiveProfile": {
+      "origin": "system_default",
+      "confidence": 1,
+      "evidence": []
+    },
+    "cognition.alignmentProfile": {
+      "origin": "system_default",
+      "confidence": 1,
+      "evidence": []
+    },
+    "cognition.responseFocusProfile": {
+      "origin": "system_default",
+      "confidence": 1,
+      "evidence": []
+    },
+    "expression.expressionProfile": {
+      "origin": "system_default",
+      "confidence": 1,
+      "evidence": []
+    },
+    "expression.expressionStyle": {
+      "origin": "system_default",
+      "confidence": 1,
+      "evidence": []
+    },
+    "state.moodBaseline": {
+      "origin": "system_default",
+      "confidence": 1,
+      "evidence": []
+    },
+    "state.moodSensitivity": {
+      "origin": "system_default",
+      "confidence": 1,
+      "evidence": []
+    },
+    "state.stateFlaws": {
+      "origin": "system_default",
+      "confidence": 1,
+      "evidence": []
+    },
+    "voice.profile": {
+      "origin": "system_default",
+      "confidence": 1,
+      "evidence": []
+    },
+    "voice.singingProfile": {
+      "origin": "system_default",
+      "confidence": 1,
+      "evidence": []
+    },
+    "presentation.avatarImageUrl": {
+      "origin": "system_default",
+      "confidence": 1,
+      "evidence": []
+    }
+  }
+}

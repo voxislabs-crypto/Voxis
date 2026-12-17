@@ -5,6 +5,9 @@
 export const SIDECAR_WS_URL = "ws://127.0.0.1:8765";
 export const SIDECAR_SAMPLE_RATE = 16000;
 const SEND_BUFFER_LIMIT = 256 * 1024;
+// Monotonic counter so two adapters created in the same millisecond never share
+// a session identifier.
+let sidecarSessionSeq = 0;
 // One minute of 16 kHz mono s16le. Longer than a live-call turn needs to be.
 const MAX_UTTERANCE_PCM_BYTES = SIDECAR_SAMPLE_RATE * 2 * 60;
 
@@ -67,7 +70,7 @@ export function liveCallUsesSidecar(env = viteEnv()) {
   return raw === "1" || raw === "true" || raw === "on";
 }
 
-export function routeSidecarMessage(raw, handlers = {}) {
+export function routeSidecarMessage(raw, handlers = {}, sidecarState = {}) {
   if (typeof raw !== "string" || !raw) {
     return;
   }
@@ -77,17 +80,38 @@ export function routeSidecarMessage(raw, handlers = {}) {
   } catch {
     return;
   }
+  if (!event || typeof event !== "object") {
+    return;
+  }
+  // Preserve the event's own provenance. Only fill in metadata the event did
+  // not carry, using the socket's state. An event that already names its
+  // session/epoch keeps it, so a stale event can never be relabeled current.
+  const tagged = { ...event };
+  if (tagged.sessionId === undefined && sidecarState.sessionId !== undefined) {
+    tagged.sessionId = sidecarState.sessionId;
+  }
+  if (tagged.muteEpoch === undefined && sidecarState.currentMuteEpoch !== undefined) {
+    tagged.muteEpoch = sidecarState.currentMuteEpoch;
+  }
+  // Drop anything that belongs to a different session than this socket.
+  if (
+    sidecarState.sessionId !== undefined
+    && tagged.sessionId !== undefined
+    && tagged.sessionId !== sidecarState.sessionId
+  ) {
+    return;
+  }
   const name = event?.event;
   if (name === "ready") {
-    handlers.onReady?.(event);
+    handlers.onReady?.(tagged);
   } else if (name === "speech_start") {
-    handlers.onSpeechStart?.(event);
+    handlers.onSpeechStart?.(tagged);
   } else if (name === "partial") {
-    handlers.onPartial?.(event);
+    handlers.onPartial?.(tagged);
   } else if (name === "endpoint") {
-    handlers.onEndpoint?.(event);
+    handlers.onEndpoint?.(tagged);
   } else if (name === "error") {
-    handlers.onError?.(event);
+    handlers.onError?.(tagged);
   }
 }
 
@@ -164,9 +188,11 @@ export function createSidecarCaptureAdapter({
   onEndpoint,
   onError,
   onStatus,
+  onMute,
   active,
   createSocket = (address) => new WebSocket(address),
   openMicrophone = openSidecarMicrophone,
+  sessionId,
 } = {}) {
   let socket = null;
   let microphone = null;
@@ -174,12 +200,73 @@ export function createSidecarCaptureAdapter({
   let disposed = false;
   let closing = false;
   let reported = false;
+  let currentMuteEpoch = 0;
+  let muteEpochSeq = 0;
+  let muted = false;
+  // Unique session identifier — assigned once per adapter lifetime. Two calls
+  // must never share an identifier, or stale events could be accepted.
+  let sid = sessionId ?? `sc-${++sidecarSessionSeq}-${Date.now() % 10000}`;
   // null until speech_start. Endpoint turns the captured frames into a wav
   // for Fish Transcribe 2 Pro and then waits for the next phrase.
   let utterancePcm = null;
 
+  function applyMute(nextMuted, epoch) {
+    const next = Boolean(nextMuted);
+    if (epoch !== undefined && epoch !== null && Number.isFinite(Number(epoch))) {
+      currentMuteEpoch = Number(epoch);
+    } else if (next !== muted) {
+      muteEpochSeq += 1;
+      currentMuteEpoch = muteEpochSeq;
+    }
+    muted = next;
+    // A mute drops any in-flight utterance buffer; an unmute waits for the
+    // next speech_start to open a fresh one.
+    utterancePcm = next ? [] : null;
+    onMute?.({ muted: next, muteEpoch: currentMuteEpoch, sessionId: sid });
+    return currentMuteEpoch;
+  }
+
+  function sendControl(payload) {
+    if (!socket || socket.readyState !== 1) {
+      return false;
+    }
+    try {
+      socket.send(JSON.stringify(payload));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  // Public mute control. Owns the epoch bump and sends the outbound control
+  // message the sidecar server needs to reset its VAD/partial buffer. Returns
+  // the epoch so the coordinator can mirror the exact same value.
+  function setMuted(nextMuted, epoch) {
+    const next = Boolean(nextMuted);
+    const sameEpoch = epoch === undefined || Number(epoch) === currentMuteEpoch;
+    if (next === muted && sameEpoch) {
+      return currentMuteEpoch;
+    }
+    const applied = applyMute(next, epoch);
+    // One outbound control frame. `event:"reset"` is the sidecar server's
+    // documented protocol for dropping the open utterance, resetting VAD, and
+    // clearing queued partials (scripts/live-audio-sidecar.mjs -> sidecar.py).
+    // `type:"mute"` + `muted` carry the same contract the receiver applies, so
+    // sender and receiver agree on one property name.
+    sendControl({
+      event: "reset",
+      type: "mute",
+      muted: next,
+      muteEpoch: applied,
+      sessionId: sid,
+    });
+    return applied;
+  }
+
   function copyPcm(frame) {
     if (!Array.isArray(utterancePcm) || !frame?.byteLength) return;
+    // Invalidate PCM while muted — discard frames.
+    if (muted) return;
     const view = new Uint8Array(frame.slice(0));
     let used = 0;
     for (const chunk of utterancePcm) used += chunk.byteLength;
@@ -192,24 +279,58 @@ export function createSidecarCaptureAdapter({
       return;
     }
     reported = true;
+    muted = false;
+    currentMuteEpoch = 0;
+    utterancePcm = null;
     onStatus?.({ type: "error", message });
     onError?.(new Error(message));
+    onMute?.({ muted: false, muteEpoch: currentMuteEpoch, sessionId: sid });
   }
 
   function openSocket(token) {
     const next = createSocket(url);
     next.binaryType = "arraybuffer";
     next.onmessage = (message) => {
-      if (token !== generation || typeof message?.data !== "string") {
+      let data;
+      try {
+        data = JSON.parse(message.data);
+      } catch {
         return;
       }
-      routeSidecarMessage(message.data, {
+      if (!data || typeof data !== "object") {
+        return;
+      }
+      // Ignore anything that names a different session than this socket. This
+      // is what stops a stale call's events from mutating the current one.
+      if (data.sessionId !== undefined && data.sessionId !== null && data.sessionId !== sid) {
+        return;
+      }
+      if (data.type === "mute") {
+        // Same wire contract the sender uses: { muted, muteEpoch, sessionId }.
+        applyMute(Boolean(data.muted), data.muteEpoch);
+        return;
+      }
+      // Route non-mute messages (speech_start, partial, endpoint, error).
+      routeSidecarMessage(JSON.stringify(data), {
         onSpeechStart: (event) => {
+          if (muted) {
+            return;
+          }
+          // Clear the PCM buffer when starting a new utterance.
           utterancePcm = [];
           onSpeechStart?.(event);
         },
-        onPartial,
+        onPartial: (event) => {
+          if (muted) {
+            return;
+          }
+          onPartial?.(event);
+        },
         onEndpoint: (event) => {
+          // An endpoint that arrives while muted cannot commit a turn.
+          if (muted) {
+            return;
+          }
           const frames = utterancePcm;
           utterancePcm = null;
           const wav = frames?.length ? pcm16ToWav(frames) : null;
@@ -219,6 +340,9 @@ export function createSidecarCaptureAdapter({
           });
         },
         onError: (event) => fail(event?.message || "The live-audio sidecar reported an error."),
+      }, {
+        sessionId: sid,
+        currentMuteEpoch,
       });
     };
     return next;
@@ -301,6 +425,11 @@ export function createSidecarCaptureAdapter({
           if (token !== generation || !socket || socket.readyState !== 1) {
             return;
           }
+          // No binary PCM leaves the browser while muted. Suppressing the
+          // control message alone would leave the microphone streaming.
+          if (muted) {
+            return;
+          }
           if (socket.bufferedAmount > SEND_BUFFER_LIMIT) {
             return;
           }
@@ -323,6 +452,9 @@ export function createSidecarCaptureAdapter({
   function stop() {
     generation += 1;
     closing = true;
+    muted = false;
+    currentMuteEpoch = 0;
+    utterancePcm = null;
     const current = socket;
     socket = null;
     const openMic = microphone;
@@ -334,6 +466,10 @@ export function createSidecarCaptureAdapter({
   return {
     start,
     stop,
+    // Public mute control used by the live-call HUD. Sends the outbound
+    // { type: "mute" } command and gates local PCM.
+    setMuted,
+    getMuteState: () => ({ sessionId: sid, muted, muteEpoch: currentMuteEpoch }),
     // Playback must not close this mic. Barge-in is a speech_start event.
     hold() {},
     release() {},

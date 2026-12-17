@@ -18,6 +18,7 @@ export function createLiveCallCaptureAdapter({
   let restartTimer = null;
   let held = false;
   let paused = false;
+  let muted = false;
   let disposed = false;
 
   function clearRestartTimer() {
@@ -50,7 +51,7 @@ export function createLiveCallCaptureAdapter({
   }
 
   function start() {
-    if (disposed || held || recognition || !active?.()) {
+    if (disposed || held || paused || muted || recognition || !active?.()) {
       return;
     }
 
@@ -69,7 +70,7 @@ export function createLiveCallCaptureAdapter({
     instance.lang = "en-US";
 
     instance.onresult = (event) => {
-      if (held || paused || playing?.() || !active?.()) {
+      if (held || paused || muted || playing?.() || !active?.()) {
         return;
       }
       // isFinal from the browser means the current phrase stabilized, not that
@@ -95,13 +96,13 @@ export function createLiveCallCaptureAdapter({
 
     instance.onend = () => {
       const currentHearing = getHearing();
-      if (!paused && !playing?.()) {
+      if (!paused && !muted && !playing?.()) {
         currentHearing?.finishSegment?.();
       }
       if (recognition === instance) {
         recognition = null;
       }
-      if (!active?.() || held || paused || playing?.()) {
+      if (!active?.() || held || paused || muted || playing?.()) {
         return;
       }
       restartTimer = setTimer(() => {
@@ -136,11 +137,31 @@ export function createLiveCallCaptureAdapter({
     start();
   }
 
+  // Mute stops transcript delivery entirely and drops any buffered speech.
+  // Recognition is aborted (not just ignored) so the browser cannot accumulate
+  // audio for a later unmute. Unmute restarts recognition from a clean buffer.
+  function setMuted(nextMuted) {
+    const next = Boolean(nextMuted);
+    if (next === muted) {
+      return muted;
+    }
+    muted = next;
+    if (next) {
+      clearRestartTimer();
+      getHearing()?.reset?.();
+      stopRecognition({ abort: true });
+    } else if (!held && !paused) {
+      start();
+    }
+    return muted;
+  }
+
   function stop() {
     clearRestartTimer();
     stopRecognition({ abort: false });
     held = false;
     paused = false;
+    muted = false;
   }
 
   function abort() {
@@ -154,6 +175,7 @@ export function createLiveCallCaptureAdapter({
     stopRecognition({ abort: false });
     held = false;
     paused = false;
+    muted = false;
   }
 
   return {
@@ -163,7 +185,9 @@ export function createLiveCallCaptureAdapter({
     release,
     abort,
     dispose,
+    setMuted,
     isHeld: () => held,
     isPaused: () => paused,
+    isMuted: () => muted,
   };
 }

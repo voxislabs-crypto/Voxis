@@ -37,3 +37,7 @@ Persona Export/
 Music/desktop.ini
 Videos/desktop.ini
 backend/recovery/
+
+# SQLite WAL/SHM sidecars are transient; checkpoint atlas.db before committing.
+/atlas.db-shm
+/atlas.db-wal

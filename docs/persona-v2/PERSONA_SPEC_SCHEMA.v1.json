@@ -1,0 +1,959 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://voxis.local/schemas/persona-spec.v1.json",
+  "title": "Voxis Canonical Persona Specification v1",
+  "description": "Canonical, provider-independent persona authoring specification shared by CREATE_PERSONA and MODIFY_PERSONA. Runtime state, provider secrets, generated prompts, and derived voice artifacts are separate contracts.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "spec",
+    "provenance"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "const": 1
+    },
+    "personaId": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 1
+    },
+    "revision": {
+      "type": [
+        "string",
+        "integer",
+        "null"
+      ]
+    },
+    "spec": {
+      "$ref": "#/$defs/PersonaSpec"
+    },
+    "provenance": {
+      "$ref": "#/$defs/ProvenanceMap"
+    }
+  },
+  "$defs": {
+    "NonEmptyString": {
+      "type": "string",
+      "minLength": 1
+    },
+    "StringList": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "UnitInterval": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 1
+    },
+    "MoodVector": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "valence",
+        "arousal",
+        "dominance"
+      ],
+      "properties": {
+        "valence": {
+          "type": "number",
+          "minimum": -1,
+          "maximum": 1
+        },
+        "arousal": {
+          "type": "number",
+          "minimum": -1,
+          "maximum": 1
+        },
+        "dominance": {
+          "type": "number",
+          "minimum": -1,
+          "maximum": 1
+        }
+      }
+    },
+    "ResearchSource": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "title",
+        "url",
+        "sourceType",
+        "text",
+        "score",
+        "rank",
+        "transcriptAvailable",
+        "reasons"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "title": {
+          "type": "string"
+        },
+        "url": {
+          "type": "string",
+          "pattern": "^https?://",
+          "format": "uri"
+        },
+        "sourceType": {
+          "type": "string"
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1
+        },
+        "score": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 100
+        },
+        "rank": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "transcriptAvailable": {
+          "type": "boolean"
+        },
+        "reasons": {
+          "type": "array",
+          "maxItems": 5,
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "ResponseLens": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "label",
+        "weight",
+        "priority",
+        "triggers",
+        "styleHints",
+        "antiPatterns",
+        "cooldown"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9_-]*$"
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1
+        },
+        "weight": {
+          "$ref": "#/$defs/UnitInterval"
+        },
+        "priority": {
+          "type": "array",
+          "maxItems": 6,
+          "items": {
+            "type": "string"
+          }
+        },
+        "triggers": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "emotions",
+            "intents",
+            "topics"
+          ],
+          "properties": {
+            "emotions": {
+              "type": "array",
+              "maxItems": 5,
+              "items": {
+                "type": "string"
+              }
+            },
+            "intents": {
+              "type": "array",
+              "maxItems": 5,
+              "items": {
+                "type": "string"
+              }
+            },
+            "topics": {
+              "type": "array",
+              "maxItems": 5,
+              "items": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "styleHints": {
+          "type": "array",
+          "maxItems": 4,
+          "items": {
+            "type": "string"
+          }
+        },
+        "antiPatterns": {
+          "type": "array",
+          "maxItems": 4,
+          "items": {
+            "type": "string"
+          }
+        },
+        "cooldown": {
+          "$ref": "#/$defs/UnitInterval"
+        }
+      }
+    },
+    "ResponseFocusProfile": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "mode",
+        "defaultLens",
+        "lenses"
+      ],
+      "properties": {
+        "mode": {
+          "enum": [
+            "auto",
+            "custom",
+            "disabled"
+          ]
+        },
+        "defaultLens": {
+          "type": "string",
+          "minLength": 1
+        },
+        "lenses": {
+          "type": "array",
+          "maxItems": 8,
+          "items": {
+            "$ref": "#/$defs/ResponseLens"
+          }
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "mode": {
+                "const": "disabled"
+              }
+            },
+            "required": [
+              "mode"
+            ]
+          },
+          "then": {
+            "properties": {
+              "lenses": {
+                "maxItems": 0
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "mode": {
+                "const": "auto"
+              }
+            },
+            "required": [
+              "mode"
+            ]
+          },
+          "then": {
+            "properties": {
+              "lenses": {
+                "maxItems": 0
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "mode": {
+                "const": "custom"
+              }
+            },
+            "required": [
+              "mode"
+            ]
+          },
+          "then": {
+            "properties": {
+              "lenses": {
+                "minItems": 1
+              }
+            }
+          }
+        }
+      ]
+    },
+    "CadenceRegulator": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "mode",
+        "teasingFrequency",
+        "variability",
+        "repetitionPenalty",
+        "cooldownTurns",
+        "windowTurns"
+      ],
+      "properties": {
+        "mode": {
+          "enum": [
+            "manual",
+            "adaptive"
+          ]
+        },
+        "teasingFrequency": {
+          "$ref": "#/$defs/UnitInterval"
+        },
+        "variability": {
+          "enum": [
+            "low",
+            "medium",
+            "high"
+          ]
+        },
+        "repetitionPenalty": {
+          "enum": [
+            "light",
+            "medium",
+            "strong"
+          ]
+        },
+        "cooldownTurns": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 8
+        },
+        "windowTurns": {
+          "type": "integer",
+          "minimum": 3,
+          "maximum": 12
+        }
+      }
+    },
+    "ExpressionStyle": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "sentenceStyle",
+        "interruptionRate",
+        "energy",
+        "rules",
+        "cadenceRegulator"
+      ],
+      "properties": {
+        "sentenceStyle": {
+          "type": "string"
+        },
+        "interruptionRate": {
+          "$ref": "#/$defs/UnitInterval"
+        },
+        "energy": {
+          "enum": [
+            "low",
+            "medium",
+            "high",
+            "very_high"
+          ]
+        },
+        "rules": {
+          "type": "array",
+          "maxItems": 12,
+          "items": {
+            "type": "string"
+          }
+        },
+        "quirkDensity": {
+          "$ref": "#/$defs/UnitInterval"
+        },
+        "energyScore": {
+          "$ref": "#/$defs/UnitInterval"
+        },
+        "cadenceRegulator": {
+          "$ref": "#/$defs/CadenceRegulator"
+        }
+      }
+    },
+    "StateFlawChannel": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "enabled",
+        "level",
+        "decayPerTurn",
+        "triggerGain",
+        "triggerKeywords",
+        "triggerProfile"
+      ],
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "level": {
+          "$ref": "#/$defs/UnitInterval"
+        },
+        "decayPerTurn": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "triggerGain": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "passiveGainPerTurn": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "recoveryPerTurn": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "triggerKeywords": {
+          "type": "array",
+          "maxItems": 24,
+          "items": {
+            "type": "string"
+          }
+        },
+        "triggerProfile": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "keywordWeight": {
+              "$ref": "#/$defs/UnitInterval"
+            },
+            "longConversationWeight": {
+              "$ref": "#/$defs/UnitInterval"
+            },
+            "messageLengthWeight": {
+              "$ref": "#/$defs/UnitInterval"
+            },
+            "punctuationWeight": {
+              "$ref": "#/$defs/UnitInterval"
+            }
+          }
+        }
+      }
+    },
+    "StateFlaws": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "intoxication": {
+          "$ref": "#/$defs/StateFlawChannel"
+        },
+        "fatigue": {
+          "$ref": "#/$defs/StateFlawChannel"
+        },
+        "agitation": {
+          "$ref": "#/$defs/StateFlawChannel"
+        },
+        "focus": {
+          "$ref": "#/$defs/StateFlawChannel"
+        },
+        "_meta": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "lastUpdatedAt": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    },
+    "VoiceProfile": {
+      "type": "object",
+      "description": "Stable persona voice selection/configuration. Engine availability is evaluated separately against runtime capabilities.",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "autoplay": {
+          "type": "boolean"
+        },
+        "realismEnabled": {
+          "type": "boolean"
+        },
+        "engine": {
+          "type": "string"
+        },
+        "pitch": {
+          "type": "number",
+          "minimum": 0.5,
+          "maximum": 1.6
+        },
+        "rate": {
+          "type": "number",
+          "minimum": 0.6,
+          "maximum": 1.6
+        },
+        "stability": {
+          "$ref": "#/$defs/UnitInterval"
+        },
+        "similarityBoost": {
+          "$ref": "#/$defs/UnitInterval"
+        },
+        "style": {
+          "$ref": "#/$defs/UnitInterval"
+        },
+        "sfxVolume": {
+          "$ref": "#/$defs/UnitInterval"
+        },
+        "preferredVoice": {
+          "type": "string"
+        },
+        "providerVoice": {
+          "type": "string"
+        },
+        "providerModel": {
+          "type": "string"
+        },
+        "piperSpeaker": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "kokoroVoice": {
+          "type": "string"
+        },
+        "elevenLabsVoiceId": {
+          "type": "string"
+        },
+        "elevenLabsModel": {
+          "type": "string"
+        },
+        "cartesiaVoiceId": {
+          "type": "string"
+        },
+        "cartesiaModel": {
+          "type": "string"
+        },
+        "fishReferenceId": {
+          "type": "string"
+        },
+        "fishModel": {
+          "type": "string"
+        },
+        "voiceSourceType": {
+          "type": "string"
+        },
+        "selectedVoiceLabel": {
+          "type": "string"
+        },
+        "selectedSampleIndex": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "selectedVoiceConfidence": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 1
+        }
+      },
+      "additionalProperties": true
+    },
+    "SingingProfile": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "archetype",
+        "baseSingingAffinity",
+        "emotionalAmplifiers",
+        "lyricalStyle",
+        "voiceBreakRule"
+      ],
+      "properties": {
+        "archetype": {
+          "enum": [
+            "none",
+            "latent",
+            "expressive",
+            "chaotic"
+          ]
+        },
+        "baseSingingAffinity": {
+          "$ref": "#/$defs/UnitInterval"
+        },
+        "emotionalAmplifiers": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/UnitInterval"
+          }
+        },
+        "lyricalStyle": {
+          "enum": [
+            "none",
+            "minimal",
+            "hook-based",
+            "poetic-fragments"
+          ]
+        },
+        "voiceBreakRule": {
+          "enum": [
+            "never",
+            "only-at-peak",
+            "frequent"
+          ]
+        }
+      }
+    },
+    "PersonaSpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "identity",
+        "behavior",
+        "cognition",
+        "expression",
+        "state",
+        "voice"
+      ],
+      "properties": {
+        "identity": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "name",
+            "description",
+            "mood",
+            "gender",
+            "creativeContext",
+            "narrativeMode",
+            "sourceQuery",
+            "sourceUrls",
+            "researchSummary",
+            "researchSources"
+          ],
+          "properties": {
+            "name": {
+              "$ref": "#/$defs/NonEmptyString"
+            },
+            "description": {
+              "$ref": "#/$defs/NonEmptyString"
+            },
+            "mood": {
+              "type": "string"
+            },
+            "gender": {
+              "type": "string"
+            },
+            "creativeContext": {
+              "enum": [
+                "default",
+                "narrative_antagonist",
+                "anti_hero",
+                "morally_complex",
+                "tragic_villain"
+              ]
+            },
+            "narrativeMode": {
+              "type": "boolean"
+            },
+            "sourceQuery": {
+              "type": "string"
+            },
+            "sourceUrls": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^https?://",
+                "format": "uri"
+              }
+            },
+            "researchSummary": {
+              "type": "string"
+            },
+            "researchSources": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/ResearchSource"
+              }
+            }
+          }
+        },
+        "behavior": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "traits",
+            "quirks",
+            "speechStyle",
+            "notablePhrases",
+            "behaviorRules",
+            "goals",
+            "values"
+          ],
+          "properties": {
+            "traits": {
+              "$ref": "#/$defs/StringList"
+            },
+            "quirks": {
+              "$ref": "#/$defs/StringList"
+            },
+            "speechStyle": {
+              "type": "string"
+            },
+            "notablePhrases": {
+              "$ref": "#/$defs/StringList"
+            },
+            "behaviorRules": {
+              "$ref": "#/$defs/StringList"
+            },
+            "goals": {
+              "$ref": "#/$defs/StringList"
+            },
+            "values": {
+              "$ref": "#/$defs/StringList"
+            }
+          }
+        },
+        "cognition": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "bigFiveProfile",
+            "alignmentProfile",
+            "responseFocusProfile"
+          ],
+          "properties": {
+            "bigFiveProfile": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "openness",
+                "conscientiousness",
+                "extraversion",
+                "agreeableness",
+                "neuroticism"
+              ],
+              "properties": {
+                "openness": {
+                  "$ref": "#/$defs/UnitInterval"
+                },
+                "conscientiousness": {
+                  "$ref": "#/$defs/UnitInterval"
+                },
+                "extraversion": {
+                  "$ref": "#/$defs/UnitInterval"
+                },
+                "agreeableness": {
+                  "$ref": "#/$defs/UnitInterval"
+                },
+                "neuroticism": {
+                  "$ref": "#/$defs/UnitInterval"
+                }
+              }
+            },
+            "alignmentProfile": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "enabled",
+                "alignment"
+              ],
+              "properties": {
+                "enabled": {
+                  "type": "boolean"
+                },
+                "alignment": {
+                  "enum": [
+                    "lawful_good",
+                    "neutral_good",
+                    "chaotic_good",
+                    "lawful_neutral",
+                    "true_neutral",
+                    "chaotic_neutral",
+                    "lawful_evil",
+                    "neutral_evil",
+                    "chaotic_evil"
+                  ]
+                }
+              }
+            },
+            "responseFocusProfile": {
+              "$ref": "#/$defs/ResponseFocusProfile"
+            }
+          }
+        },
+        "expression": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "expressionProfile",
+            "expressionStyle"
+          ],
+          "properties": {
+            "expressionProfile": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "preset",
+                "calmness",
+                "intensity",
+                "blinkRate",
+                "gazeDrift"
+              ],
+              "properties": {
+                "preset": {
+                  "enum": [
+                    "auto",
+                    "sentinel",
+                    "wisp",
+                    "oracle",
+                    "echo",
+                    "rogue"
+                  ]
+                },
+                "calmness": {
+                  "$ref": "#/$defs/UnitInterval"
+                },
+                "intensity": {
+                  "$ref": "#/$defs/UnitInterval"
+                },
+                "blinkRate": {
+                  "$ref": "#/$defs/UnitInterval"
+                },
+                "gazeDrift": {
+                  "$ref": "#/$defs/UnitInterval"
+                }
+              }
+            },
+            "expressionStyle": {
+              "$ref": "#/$defs/ExpressionStyle"
+            }
+          }
+        },
+        "state": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "moodBaseline",
+            "moodSensitivity",
+            "stateFlaws"
+          ],
+          "properties": {
+            "moodBaseline": {
+              "$ref": "#/$defs/MoodVector"
+            },
+            "moodSensitivity": {
+              "type": "number",
+              "minimum": 0.1,
+              "maximum": 3
+            },
+            "stateFlaws": {
+              "$ref": "#/$defs/StateFlaws"
+            }
+          }
+        },
+        "voice": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "profile",
+            "singingProfile"
+          ],
+          "properties": {
+            "profile": {
+              "$ref": "#/$defs/VoiceProfile"
+            },
+            "singingProfile": {
+              "$ref": "#/$defs/SingingProfile"
+            }
+          }
+        },
+        "presentation": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "avatarImageUrl": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    },
+    "ProvenanceRecord": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "origin"
+      ],
+      "properties": {
+        "origin": {
+          "enum": [
+            "user_explicit",
+            "inferred",
+            "system_default",
+            "imported",
+            "unresolved"
+          ]
+        },
+        "confidence": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 1
+        },
+        "evidence": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "note": {
+          "type": "string"
+        },
+        "confirmedAt": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        }
+      }
+    },
+    "ProvenanceMap": {
+      "type": "object",
+      "minProperties": 1,
+      "$comment": "The V2 workspace adapter must require one provenance record for every canonical leaf field in PersonaSpec; this schema permits extensible canonical IDs and validates each supplied record.",
+      "description": "Keys are canonical field IDs; each field carries its own authorship/provenance record.",
+      "additionalProperties": {
+        "$ref": "#/$defs/ProvenanceRecord"
+      }
+    }
+  }
+}

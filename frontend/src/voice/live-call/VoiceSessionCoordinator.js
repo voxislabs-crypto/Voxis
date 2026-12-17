@@ -1,6 +1,6 @@
 // LiveKit Agents turn contract for the phone path (frontend live-call module).
 // Defaults match LiveKit's VAD turn handling (endpointing min 500ms / max 3000ms,
-// interruption on, min duration 500ms, min words 0, false-interruption 2000ms,
+// interruption on, min duration 800ms, min words 1, false-interruption 2000ms,
 // resume on, preemptive TTS off). This module never imports the LLM, mood,
 // memory, or TTS stack. The only brain contact is the injected `turn` function,
 // which callers point at POST /api/internal/voice-turn.
@@ -26,8 +26,8 @@ export const LIVEKIT_TURN_POLICY = {
   interruption: {
     enabled: true,
     mode: "vad",
-    minDurationMs: 500,
-    minWords: 0,
+    minDurationMs: 800,
+    minWords: 1,
     falseInterruptionTimeoutMs: 2000,
     resumeFalseInterruption: true,
   },
@@ -356,6 +356,7 @@ export function createLiveKitVoiceSession({
   onPlayback,
   onInterrupt,
   onError,
+  onStatus,
   onUnrecognized,
   onDraft,
   trackDelivery = false,
@@ -365,6 +366,7 @@ export function createLiveKitVoiceSession({
   setTimer = (fn, ms) => setTimeout(fn, ms),
   clearTimer = (id) => clearTimeout(id),
   emitStage = (event) => emitVoiceStage(event),
+  sessionId,
 } = {}) {
   const policy = resolvePolicy(policyInput);
   const restoredHistory = Array.isArray(initialMessages)
@@ -410,6 +412,14 @@ export function createLiveKitVoiceSession({
   let segmentBaseline = "";
   let activeUtteranceId = 0;
   let utteranceSeq = 0;
+  // Per-session mute state. Every session owns its own epoch so that two
+  // simultaneous or sequential calls can never share or relabel mute state.
+  // `muteEpoch` only advances when the mute state actually changes; the
+  // current epoch is what live microphone events must carry.
+  const sessionKey = sessionId ?? `vc-${createTurnId()}`;
+  let muteEpoch = 0;
+  let currentMuteEpoch = 0;
+  let muted = false;
 
   function emitStageEvent(event) {
     try {
@@ -861,16 +871,56 @@ export function createLiveKitVoiceSession({
     return pending;
   }
 
+  // Fail-closed provenance validation shared by every microphone-originated
+  // event (speech_start, partial, endpoint). Returns false when the event must
+  // be dropped before it can mutate turn state. Events from another session or
+  // from an earlier mute epoch are always rejected once the session has a mute
+  // history. Events without epoch metadata are only accepted before the first
+  // mute, preserving the browser-recognition path.
+  function acceptMicEvent(event, label) {
+    const incomingSession = event?.sessionId;
+    if (incomingSession !== undefined && incomingSession !== null && incomingSession !== sessionKey) {
+      onStatus?.({ type: "error", message: `Ignored ${label} from a stale session.` });
+      return false;
+    }
+    if (muteEpoch > 0) {
+      if (event?.muteEpoch === undefined || event?.muteEpoch === null) {
+        onStatus?.({ type: "error", message: `Ignored ${label} with a missing mute epoch.` });
+        return false;
+      }
+      if (Number(event.muteEpoch) !== Number(currentMuteEpoch)) {
+        onStatus?.({ type: "error", message: `Ignored ${label} from a stale mute epoch.` });
+        return false;
+      }
+    }
+    return true;
+  }
+
   // speech_start while a reply is playing is the barge-in. speech_start while
   // the caller is still composing a turn only cancels the silence timer.
   function noteSpeechStart(event) {
     if (stopped) {
       return false;
     }
+    // Validate provenance before interruptNow() so a stale event cannot cancel
+    // an active assistant turn.
+    if (!acceptMicEvent(event, "speech_start")) {
+      return false;
+    }
     const wasThinking = phase === "thinking";
     const captured = activeTranscript;
     const assistantStarted = Boolean(assistantTurn?.fullText || assistantTurn?.committedText);
-    const interrupted = interruptNow();
+    const assistantBusy = phase === "speaking" || phase === "thinking";
+    clearEndpoint();
+    utteranceFinal = false;
+    if (assistantBusy) {
+      if (speechStartedAt == null) speechStartedAt = now();
+      armInterruptWatch();
+    }
+    // A speech-start is only a candidate barge-in. The watch interrupts only
+    // after the configured duration and recognized-word threshold are met.
+    // Keep the confirmation watch armed while speech is recognized.
+    const interrupted = false;
     const nextId = event?.utteranceId;
     if (nextId != null && nextId !== "" && Number.isFinite(Number(nextId))) {
       const id = Number(nextId);
@@ -1000,6 +1050,8 @@ export function createLiveKitVoiceSession({
           rememberSegment(id, command, { final });
           pending = composeSegments();
           onDraft?.({ text: pending });
+          const elapsed = Math.max(stamp - (speechStartedAt ?? stamp), Number(speechMs) || 0);
+          // Transcript continuation is already recognized speech; preserve it.
           adoptContinuation(pending, stamp, { final, endpointed: false });
           return;
         }
@@ -1016,9 +1068,18 @@ export function createLiveKitVoiceSession({
     onDraft?.({ text: pending });
 
     if (segment && (!final || olderFinalWhileNewerOpen)) {
+      if (phase === "speaking") {
+        const elapsed = Math.max(stamp - (speechStartedAt ?? stamp), Number(speechMs) || 0);
+        if (shouldInterrupt({ speechMs: elapsed, wordCount: wordCount(pending), interruption: policy.interruption })) {
+          interruptNow();
+          return;
+        }
+      }
       if (phase === "thinking") {
         const changed = normalizeWords(pending) !== normalizeWords(activeTranscript);
         if (changed && pending.trim()) {
+          const elapsed = Math.max(stamp - (speechStartedAt ?? stamp), Number(speechMs) || 0);
+          if (!shouldInterrupt({ speechMs: elapsed, wordCount: wordCount(pending), interruption: policy.interruption })) return;
           adoptContinuation(pending, stamp, { final: false, endpointed: false });
         }
         return;
@@ -1039,6 +1100,9 @@ export function createLiveKitVoiceSession({
       if (!segment) {
         turnText = command;
       }
+      const elapsed = Math.max(stamp - (speechStartedAt ?? stamp), Number(speechMs) || 0);
+      const heardWords = wordCount(segment ? latestPiece : command);
+      // A finalized recognized interjection is sufficient during thinking.
       // The caller was still going when the short phrase was sent. Drop that
       // turn and keep the aggregated line instead of talking over them.
       adoptContinuation(turnText, stamp, { final, endpointed: segment ? false : endpointed });
@@ -1066,7 +1130,7 @@ export function createLiveKitVoiceSession({
         clearCapturedSpeech();
         return;
       }
-      if (final && shouldInterrupt({
+      if (shouldInterrupt({
         speechMs: elapsed,
         wordCount: heardWords,
         interruption: policy.interruption,
@@ -1090,7 +1154,13 @@ export function createLiveKitVoiceSession({
   }
 
   function notePartial(text, meta = {}) {
-    if (text && typeof text === "object") {
+    const isEvent = Boolean(text) && typeof text === "object";
+    // Validate provenance from the event object when present, otherwise from
+    // the metadata argument. A plain string carries no epoch of its own.
+    if (!acceptMicEvent(isEvent ? text : (meta || {}), "partial")) {
+      return;
+    }
+    if (isEvent) {
       noteUtterance({ ...text, final: false, segment: true });
       return;
     }
@@ -1098,6 +1168,9 @@ export function createLiveKitVoiceSession({
   }
 
   function noteSegment(event = {}) {
+    if (!acceptMicEvent(event, "endpoint")) {
+      return;
+    }
     noteUtterance({ ...event, final: event.final !== false, segment: true });
   }
 
@@ -1164,6 +1237,23 @@ export function createLiveKitVoiceSession({
     noteSegment,
     noteLiveDraft,
     noteSpeechStart,
+    // Single owner of this session's mute state. The UI calls this; the
+    // returned epoch is the one the capture adapter must stamp on the wire so
+    // both ends agree. Advancing only on a real change keeps duplicate
+    // mute(true) calls from invalidating in-flight events.
+    setMuted(nextMuted) {
+      const next = Boolean(nextMuted);
+      if (next === muted) {
+        return currentMuteEpoch;
+      }
+      muted = next;
+      muteEpoch += 1;
+      currentMuteEpoch = muteEpoch;
+      return currentMuteEpoch;
+    },
+    getMuteState() {
+      return { sessionId: sessionKey, muted, muteEpoch, currentMuteEpoch };
+    },
     noteSegmentDelivered({ turnId, text } = {}) {
       if (delivery?.turnId !== turnId || !text) return;
       delivery.text = [delivery.text, text].filter(Boolean).join(" ");

@@ -307,3 +307,50 @@ test("disposes the adapter so it cannot start again", () => {
   adapter.start();
   assert.equal(MockSpeechRecognition.instances.length, 1);
 });
+
+test("mute aborts recognition, suppresses transcripts, and unmute restarts cleanly", () => {
+  installSpeechRecognitionMock();
+  MockSpeechRecognition.instances.length = 0;
+  const { adapter, hearing, state } = createAdapter();
+
+  adapter.start();
+  const first = MockSpeechRecognition.instances.at(-1);
+  first.onresult({ results: [[{ transcript: "before mute" }]] });
+  assert.equal(state.transcripts.length, 1);
+
+  assert.equal(adapter.setMuted(true), true);
+  assert.equal(adapter.isMuted(), true);
+  assert.equal(first.aborted, true, "the live recognition session is aborted");
+  assert.equal(hearing.calls.reset, 1, "buffered hearing is dropped on mute");
+  assert.equal(hearing.calls.finishSegment, 0, "mute does not finalize a segment");
+
+  first.onresult({ results: [[{ transcript: "while muted" }]] });
+  assert.equal(state.transcripts.length, 1, "muted recognition delivers nothing");
+
+  assert.equal(adapter.setMuted(false), false);
+  const second = MockSpeechRecognition.instances.at(-1);
+  assert.notEqual(second, first);
+  assert.equal(second.started, true, "unmute starts a fresh recognition session");
+  second.onresult({ results: [[{ transcript: "after unmute" }]] });
+  assert.equal(state.transcripts.length, 2);
+  assert.deepEqual(state.transcripts[1], [[{ transcript: "after unmute" }]]);
+
+  adapter.dispose();
+});
+
+test("a muted adapter does not schedule a recognition restart", () => {
+  installSpeechRecognitionMock();
+  MockSpeechRecognition.instances.length = 0;
+  const { adapter, timers } = createAdapter();
+
+  adapter.start();
+  adapter.setMuted(true);
+  const instance = MockSpeechRecognition.instances.at(-1);
+  instance.emitEnd();
+  assert.equal(timers.pending(), 0, "no restart while muted");
+
+  adapter.setMuted(false);
+  assert.equal(timers.pending(), 0);
+  assert.equal(MockSpeechRecognition.instances.at(-1).started, true);
+  adapter.dispose();
+});

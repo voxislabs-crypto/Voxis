@@ -1,3 +1,6 @@
+// Temporary global kill switch for SFX playback. Set false to restore effects.
+export const SFX_TEMPORARILY_DISABLED = true;
+
 const BURP_VARIANTS = new Set(["braap", "urrrp", "long_burp"]);
 
 export function getPersonaSfxTags(personality) {

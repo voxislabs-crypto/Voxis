@@ -9,6 +9,7 @@
 import { beginClipPlayback, releaseBlobUrlLater, srcMatches } from "../clipPlayback.js";
 import { emitVoiceStage, voiceMonotonicNow } from "./voiceTelemetry.js";
 import { VOICE_TURN_QUEUE_CAPACITY } from "./voiceTurnStreamContract.js";
+import { SFX_TEMPORARILY_DISABLED } from "../sfxTagPolicy.js";
 
 const CLOSED_TURN_LIMIT = 16;
 const UNLOCK_SRC = "data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA=";
@@ -290,7 +291,7 @@ export function createLiveCallPlaybackAdapter({
     let endedRetries = 0;
     let lastWatchdogPosition = 0;
     clearClipTimers();
-    const sfxEvents = Array.isArray(currentSegment?.sfxTimeline) ? currentSegment.sfxTimeline : [];
+    const sfxEvents = SFX_TEMPORARILY_DISABLED ? [] : (Array.isArray(currentSegment?.sfxTimeline) ? currentSegment.sfxTimeline : []);
     const playedSfx = new Set();
     const checkSfxTimeline = (atEnd = false) => {
       if (audio.__voxisPriming) return;
